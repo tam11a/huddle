@@ -403,8 +403,10 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
         )),
         left,
     );
-    let gauge = match (&s.focus, &b.timer) {
-        // a timer started by Claude or `huddle start` shows too, not only the board's own focus
+    // the focus session shows while its own timer runs; a timer started by Claude or `huddle start` shows too, and
+    // replaces the focus at once when it stopped the focus's timer (TB-6)
+    let focus = s.focus.as_ref().filter(|fo| b.timer.as_ref().is_some_and(|(id, _, _)| *id == fo.id));
+    let gauge = match (focus, &b.timer) {
         (None, Some((id, at, title))) => Gauge::default()
             .ratio(s.gauge.clamp(0.0, 1.0))
             .use_unicode(true)

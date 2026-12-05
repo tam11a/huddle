@@ -65,8 +65,10 @@ pub fn load(db: &Connection, now: i64, week: bool) -> Result<Board> {
     })
 }
 
+#[derive(Clone, Copy)]
 pub enum Action {
-    Add,
+    /// a new task, into the column the cursor was on when `a` was pressed (TB-1)
+    Add(&'static str),
     Search,
     Block(i64),
     Title(i64),
@@ -392,31 +394,30 @@ fn take_standup(s: &mut State, db: &Connection, now: i64) {
     s.standup_wait = None;
     match board::standup(db, &log, now) {
         Ok(sd) => s.standup = Some(sd),
-        Err(e) => {
-            s.errors.push((now, e.0.clone()));
-            s.msg = e.0;
-            s.err = true;
-            s.toast = Instant::now();
-        }
+        Err(e) => fail(s, e.0, now),
     }
 }
 
-/// Ends the focus session when its time is up (stopping only its own task's timer), or when its task is
-/// finished or deleted, wherever that happened.
+/// Ends the focus session when its time is up (stopping only its own task's timer), when its task is finished or
+/// deleted, or when its timer was stopped or replaced elsewhere (TB-6); then the header shows whatever timer runs.
 pub fn tick(s: &mut State, db: &Connection, t: Instant, now: i64) {
     take_standup(s, db, now);
     let Some(f) = &s.focus else { return };
     let closed = board::get_task(db, f.id).map_or(true, |task| task.status == "done" || task.deleted_at.is_some());
+    // a timer that can't be read for a moment is taken to be still running: the next tick looks again
+    let timing = board::running_timer(db).map_or(true, |r| r.is_some_and(|r| r.1 == f.id));
     let up = t.saturating_duration_since(f.started) >= f.length;
-    if !(closed || up) {
+    if !(closed || up || !timing) {
         return;
     }
     let f = s.focus.take().unwrap();
     let _ = board::stop_timer_on(db, f.id, now); // a timer started elsewhere on another task keeps running
-    s.msg = if up && !closed {
-        format!("focus done: {} min on {} {}", f.length.as_secs() / 60, fmt_id(f.id), f.title)
-    } else {
+    s.msg = if closed {
         format!("focus ended: {} {} is closed", fmt_id(f.id), f.title)
+    } else if !timing {
+        format!("focus ended: the timer on {} {} was stopped elsewhere", fmt_id(f.id), f.title)
+    } else {
+        format!("focus done: {} min on {} {}", f.length.as_secs() / 60, fmt_id(f.id), f.title)
     };
     s.err = false;
     s.toast = t;
@@ -565,7 +566,8 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
         s.quit = true;
         return;
     }
-    let before = s.msg.clone();
+    // the message is taken out, so any message this key gives, even the same text again, restarts the toast (TB-5)
+    let before = std::mem::take(&mut s.msg);
     let r = if s.prompt.is_some() {
         type_into(s, k, db, now)
     } else if screen_open(s) {
@@ -575,37 +577,63 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
         board_key(s, k, db, now)
     };
     match r {
-        Err(e) => {
-            s.errors.push((now, e.0.clone()));
-            if s.errors.len() > ERRORS {
-                s.errors.remove(0);
-            }
-            s.msg = e.0;
-            s.err = true;
-            s.prompt = None;
-            s.toast = Instant::now();
-        }
-        // a key that says nothing new leaves the toast as it is: an error stays red until it fades (T-11)
-        Ok(()) if s.msg != before => {
+        Err(e) => fail(s, e.0, now),
+        // a key that says nothing leaves the toast as it is: an error stays red until it fades (T-11)
+        Ok(()) if s.msg.is_empty() => s.msg = before,
+        Ok(()) => {
             s.err = false;
             s.toast = Instant::now();
         }
-        Ok(()) => {}
+    }
+    // the task page shows what a key changed at once, not at the next refresh
+    if let Some(Ok(p)) = s.task_page.as_ref().map(|p| load_page(db, p.task.id, now)) {
+        s.task_page = Some(p);
     }
 }
 
 /// How many errors the help screen keeps.
 const ERRORS: usize = 20;
 
+/// Shows an error as a red toast and keeps it in the error log, which holds the last `ERRORS` (TB-14).
+fn fail(s: &mut State, e: String, now: i64) {
+    s.errors.push((now, e.clone()));
+    if s.errors.len() > ERRORS {
+        s.errors.remove(0);
+    }
+    s.msg = e;
+    s.err = true;
+    s.toast = Instant::now();
+}
+
+/// Reads the board again. When that fails (the file locked or broken for a moment) the board keeps what it last
+/// showed and says why, instead of closing (TB-14).
+fn reload(s: &mut State, db: &Connection, b: &mut Board, now: i64) {
+    match load(db, now, s.done_week) {
+        Ok(fresh) => *b = fresh,
+        Err(e) => {
+            let e = format!("couldn't read the board, showing it as it was: {}", e.0);
+            // a refresh fails again every 2 s while the trouble lasts: log it once, keep the toast up
+            if s.errors.last().is_some_and(|(_, last)| *last == e) {
+                (s.msg, s.err, s.toast) = (e, true, Instant::now());
+            } else {
+                fail(s, e, now);
+            }
+        }
+    }
+}
+
 fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     let Some(p) = s.prompt.as_mut() else { return Ok(()) };
     match k {
-        _ if p.confirm => {
-            let p = s.prompt.take().unwrap();
-            if k == "y" {
+        // only y deletes, and only n, esc or enter keep it: the mouse wheel or a stray key decides nothing (TB-13)
+        _ if p.confirm => match k {
+            "y" => {
+                let p = s.prompt.take().unwrap();
                 submit(s, p.action, "", db, now)?;
             }
-        }
+            "n" | "escape" | "return" => s.prompt = None,
+            _ => {}
+        },
         "escape" => {
             if matches!(p.action, Action::Search) {
                 s.filter.clear();
@@ -614,7 +642,11 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "return" => {
             let p = s.prompt.take().unwrap();
-            submit(s, p.action, p.value.trim(), db, now)?;
+            if let Err(e) = submit(s, p.action, p.value.trim(), db, now) {
+                // the prompt stays open with what was typed, so a bad date can be fixed rather than typed again (TB-14)
+                s.prompt = Some(p);
+                return Err(e);
+            }
         }
         _ if p.edit(k) => {}
         _ if k.chars().count() == 1 && k >= " " => p.insert(k),
@@ -625,10 +657,7 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
 
 fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Result<()> {
     match a {
-        Action::Add => {
-            // in the list view the column cursor is hidden, so a new task goes to todo there (T-8)
-            let here = if s.list { "todo" } else { STATUSES[s.col] };
-            let status = if here == "blocked" || here == "done" { "todo" } else { here };
+        Action::Add(status) => {
             // a project filter gives the new task that project, so it stays on screen
             let t = board::add_task(db, &NewTask { title: v, status: Some(status), project: s.project.as_deref(), ..Default::default() }, now)?;
             let shown_now = shown(&load(db, now, s.done_week)?, s).iter().flatten().any(|x| x.id == t.id);
@@ -693,7 +722,13 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
         "S" => s.sprint_view = Some((board::sprint_detail(db, "current", now)?, Instant::now())),
-        "a" => ask(s, "New task", "", Action::Add),
+        "a" => {
+            // the column is fixed now, so a refresh or a change by Claude while typing can't move the new task (TB-1);
+            // in the list view the column cursor is hidden, so a new task goes to todo there (T-8)
+            let here = if s.list { "todo" } else { STATUSES[s.col] };
+            let status = if here == "blocked" || here == "done" { "todo" } else { here };
+            ask(s, &format!("New task in {status}"), "", Action::Add(status));
+        }
         "u" => undo(s, db, now)?,
         "/" => {
             let current = s.filter.clone();
@@ -797,8 +832,9 @@ fn key_name(e: &KeyEvent, prompt: bool) -> String {
     match e.code {
         // caps lock on Windows sends ctrl-c as 'C'
         KeyCode::Char('c' | 'C') if ctrl && !alt => "\x03".into(),
-        // Windows reports AltGr as ctrl+alt: those are typed characters like @ or €
-        KeyCode::Char(c) if ctrl && alt => c.into(),
+        // Windows reports AltGr as ctrl+alt: those are typed characters like @ or €. Elsewhere AltGr comes as the
+        // character itself, so ctrl+alt+letter is a shortcut huddle doesn't have, ignored like ctrl or alt alone (TB-7)
+        KeyCode::Char(c) if ctrl && alt && cfg!(windows) => c.into(),
         KeyCode::Char(c @ ('w' | 'u')) if ctrl && prompt => format!("ctrl-{c}"),
         // any other ctrl or alt letter would otherwise act as the plain key: ctrl-d marking a task done
         KeyCode::Char(_) if ctrl || alt => String::new(),
@@ -935,12 +971,12 @@ fn leave(s: &mut State, db: &Connection, now: i64) {
 }
 
 fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file: &str) -> Result<()> {
-    let mut b = load(db, now(), s.done_week)?;
+    let mut b = load(db, now(), s.done_week)?; // the first read must work: there is no board to fall back on yet
     let mut loaded = Instant::now();
     let mut held = Held::default();
     while !s.quit {
         if loaded.elapsed() >= REFRESH {
-            b = load(db, now(), s.done_week)?;
+            reload(s, db, &mut b, now());
             // the task page follows changes too; if the task can't be read for a moment it stays as it was
             if let Some(Ok(p)) = s.task_page.as_ref().map(|p| load_page(db, p.task.id, now())) {
                 s.task_page = Some(p);
@@ -954,6 +990,7 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
         if !event::poll(ui::next_frame(s, t).min(REFRESH.saturating_sub(loaded.elapsed())))? {
             continue;
         }
+        let typing = s.prompt.is_some();
         match event::read()? {
             Event::Key(e) => {
                 let k = match e.code {
@@ -974,8 +1011,12 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
             Event::Resize(..) => {}
             _ => continue,
         }
-        b = load(db, now(), s.done_week)?;
-        loaded = Instant::now();
+        // a key typed into a prompt that stays open changes nothing on the board, so the board isn't read again;
+        // any other key reads it after press() has, to show what the key changed
+        if !(typing && s.prompt.is_some()) {
+            reload(s, db, &mut b, now());
+            loaded = Instant::now();
+        }
     }
     Ok(())
 }
@@ -1127,7 +1168,10 @@ mod tests {
         assert_eq!(key('x', KeyModifiers::ALT), "");
         assert_eq!(key('c', KeyModifiers::CONTROL), "\x03");
         assert_eq!(key('C', KeyModifiers::CONTROL | KeyModifiers::SHIFT), "\x03"); // caps lock on Windows
-        assert_eq!(key('@', KeyModifiers::CONTROL | KeyModifiers::ALT), "@"); // AltGr on Windows
+        // AltGr on Windows; elsewhere ctrl+alt+letter is ignored like ctrl or alt alone (TB-7)
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(key('@', altgr), if cfg!(windows) { "@" } else { "" });
+        assert_eq!(key('d', altgr), if cfg!(windows) { "d" } else { "" });
         assert_eq!(key('D', KeyModifiers::SHIFT), "D");
     }
 
@@ -1248,7 +1292,8 @@ mod tests {
         assert_eq!(STATUSES[s.col], "review"); // the cursor follows the task
 
         keys(&mut s, &db, &["b", "return"]);
-        assert!(s.err && s.msg.contains("reason"));
+        assert!(s.err && s.msg.contains("reason") && s.prompt.is_some()); // the prompt stays open (TB-14)
+        keys(&mut s, &db, &["escape"]);
         run(&mut s, [vec!["b".into()], typed("no keys"), vec!["return".into()]].concat());
         assert_eq!(task(&db).blocked_reason.as_deref(), Some("no keys"));
         keys(&mut s, &db, &["right", "b"]);
@@ -1589,13 +1634,13 @@ then the receipt",
         let mut s = State::new();
         keys(&mut s, &db, &["b", "return"]);
         assert!(s.err);
-        keys(&mut s, &db, &["down", "tab"]);
+        keys(&mut s, &db, &["escape", "down", "tab"]);
         assert!(s.err && s.msg.contains("reason"), "{}", s.msg);
         keys(&mut s, &db, &["d"]);
         assert!(!s.err);
         assert_eq!(s.errors.len(), 1);
         for _ in 0..25 {
-            keys(&mut s, &db, &["b", "return"]);
+            keys(&mut s, &db, &["b", "return", "escape"]);
         }
         assert_eq!(s.errors.len(), 20);
     }
@@ -1698,5 +1743,148 @@ then the receipt",
         assert!(has(&lines, "Finished on") && has(&lines, "done · 7 days") && has(&lines, "0 done today"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["D"]);
         assert!(!s.done_week);
+    }
+
+    fn type_text(s: &mut State, db: &Connection, text: &str) {
+        keys(s, db, &typed(text).iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_new_task_goes_to_the_column_a_was_pressed_in() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Moved by Claude", "doing");
+        let mut s = State::new(); // doing, on #1
+        keys(&mut s, &db, &["a"]);
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "New task in doing"));
+        // while the title is typed, Claude moves the selected task on, and a redraw takes the cursor with it
+        board::update_task(&db, "1", &Patch { status: Some("review"), ..Default::default() }, now()).unwrap();
+        screen(&mut s, &board_now(&db), now());
+        assert_eq!(STATUSES[s.col], "review");
+        type_text(&mut s, &db, "Fresh");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(board::get_task(&db, 2).unwrap().status, "doing");
+    }
+
+    #[test]
+    fn undoing_a_due_change_keeps_a_monthly_repeat_on_its_day() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Pay rent", status: Some("doing"), recur: Some("monthly"), due: Some("2027-01-31"), ..Default::default() }, now())
+            .unwrap();
+        let day = |id| crate::time::fmt_local_iso(board::get_task(&db, id).unwrap().due_at.unwrap())[..10].to_string();
+        let mut s = State::new(); // doing
+        keys(&mut s, &db, &["d", "left"]); // the next copy, #2, in todo
+        assert_eq!(day(2), "2027-02-28");
+        keys(&mut s, &db, &["t"]);
+        type_text(&mut s, &db, "2027-02-10");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(day(2), "2027-02-10");
+        keys(&mut s, &db, &["u"]);
+        assert_eq!(day(2), "2027-02-28");
+        keys(&mut s, &db, &["d"]);
+        assert_eq!(day(3), "2027-03-31"); // still the 31st, not the 28th
+    }
+
+    #[test]
+    fn the_same_message_twice_shows_the_toast_again() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "A", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["-", "-"]);
+        assert!(s.msg.contains("already low"), "{}", s.msg);
+        s.toast = Instant::now() - Duration::from_secs(10); // the toast has faded
+        assert!(!has(&screen(&mut s, &board_now(&db), now()), "already low"));
+        keys(&mut s, &db, &["-"]);
+        s.toast -= Duration::from_millis(300); // it slides in over 200 ms
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "already low"));
+        keys(&mut s, &db, &["j"]); // a key that says nothing keeps the message
+        assert!(s.msg.contains("already low"), "{}", s.msg);
+    }
+
+    #[test]
+    fn focus_ends_when_its_timer_is_stopped_or_replaced_elsewhere() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Focus here", "doing");
+        add_in(&db, "Started elsewhere", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["f"]); // focus on #1
+        board::stop_timer(&db, now()).unwrap(); // `huddle stop`
+        tick(&mut s, &db, Instant::now(), now());
+        assert!(s.focus.is_none() && s.msg.contains("stopped elsewhere"), "{}", s.msg);
+
+        keys(&mut s, &db, &["f"]); // focus on #1 again
+        board::start_timer(&db, "2", now()).unwrap(); // Claude starts #2, which stops #1
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "on #2 Started elsewhere") && !has(&lines, "focus #1"), "the header shows the real timer:\n{}", lines.join("\n"));
+        tick(&mut s, &db, Instant::now(), now());
+        assert!(s.focus.is_none());
+        assert_eq!(board::running_timer(&db).unwrap().map(|r| r.1), Some(2));
+    }
+
+    #[test]
+    fn only_y_n_esc_or_enter_answer_the_delete_question() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Keep me", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["x", "wheeldown", "wheelup", "j", "d"]);
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "Delete #1 Keep me?"));
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
+        for no in ["n", "escape", "return"] {
+            keys(&mut s, &db, &[no]);
+            assert!(s.prompt.is_none() && board::get_task(&db, 1).unwrap().deleted_at.is_none(), "{no}");
+            keys(&mut s, &db, &["x"]);
+        }
+        keys(&mut s, &db, &["y"]);
+        assert!(s.prompt.is_none() && board::get_task(&db, 1).unwrap().deleted_at.is_some());
+    }
+
+    #[test]
+    fn a_bad_answer_keeps_the_prompt_and_what_was_typed() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Ship it", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["t"]);
+        type_text(&mut s, &db, "frobday");
+        keys(&mut s, &db, &["return"]);
+        assert!(s.err && s.prompt.as_ref().is_some_and(|p| p.value == "frobday"), "{}", s.msg);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "❯ frobday"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["ctrl-u"]);
+        type_text(&mut s, &db, "2027-03-01");
+        keys(&mut s, &db, &["return"]);
+        assert!(s.prompt.is_none() && !s.err && board::get_task(&db, 1).unwrap().due_at.is_some());
+    }
+
+    #[test]
+    fn a_failed_reload_keeps_the_board_and_says_why() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Still here", "doing");
+        let mut s = State::new();
+        let mut b = board_now(&db);
+        db.execute_batch("DROP TABLE tasks").unwrap();
+        reload(&mut s, &db, &mut b, now());
+        reload(&mut s, &db, &mut b, now()); // the next refresh fails too: logged once
+        assert!(s.err && s.msg.contains("couldn't read the board") && s.errors.len() == 1, "{}", s.msg);
+        s.toast -= Duration::from_millis(300); // it slides in over 200 ms
+        let lines = screen(&mut s, &b, now());
+        assert!(has(&lines, "Still here") && has(&lines, "couldn't read"), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn a_failed_stand_up_keeps_the_error_log_to_twenty() {
+        let db = board::open_db(":memory:").unwrap();
+        let gone = std::env::temp_dir().join(format!("huddle-no-repo-cap-{}", std::process::id()));
+        board::add_project(&db, "gone", &gone.to_string_lossy(), false).unwrap();
+        let mut s = State::new();
+        s.errors = (0..ERRORS as i64).map(|i| (i, format!("old {i}"))).collect();
+        keys(&mut s, &db, &["s"]);
+        db.execute_batch("DROP TABLE tasks").unwrap();
+        let t = Instant::now();
+        while s.standup_wait.is_some() && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+            tick(&mut s, &db, Instant::now(), now());
+        }
+        assert!(s.err && s.standup.is_none(), "{}", s.msg);
+        assert_eq!(s.errors.len(), ERRORS);
+        assert_eq!(s.errors[0].1, "old 1");
     }
 }
