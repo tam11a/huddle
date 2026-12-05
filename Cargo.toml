@@ -35,3 +35,7 @@ lto = true
 codegen-units = 1
 strip = true
 overflow-checks = true
+
+# The profile dist builds release binaries with: the release profile as it is (TR-BUILD-1)
+[profile.dist]
+inherits = "release"
