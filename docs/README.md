@@ -20,7 +20,8 @@ docs/
 │   ├── flows.md                       sequence diagrams of the key flows
 │   └── decisions.md                   design decisions and their trade-offs
 └── reviews/
-    └── 2026-12-review.md              issues found, market comparison, improvement plan
+    ├── 2026-12-review.md              issues found, market comparison, improvement plan
+    └── 2026-12-audit.md               line-by-line code audit and fix order
 ```
 
 ## Documents
@@ -38,6 +39,7 @@ docs/
 | [Design decisions](architecture/decisions.md) | Why it is built this way, and what each choice costs |
 | [Roadmap](roadmap.md) | What ships next, in what order |
 | [Review, Dec 2026](reviews/2026-12-review.md) | Bugs, gaps, competitor features, improvement list |
+| [Code audit, Dec 2026](reviews/2026-12-audit.md) | 55 more issues from a line-by-line audit, with a fix order |
 
 **Reading order:** business requirements say why; product requirements turn that into journeys and scope; the functional and non-functional lists state testable behaviour and qualities; technical requirements and architecture say how the code meets them.
 
