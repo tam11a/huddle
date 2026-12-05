@@ -5,8 +5,10 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 
-/// The protocol versions this server speaks, newest first. A client asking for one of them gets it; any other gets the newest.
-pub const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// The protocol versions this server speaks, newest first. A client asking for one of them gets it; any other gets
+/// the newest one older than what it asked for, or the newest of all. 2025-03-26 isn't one: it requires JSON-RPC
+/// batches, which this server doesn't take (2025-06-18 dropped them), so a client asking for it gets 2024-11-05.
+pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// Tool results carry `structuredContent` from this version on.
 const STRUCTURED_FROM: &str = "2025-06-18";
 const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w. A date with no time means the end of the workday (18:00 unless the config file sets end_of_day).";
@@ -38,17 +40,24 @@ fn ritual(heading: &str) -> Option<String> {
 pub fn serve(db: &Connection) -> Result<()> {
     let mut session = Session::new(db);
     let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let mut input = io::stdin().lock();
+    let mut buf = vec![];
+    loop {
+        buf.clear();
+        if input.read_until(b'\n', &mut buf)? == 0 {
+            return Ok(());
         }
-        if let Some(reply) = session.handle(&line) {
+        if let Some(reply) = session.handle_bytes(&buf) {
             writeln!(out, "{reply}")?;
             out.flush()?;
         }
     }
-    Ok(())
+}
+
+/// The version to answer `initialize` with: the client's when this server speaks it, else the newest one older than
+/// it (a client knows the versions before its own), else the newest.
+fn negotiate(asked: &str) -> &'static str {
+    VERSIONS.iter().find(|v| **v == asked).or_else(|| VERSIONS.iter().find(|v| **v < asked)).copied().unwrap_or(VERSIONS[0])
 }
 
 fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
@@ -64,6 +73,15 @@ pub struct Session<'a> {
 impl<'a> Session<'a> {
     pub fn new(db: &'a Connection) -> Self {
         Session { db, version: VERSIONS[0] }
+    }
+
+    /// One line as it was read: a line that isn't UTF-8 gets a parse error (-32700), and the server goes on.
+    pub fn handle_bytes(&mut self, line: &[u8]) -> Option<Value> {
+        let line = match std::str::from_utf8(line) {
+            Ok(l) => l.trim(),
+            Err(e) => return Some(error(Value::Null, -32700, format!("the message isn't valid UTF-8 ({e})"))),
+        };
+        if line.is_empty() { None } else { self.handle(line) }
     }
 
     /// One JSON-RPC message in, at most one reply out: notifications and responses get none.
@@ -104,7 +122,7 @@ impl<'a> Session<'a> {
         let result = match method {
             "initialize" => {
                 let asked = params["protocolVersion"].as_str().unwrap_or("");
-                self.version = VERSIONS.iter().find(|v| **v == asked).copied().unwrap_or(VERSIONS[0]);
+                self.version = negotiate(asked);
                 json!({
                     "protocolVersion": self.version,
                     "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
@@ -142,6 +160,9 @@ impl<'a> Session<'a> {
             a @ Value::Object(_) => a,
             _ => return Err((-32602, "arguments must be an object".into())),
         };
+        if let Err(message) = check_args(name, args) {
+            return Ok(json!({ "content": [{ "type": "text", "text": message }], "isError": true }));
+        }
         match call(self.db, name, args) {
             Ok(v) => {
                 let mut r = json!({ "content": [{ "type": "text", "text": v.to_string() }] });
@@ -353,6 +374,25 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
     })
 }
 
+/// Refuses an argument the tool's schema doesn't list, naming it and the ones it takes, so a typo (`state` for
+/// `status`) or an argument meant for another tool fails instead of changing nothing and saying it worked.
+fn check_args(name: &str, args: &Value) -> std::result::Result<(), String> {
+    let tools = tools();
+    let Some(props) = tools.as_array().and_then(|ts| ts.iter().find(|t| t["name"] == name)).and_then(|t| t["inputSchema"]["properties"].as_object()) else {
+        return Ok(());
+    };
+    let unknown: Vec<String> = args.as_object().into_iter().flat_map(Map::keys).filter(|k| !props.contains_key(*k)).map(|k| format!("\"{k}\"")).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let takes = if props.is_empty() { "no arguments".to_string() } else { props.keys().map(String::as_str).collect::<Vec<_>>().join(", ") };
+    Err(format!(
+        "invalid params: {name} doesn't take {} {}; it takes {takes}. Nothing was changed",
+        if unknown.len() == 1 { "the argument" } else { "the arguments" },
+        unknown.join(", ")
+    ))
+}
+
 fn tools() -> Value {
     let text = |d: &str| json!({ "type": "string", "description": d });
     let priority = json!({ "type": "string", "enum": ["urgent", "high", "normal", "low"] });
@@ -362,12 +402,11 @@ fn tools() -> Value {
     let limit = json!({ "type": ["integer", "string"], "description": "How many to return, 1-500; defaults to 50" });
     let offset = json!({ "type": ["integer", "string"], "description": "How many to skip, for the next page; defaults to 0" });
     let sprint = text("A sprint id (#3) or \"current\" for the one running now");
-    let points = json!({ "type": ["integer", "string"], "description": "Story points, a whole number; \"none\" clears" });
-    let parent = text("The parent task's id, which makes this a subtask; \"none\" clears");
-    let repeats =
-        json!({ "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "none"], "description": "Finishing it makes the next copy, due at the next turn" });
+    let points = json!({ "type": ["integer", "string"], "description": "Story points, a whole number; \"none\" or \"\" clears" });
+    let parent = text("The parent task's id, which makes this a subtask; \"none\" or \"\" clears");
+    let repeats = json!({ "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "none", ""], "description": "Finishing it makes the next copy, due at the next turn; \"none\" or \"\" clears" });
     let tags = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags, like [\"frontend\", \"bug\"]. A tag can't contain a comma" });
-    json!([
+    let mut tools = json!([
         {
             "name": "add_task",
             "description": "Create a task on the board. Returns it with its id (#12). Set project when the work belongs to a registered repo: only then do commits there naming #12 move it.",
@@ -377,7 +416,7 @@ fn tools() -> Value {
                 "due": text(DATES),
                 "priority": priority,
                 "status": { "type": "string", "enum": STATUSES, "description": "Defaults to todo" },
-                "reason": text("Why it is blocked; required when status is blocked"),
+                "reason": text("Why it is blocked: required when status is blocked, refused with any other status"),
                 "description": text("Longer notes"),
                 "sprint": sprint,
                 "points": points,
@@ -392,22 +431,24 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "required": ["id", "status"], "properties": {
                 "id": id,
                 "status": { "type": "string", "enum": STATUSES },
-                "reason": text("Why it is blocked; required when status is blocked"),
+                "reason": text("Why it is blocked: required when status is blocked, refused with any other status"),
             }},
         },
         {
             "name": "update_task",
-            "description": "Change a task's title, due date, priority, project or description, or delete or restore it.",
+            "description": "Change a task's title, due date, priority, project, description, sprint, points, parent, repeat or tags, or delete or restore it. \"none\" or \"\" clears project, due, sprint, points, parent and repeats.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
                 "id": id,
                 "title": text("New title"),
-                "due": text(&format!("{DATES} \"none\" clears it.")),
+                "due": text(&format!("{DATES} \"none\" or \"\" clears it.")),
                 "priority": priority,
-                "project": text("A registered project slug; empty clears it"),
+                "project": text("A registered project slug; \"none\" or \"\" clears it"),
+                "status": { "type": "string", "enum": STATUSES, "description": "Like move_task" },
+                "reason": text("Why it is blocked: with status blocked, or alone while it is blocked; refused otherwise"),
                 "description": text("Longer notes"),
                 "delete": { "type": "boolean" },
                 "restore": { "type": "boolean" },
-                "sprint": text("A sprint id, \"current\", or \"none\" to take it out of its sprint"),
+                "sprint": text("A sprint id, \"current\", or \"none\" or \"\" to take it out of its sprint"),
                 "points": points,
                 "parent": parent,
                 "repeats": repeats,
@@ -528,7 +569,12 @@ fn tools() -> Value {
             "description": "Stop the running timer; returns this session's time and the task's total.",
             "inputSchema": { "type": "object", "properties": {} },
         },
-    ])
+    ]);
+    // every tool says it takes nothing beyond its properties, and check_args holds it to that
+    for t in tools.as_array_mut().into_iter().flatten() {
+        t["inputSchema"]["additionalProperties"] = false.into();
+    }
+    tools
 }
 
 #[cfg(test)]
@@ -551,8 +597,8 @@ mod tests {
     #[test]
     fn handshake_lists_tools_and_ignores_notifications() {
         let db = board::open_db(":memory:").unwrap();
-        let init = rpc(&db, "initialize", json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "t" } }));
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        let init = rpc(&db, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t" } }));
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(init["result"]["serverInfo"]["name"], "huddle");
         assert_eq!(handle(&db, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
         let names: Vec<String> =
@@ -565,8 +611,16 @@ mod tests {
     #[test]
     fn the_version_is_the_clients_when_supported_else_the_newest() {
         let db = board::open_db(":memory:").unwrap();
-        for (asked, answer) in [("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"), ("2024-11-05", "2024-11-05"), ("1999-01-01", VERSIONS[0]), ("", VERSIONS[0])]
-        {
+        // 2025-03-26 requires batches, which this server doesn't take: its client gets the version before it (IC-8)
+        for (asked, answer) in [
+            ("2025-11-25", "2025-11-25"),
+            ("2025-06-18", "2025-06-18"),
+            ("2025-03-26", "2024-11-05"),
+            ("2024-11-05", "2024-11-05"),
+            ("2026-06-01", VERSIONS[0]),
+            ("1999-01-01", VERSIONS[0]),
+            ("", VERSIONS[0]),
+        ] {
             let init = rpc(&db, "initialize", json!({ "protocolVersion": asked, "capabilities": {} }));
             assert_eq!(init["result"]["protocolVersion"], answer, "{asked}");
             assert_eq!(init["result"]["capabilities"]["prompts"], json!({ "listChanged": false }));
@@ -608,6 +662,51 @@ mod tests {
         assert_eq!(tool(&db, "facts", json!({ "period": "today" })).1["decisions"][0], "Use Postgres");
         assert!(!tool(&db, "add_task", json!({})).0);
         assert!(!tool(&db, "add_task", json!({ "title": true })).0);
+    }
+
+    #[test]
+    fn unknown_or_misplaced_arguments_are_refused_and_change_nothing() {
+        let db = board::open_db(":memory:").unwrap();
+        tool(&db, "add_task", json!({ "title": "Write docs" }));
+        let (ok, e) = tool(&db, "update_task", json!({ "id": 1, "state": "done" }));
+        assert!(!ok && e.as_str().unwrap().contains("update_task doesn't take the argument \"state\"; it takes id, title,"), "{e}");
+        assert!(e.as_str().unwrap().contains("status") && e.as_str().unwrap().starts_with("invalid params"), "{e}");
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "todo");
+        let (ok, e) = tool(&db, "add_task", json!({ "title": "x", "due_date": "fri", "prio": 1 }));
+        assert!(!ok && e.as_str().unwrap().contains("the arguments \"due_date\", \"prio\""), "{e}");
+        assert_eq!(board::list_tasks(&db, &Filter::default(), now()).unwrap().len(), 1);
+        let (ok, e) = tool(&db, "stop_timer", json!({ "id": 1 }));
+        assert!(!ok && e.as_str().unwrap().contains("it takes no arguments"), "{e}");
+        // update_task takes status and reason as well, as the CLI's update does
+        assert_eq!(tool(&db, "update_task", json!({ "id": 1, "status": "blocked", "reason": "keys" })).1["blocked_reason"], "keys");
+        // every schema says so
+        for t in tools().as_array().unwrap() {
+            assert_eq!(t["inputSchema"]["additionalProperties"], false, "{}", t["name"]);
+        }
+    }
+
+    #[test]
+    fn none_and_empty_clear_fields_through_the_tools() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_project(&db, "web", "/web", false).unwrap();
+        tool(&db, "add_task", json!({ "title": "x", "project": "web", "due": "fri", "points": 3, "repeats": "weekly" }));
+        for clear in ["none", ""] {
+            let (ok, t) =
+                tool(&db, "update_task", json!({ "id": 1, "project": clear, "due": clear, "points": clear, "repeats": clear, "sprint": clear, "parent": clear }));
+            assert!(ok, "{t}");
+            assert!(t.get("project").is_none() && t.get("due").is_none() && t.get("points").is_none() && t.get("repeats").is_none(), "{t}");
+        }
+        let (ok, e) = tool(&db, "update_task", json!({ "id": 1, "reason": "why" }));
+        assert!(!ok && e.as_str().unwrap().contains("only kept for a blocked task"), "{e}");
+    }
+
+    #[test]
+    fn a_line_that_isnt_utf8_gets_a_parse_error_and_the_session_goes_on() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = Session::new(&db);
+        assert_eq!(code(s.handle_bytes(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":\"\xff\"}\n")), (Value::Null, json!(-32700)));
+        assert_eq!(s.handle_bytes(b"\r\n"), None);
+        assert_eq!(s.handle_bytes(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\r\n").unwrap()["result"], json!({}));
     }
 
     #[test]
@@ -694,7 +793,7 @@ mod tests {
         let r = call(&mut s, "list_tasks");
         assert_eq!(r["structuredContent"], serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap());
         assert!(call(&mut s, "list_projects").get("structuredContent").is_none()); // a list isn't an object
-        s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#);
+        s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#);
         assert!(call(&mut s, "list_tasks").get("structuredContent").is_none());
     }
 

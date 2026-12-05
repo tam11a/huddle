@@ -43,10 +43,18 @@ fn mcp_speaks_json_rpc_over_stdio() {
     ] {
         writeln!(stdin, "{line}").unwrap();
     }
+    // a line that isn't UTF-8 gets a parse error, and the server keeps going (IC-9)
+    stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"ping\",\"x\":\"\xff\xfe\"}\n").unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"update_task","arguments":{{"id":1,"state":"done"}}}}}}"#).unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":8,"method":"ping"}}"#).unwrap();
     drop(stdin); // EOF ends the server
     let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
     let replies: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(replies.len(), 5); // the notification gets no reply
+    assert_eq!(replies.len(), 8); // the notification gets no reply
+    assert_eq!((replies[5]["id"].is_null(), replies[5]["error"]["code"].as_i64()), (true, Some(-32700)));
+    assert_eq!(replies[6]["result"]["isError"], true); // an unknown argument (IC-2)
+    assert!(replies[6]["result"]["content"][0]["text"].as_str().unwrap().contains("doesn't take the argument \"state\""), "{}", replies[6]);
+    assert_eq!((replies[7]["id"].as_i64(), &replies[7]["result"]), (Some(8), &serde_json::json!({})));
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "huddle");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     let listed: serde_json::Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
