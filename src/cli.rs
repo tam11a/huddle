@@ -16,7 +16,8 @@ pub fn usage() -> String {
     format!(
         r##"huddle [<command> [args]]   (prints JSON; board file: {})
   (no command, in a terminal)                 open the interactive board
-  mcp                                         serve these commands as MCP tools over stdio (Claude connects to it)
+  --help, -h, help | --version                this text | the version; neither opens the board
+  mcp                                         serve these commands as MCP tools over stdio (Claude connects to it; no arguments)
   add "<title>" [--project p] [--due d] [--priority urgent|high|normal|low] [--status s] [--reason text] [--desc text]
       [--sprint id|current] [--points n] [--parent id] [--every daily|weekdays|weekly|monthly] [--tags a,b]
   move <id> <status> [--reason text]          statuses: {} (blocked needs --reason)

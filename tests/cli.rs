@@ -23,6 +23,37 @@ fn the_binary_prints_json_and_errors_to_stderr() {
 }
 
 #[test]
+fn help_and_version_never_open_a_board_and_mcp_names_a_stray_argument() {
+    let dir = std::env::temp_dir().join(format!("huddle-cli-help-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("never.db");
+    let run = |args: &[&str], config: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", &db).env("HUDDLE_CONFIG", dir.join(config)).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    for args in [&["--help"][..], &["-h"], &["help"], &[], &["add", "--help"], &["mcp", "--help"]] {
+        let (ok, out, err) = run(args, NO_CONFIG);
+        assert!(ok && out.starts_with("huddle [<command>"), "{args:?}: {out}{err}");
+    }
+    let (ok, out, _) = run(&["--version"], NO_CONFIG);
+    assert_eq!((ok, out.trim()), (true, format!("huddle {}", env!("CARGO_PKG_VERSION")).as_str()));
+    // a config file with a mistake in it still gets help, with the mistake on stderr
+    std::fs::write(dir.join("bad.toml"), "theme = 3\n").unwrap();
+    let (ok, out, _) = run(&["--help"], "bad.toml");
+    assert!(ok && out.starts_with("huddle [<command>"), "{out}");
+    std::fs::write(dir.join("worse.toml"), "nope = 3\n").unwrap();
+    let (ok, out, err) = run(&["-h"], "worse.toml");
+    assert!(ok && out.starts_with("huddle [<command>") && err.contains("unknown setting \"nope\""), "{out}{err}");
+    assert!(!db.exists(), "help or --version opened the board");
+    // `mcp` takes no arguments, and says which one it got rather than "unknown command"
+    let (ok, _, err) = run(&["mcp", "--stdio"], NO_CONFIG);
+    assert!(!ok && err.contains("mcp takes no arguments, got \"--stdio\"") && !err.contains("unknown command"), "{err}");
+    assert!(!db.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn mcp_speaks_json_rpc_over_stdio() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_huddle"))
         .arg("mcp")
@@ -115,10 +146,20 @@ fn every_entry_point_reads_one_config_file() {
     assert_eq!(c["settings"]["end_of_day"], serde_json::json!({ "value": "09:15", "from": "config" }));
     assert_eq!(c["settings"]["focus_minutes"], serde_json::json!({ "value": 25, "from": "default" }));
     assert_eq!(run(&["config", "path"]).1.trim(), file.to_str().unwrap());
-    // a mistake stops every command with the file and line, but `config path` still answers
-    std::fs::write(&file, "theme = \"blue\"\n").unwrap();
+    // a mistake in a setting only the terminal board reads is a warning for the CLI and the hooks, which go on (IC-10)
+    std::fs::write(&file, format!("db = '{}'\ntheme = \"blue\"\n", db.display())).unwrap();
+    let (ok, out, err) = run(&["list"]);
+    assert!(ok && out.contains("Ship it"), "{out}{err}");
+    assert!(err.contains("warning: config file") && err.contains("config.toml: line 2: theme must be one of dark, light, mono"), "{err}");
+    let (ok, _, err) = run(&["hook", "session"]);
+    assert!(ok && err.contains("theme must be one of"), "{err}");
+    let (ok, out, _) = run(&["config"]);
+    assert!(ok && out.contains("\"warnings\":[") && out.contains("theme must be one of"), "{out}");
+    // a mistake anywhere else stops every command with the file and line, but `config path` still answers
+    std::fs::write(&file, "db = \"relative.db\"\n").unwrap();
     let (ok, _, err) = run(&["list"]);
-    assert!(!ok && err.contains("config.toml: line 1: theme must be one of dark, light, mono"), "{err}");
+    assert!(!ok && err.contains("config.toml: line 1: db must be an absolute path"), "{err}");
+    assert!(!run(&["mcp"]).0);
     assert!(run(&["config", "path"]).0);
     // init writes a commented file once, and leaves an existing one alone
     std::fs::remove_file(&file).unwrap();

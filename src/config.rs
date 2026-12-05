@@ -10,6 +10,9 @@ pub const KEYS: [&str; 7] = ["db", "workdays", "end_of_day", "focus_minutes", "t
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
 pub const COLORS: [&str; 4] = ["auto", "truecolor", "256", "16"];
+/// The settings only the terminal board reads. A mistake in one of them doesn't stop the CLI, the MCP server or the
+/// hooks: it is a warning on stderr there, and only the board refuses to open until it is fixed.
+pub const TUI_KEYS: [&str; 4] = ["focus_minutes", "theme", "colors", "intro"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -28,6 +31,8 @@ pub struct Config {
     pub intro: bool,
     /// The keys the file set, for `huddle config`.
     pub set: Vec<&'static str>,
+    /// Mistakes in settings only the terminal board reads (TUI_KEYS), as "line N: …"; those settings keep their defaults.
+    pub warnings: Vec<String>,
 }
 
 impl Default for Config {
@@ -44,6 +49,7 @@ impl Default for Config {
             colors: "auto",
             intro: true,
             set: vec![],
+            warnings: vec![],
         }
     }
 }
@@ -96,6 +102,7 @@ pub fn load(var: impl Fn(&str) -> Option<OsString>, windows: bool) -> Result<Con
         Some(t) => parse(t, home.as_deref().map(Path::new)).map_err(|e| Error::invalid(format!("config file {}: {}", file.display(), e.0)))?,
         None => Config::default(),
     };
+    c.warnings = c.warnings.iter().map(|w| format!("config file {}: {w}", file.display())).collect();
     (c.file, c.file_from, c.file_exists) = (file, file_from, text.is_some());
     Ok(c)
 }
@@ -138,33 +145,41 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
         let Some((key, value)) = line.split_once('=') else { return Err(at(format!("expected key = value, got \"{line}\""))) };
         let key = key.trim().trim_matches('"');
         let Some(&key) = KEYS.iter().find(|k| **k == key) else { return Err(at(format!("unknown setting \"{key}\" (known: {})", KEYS.join(", ")))) };
-        if c.set.contains(&key) {
-            return Err(at(format!("\"{key}\" is set twice")));
-        }
-        let v = value_of(value.trim()).map_err(at)?;
-        let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
-        match (key, &v) {
-            ("db" | "end_of_day" | "theme" | "colors", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
-            ("intro", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
-                return Err(at(format!("intro must be true or false in lower case: intro = {}", w.to_lowercase())));
+        // a mistake in a setting only the terminal board reads is a warning for everything else (TUI_KEYS)
+        let mut apply = || -> Result<()> {
+            if c.set.contains(&key) {
+                return Err(at(format!("\"{key}\" is set twice")));
             }
-            ("intro", Toml::Bare(w)) => return Err(at(format!("intro must be true or false, not {w}"))),
-            ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
-            ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
-            ("db", Toml::Str(s)) => c.db = Some(board_path(s, home, cfg!(windows), "db").map_err(at)?),
-            ("workdays", Toml::List(days)) => c.workdays = workdays(days).map_err(at)?,
-            ("end_of_day", Toml::Str(s)) => c.end_of_day = hh_mm(s).ok_or_else(|| at(format!("end_of_day must be a time like \"18:00\", not \"{s}\"")))?,
-            ("focus_minutes", Toml::Int(m)) if (1..=600).contains(m) => c.focus_minutes = *m as u64,
-            ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
-            ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
-            ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
-            ("intro", Toml::Bool(b)) => c.intro = *b,
-            ("db" | "end_of_day" | "theme" | "colors", _) => return Err(want("a quoted string")),
-            ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
-            ("focus_minutes", _) => return Err(want("a whole number")),
-            _ => return Err(want("true or false")),
+            let v = value_of(value.trim()).map_err(at)?;
+            let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
+            match (key, &v) {
+                ("db" | "end_of_day" | "theme" | "colors", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
+                ("intro", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
+                    return Err(at(format!("intro must be true or false in lower case: intro = {}", w.to_lowercase())));
+                }
+                ("intro", Toml::Bare(w)) => return Err(at(format!("intro must be true or false, not {w}"))),
+                ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
+                ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
+                ("db", Toml::Str(s)) => c.db = Some(board_path(s, home, cfg!(windows), "db").map_err(at)?),
+                ("workdays", Toml::List(days)) => c.workdays = workdays(days).map_err(at)?,
+                ("end_of_day", Toml::Str(s)) => c.end_of_day = hh_mm(s).ok_or_else(|| at(format!("end_of_day must be a time like \"18:00\", not \"{s}\"")))?,
+                ("focus_minutes", Toml::Int(m)) if (1..=600).contains(m) => c.focus_minutes = *m as u64,
+                ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
+                ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
+                ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
+                ("intro", Toml::Bool(b)) => c.intro = *b,
+                ("db" | "end_of_day" | "theme" | "colors", _) => return Err(want("a quoted string")),
+                ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
+                ("focus_minutes", _) => return Err(want("a whole number")),
+                _ => return Err(want("true or false")),
+            }
+            Ok(())
+        };
+        match apply() {
+            Ok(()) => c.set.push(key),
+            Err(e) if TUI_KEYS.contains(&key) => c.warnings.push(e.0),
+            Err(e) => return Err(e),
         }
-        c.set.push(key);
     }
     Ok(c)
 }
@@ -290,6 +305,16 @@ impl Config {
         DAYS.iter().zip(self.workdays).filter(|(_, on)| *on).map(|(d, _)| *d).collect()
     }
 
+    /// Why the terminal board won't open: the mistakes in its own settings, if any.
+    pub fn tui_error(&self) -> Option<String> {
+        (!self.warnings.is_empty()).then(|| self.warnings.join("\n"))
+    }
+
+    /// What the CLI, the MCP server and the hooks print on stderr for each such mistake; they go on regardless.
+    pub fn warning_lines(&self) -> Vec<String> {
+        self.warnings.iter().map(|w| format!("huddle: warning: {w}; only the terminal board reads it, and it won't open until this is fixed")).collect()
+    }
+
     fn from(&self, key: &str) -> &'static str {
         if self.set.contains(&key) { "config" } else { "default" }
     }
@@ -301,7 +326,7 @@ impl Config {
             Ok((f, from)) => item(json!(f), from),
             Err(e) => json!({ "value": null, "from": "error", "error": e.0 }),
         };
-        json!({
+        let mut v = json!({
             "file": self.file.to_string_lossy(),
             "file_from": self.file_from,
             "file_exists": self.file_exists,
@@ -314,7 +339,11 @@ impl Config {
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
             }
-        })
+        });
+        if !self.warnings.is_empty() {
+            v["warnings"] = json!(self.warnings);
+        }
+        v
     }
 }
 
@@ -421,8 +450,12 @@ mod tests {
 
     #[test]
     fn mistakes_name_the_line_and_the_fix() {
+        // a mistake in a terminal-only setting is a warning, the others are errors; both name the line and the fix
         let fails = |text: &str, with: &str| {
-            let e = parse(text, None).unwrap_err().0;
+            let e = match parse(text, None) {
+                Err(e) => e.0,
+                Ok(c) => c.warnings.join("\n"),
+            };
             assert!(e.contains(with), "{text:?}: {e}");
         };
         fails("\n\nfocus_minuts = 5", "line 3: unknown setting \"focus_minuts\"");
@@ -447,6 +480,25 @@ mod tests {
         fails("theme = \"dark", "closing quote");
         fails("intro = true\nintro = false", "line 2: \"intro\" is set twice");
         fails("intro", "expected key = value");
+    }
+
+    #[test]
+    fn a_mistake_in_a_terminal_only_setting_is_a_warning_and_keeps_its_default() {
+        for text in ["theme = \"blue\"", "colors = 'x'", "intro = yes", "focus_minutes = 0", "theme = dark", "intro = true\nintro = false"] {
+            let c = parse(&format!("end_of_day = \"17:00\"\n{text}"), None).unwrap_or_else(|e| panic!("{text:?}: {}", e.0));
+            assert_eq!(c.end_of_day, (17, 0), "{text:?}"); // the rest of the file still counts
+            assert_eq!(c.warnings.len(), 1, "{text:?}: {:?}", c.warnings);
+            assert!(c.tui_error().unwrap().starts_with("line "), "{text:?}");
+        }
+        let c = parse("theme = \"blue\"", None).unwrap();
+        assert_eq!((c.theme, c.set.len()), ("dark", 0));
+        assert!(c.warning_lines()[0].contains("only the terminal board reads it"));
+        assert!(c.view(Ok(("/b.db".into(), "default")))["warnings"][0].as_str().unwrap().contains("theme must be one of"));
+        // a mistake anywhere else still stops everything
+        for text in ["db = \"rel.db\"", "workdays = []", "end_of_day = \"6pm\"", "nope = 1", "[t]"] {
+            assert!(parse(text, None).is_err(), "{text:?}");
+        }
+        assert_eq!(parse("intro = false", None).unwrap().tui_error(), None);
     }
 
     #[test]
