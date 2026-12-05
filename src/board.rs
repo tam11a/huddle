@@ -309,6 +309,15 @@ fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now
     Ok(())
 }
 
+/// The latest `limit` events on one task, newest first: (when, type, payload).
+pub fn task_history(db: &Connection, id: i64, limit: i64) -> Result<Vec<(i64, String, Value)>> {
+    let rows: Vec<(i64, String, String)> = db
+        .prepare("SELECT created_at, type, payload FROM events WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2")?
+        .query_map(params![id, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows.into_iter().map(|(at, kind, payload)| (at, kind, serde_json::from_str(&payload).unwrap_or(Value::Null))).collect())
+}
+
 /// Registers a project for a repo folder. Moving a slug that's already registered to another folder needs `replace`;
 /// a folder already registered under another slug is refused, since its commits could only ever move one of them.
 pub fn add_project(db: &Connection, slug: &str, path: &str, replace: bool) -> Result<Value> {
