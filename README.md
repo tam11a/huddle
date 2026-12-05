@@ -167,7 +167,7 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle start 12` / `huddle stop` | Starts and stops the timer on a task |
 | `huddle project add <slug>` | Registers the current repo (from any of its folders) and installs its post-commit hook |
 | `huddle export --format md` | Prints the board as Markdown; `--format json` is everything, for `import`; `csv` is tasks; `--out file` writes a new file |
-| `huddle import board.json` | Restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids) |
+| `huddle import board.json` | Restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids; the same export twice needs `--force`). Reads UTF-8, with or without a byte-order mark, and UTF-16 with one |
 | `huddle backup` | Copies the board file safely, even while Claude is using it, to a dated file next to it (or `--out file`) |
 | `huddle config` | Prints the settings in force and where each came from; `config path` prints the file, `config init` writes a commented one |
 | `cargo build --release` | Builds the release binary |

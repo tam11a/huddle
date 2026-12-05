@@ -41,8 +41,8 @@ pub fn usage() -> String {
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
   export [--format json|csv|md] [--out file]   the whole board: json (everything, for import), csv (tasks), md (to read);
                                --out writes a new file instead of printing
-  import <file.json> [--merge] restore a json export into an empty board (ids kept); --merge adds it to a board in use
-                               with new ids, matching projects by slug
+  import <file.json> [--merge] [--force]   restore a json export into an empty board (ids kept); --merge adds it to a
+                               board in use with new ids, matching projects by slug; the same export twice needs --force
   backup [--out file]          a consistent copy of the board file (default: next to it, named with the date and time)
   config                       the settings in force (board file, workdays, end of day, focus length, theme, colours, intro)
                                and where each came from; `config path` prints the config file, `config init` writes a
@@ -80,7 +80,7 @@ const VALUES: [&str; 24] = [
     "limit",
     "offset",
 ];
-const FLAGS: [&str; 9] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge"];
+const FLAGS: [&str; 10] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge", "force"];
 
 struct Args {
     /// words before `--`
@@ -159,7 +159,7 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("report", _) => s(1, (0, 1), false, &[]),
         ("hook", _) => s(1, (0, 2), false, &[]),
         ("export", _) => s(1, (0, 0), false, &["format", "out"]),
-        ("import", _) => s(1, (1, 1), false, &["merge"]),
+        ("import", _) => s(1, (1, 1), false, &["merge", "force"]),
         ("backup", _) => s(1, (0, 0), false, &["out"]),
         _ => None,
     }
@@ -378,12 +378,36 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         }
         "import" => {
             let file = need(arg(0), "the export file")?;
-            let text = std::fs::read_to_string(file).map_err(|e| Error::invalid(format!("can't read {file}: {e}")))?;
+            let bytes = std::fs::read(file).map_err(|e| Error::invalid(format!("can't read {file}: {e}")))?;
+            let text = decode_text(&bytes).map_err(|e| Error::invalid(format!("{file}: {e}")))?;
             let data: Value = serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{file} isn't JSON ({e}); import reads `huddle export --format json`")))?;
-            json(board::import(db, &data, o("merge").is_some(), now())?)
+            json(board::import(db, &data, o("merge").is_some(), o("force").is_some(), now())?)
         }
         "backup" => json(board::backup(db, o("out"), now())?),
         _ => err(format!("unknown command \"{what}\"\n\n{}", usage())),
+    }
+}
+
+/// A text file's bytes as a string: UTF-8 with or without a byte-order mark, or UTF-16 with one (what Windows
+/// PowerShell 5.1's `>` and `Out-File` write).
+fn decode_text(bytes: &[u8]) -> std::result::Result<String, String> {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        if !rest.len().is_multiple_of(2) {
+            return Err("is cut off partway through a UTF-16 character".to_string());
+        }
+        String::from_utf16(&rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect::<Vec<_>>()).map_err(|_| "isn't valid UTF-16 text".to_string())
+    };
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).map_err(|_| "isn't valid UTF-8 text".into()),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8(bytes.to_vec()).map_err(|_| {
+            if bytes.iter().take(64).any(|b| *b == 0) {
+                "looks like UTF-16 without a byte-order mark; save it as UTF-8 (in PowerShell: Out-File -Encoding utf8)".into()
+            } else {
+                "isn't UTF-8 text; save it as UTF-8".into()
+            }
+        }),
     }
 }
 
@@ -400,6 +424,30 @@ mod tests {
     fn fails(db: &Connection, args: &[&str], with: &str) {
         let e = run_(db, args).unwrap_err().0;
         assert!(e.contains(with), "{args:?}: {e}");
+    }
+
+    #[test]
+    fn import_reads_utf8_with_a_bom_and_utf16() {
+        let json = r#"{"huddle_export":1,"tasks":[{"id":1,"title":"Café ☕"}]}"#;
+        let bom8 = [&[0xEF, 0xBB, 0xBF][..], json.as_bytes()].concat();
+        let le: Vec<u8> = [0xFF, 0xFE].into_iter().chain(json.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain(json.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        for bytes in [json.as_bytes().to_vec(), bom8, le, be] {
+            assert_eq!(decode_text(&bytes).unwrap(), json);
+        }
+        let bare16: Vec<u8> = json.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(decode_text(&bare16).unwrap_err().contains("UTF-16 without a byte-order mark"));
+        assert!(decode_text(&[0xFF, 0xFE, 0x41]).unwrap_err().contains("cut off"));
+        // and through the command: a BOM no longer stops the import
+        let file = std::env::temp_dir().join(format!("huddle-bom-{}.json", std::process::id()));
+        let from = board::open_db(":memory:").unwrap();
+        board::add_task(&from, &NewTask { title: "Café ☕", ..Default::default() }, 1).unwrap();
+        let export = board::export_json(&from, 2).unwrap().to_string();
+        std::fs::write(&file, [&[0xEF, 0xBB, 0xBF][..], export.as_bytes()].concat()).unwrap();
+        let db = board::open_db(":memory:").unwrap();
+        run_(&db, &["import", &file.to_string_lossy()]).unwrap();
+        assert_eq!(board::get_task(&db, 1).unwrap().title, "Café ☕");
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

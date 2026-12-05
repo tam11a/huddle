@@ -41,7 +41,7 @@ Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T
 - Ask before creating or changing more than one task at a time.
 - If the user wants to see the whole board, tell them to run `huddle` with no arguments in their terminal.
 - Settings (which board file, work week, end of day, focus length, theme) live in one config file: `huddle config` shows them and where each came from, `huddle config init` writes a commented one. To use another board, set `db` there rather than only `SCRUM_DB` in Claude Code's settings, which the git hook and the terminal don't see.
-- To move or save the board, use the command line (there is no MCP tool for it): `huddle export` (`--format json|csv|md`, `--out file`) writes the whole board, `huddle import file.json` restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids), and `huddle backup` (`--out file`) copies the board file safely while it is in use. Ask before importing.
+- To move or save the board, use the command line (there is no MCP tool for it): `huddle export` (`--format json|csv|md`, `--out file`) writes the whole board, `huddle import file.json` restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids; merging the same export again is refused unless `--force`, since it would add every task twice), and `huddle backup` (`--out file`) copies the board file safely while it is in use. Ask before importing.
 - When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first).
 
 ## Rituals

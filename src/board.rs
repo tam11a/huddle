@@ -1943,7 +1943,8 @@ fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// Live tasks (not deleted) as CSV, one row each, with a header. Dates are local ISO with the offset.
+/// Live tasks (not deleted) as CSV, one row each, with a header. Dates are local ISO with the offset. The tags cell
+/// joins a task's tags with commas, which a tag can never contain (tags are split on commas when set or imported).
 pub fn export_csv(db: &Connection) -> Result<String> {
     let mut out = String::from("id,title,status,priority,project,sprint,parent,points,due,tags,repeats,created,done,blocked_reason,description\r\n");
     let opt = |v: Option<i64>, f: fn(i64) -> String| v.map(f).unwrap_or_default();
@@ -1958,7 +1959,7 @@ pub fn export_csv(db: &Connection) -> Result<String> {
             opt(parent, |p| p.to_string()),
             opt(points, |p| p.to_string()),
             opt(due, iso_local),
-            tags.join(";"),
+            tags.join(","),
             recur.unwrap_or_default(),
             iso_local(created),
             opt(done, iso_local),
@@ -2037,6 +2038,12 @@ fn json_to_sql(v: &Value, what: &str) -> Result<Sql> {
     })
 }
 
+/// A short fingerprint of an export's content (64-bit FNV-1a of its JSON, in hex), the same for the same file.
+fn export_fingerprint(data: &Value) -> String {
+    let hash = data.to_string().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
 /// Counts of what an empty board would hold no rows of.
 fn board_is_empty(db: &Connection) -> Result<bool> {
     for table in EXPORT_TABLES {
@@ -2051,7 +2058,11 @@ fn board_is_empty(db: &Connection) -> Result<bool> {
 /// Restores a JSON export. Into an empty board everything keeps its id, so "#12" still means the same task. A board
 /// with anything on it is refused unless `merge`: then every row is added alongside what's there with a new id
 /// (references follow), and a project whose slug is already registered is the same project. All or nothing.
-pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Value> {
+///
+/// Each import records the export's fingerprint, so merging the same export into a board that already has it is
+/// refused unless `force` (it would add every task twice). A merged timer that was running when the export was taken
+/// is stopped at the export's time, so at most one timer runs.
+pub fn import(db: &Connection, data: &Value, merge: bool, force: bool, now: i64) -> Result<Value> {
     let version = data.get("huddle_export").and_then(Value::as_i64);
     if version != Some(EXPORT_VERSION) {
         return err(match version {
@@ -2063,12 +2074,28 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
     if data.get("schema").and_then(Value::as_i64).is_some_and(|s| s > schema) {
         return err("this export was made by a newer huddle; update huddle first");
     }
+    let fingerprint = export_fingerprint(data);
     tx(db, || {
         let empty = board_is_empty(db)?;
         if !empty && !merge {
             return err(
                 "the board isn't empty; import into a new board (set SCRUM_DB or db in the config file to a new file), or add --merge to add the export's rows alongside",
             );
+        }
+        if !empty && !force {
+            let before: Option<i64> = db
+                .query_row(
+                    "SELECT created_at FROM events WHERE type = 'board.import' AND json_extract(payload, '$.export') = ?1 ORDER BY id DESC LIMIT 1",
+                    [&fingerprint],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(at) = before {
+                return err(format!(
+                    "this export was already imported into this board ({}); importing it again would add every task twice. Add --force to do it anyway",
+                    fmt_when(at)
+                ));
+            }
         }
         let keep_ids = empty;
         let mut ids: std::collections::HashMap<&str, std::collections::HashMap<i64, i64>> = std::collections::HashMap::new();
@@ -2121,12 +2148,22 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
                 if table == "tasks" {
                     for tag in row.get("tags").and_then(Value::as_array).into_iter().flatten() {
                         let Some(tag) = tag.as_str() else { return err("a task's tags must be strings") };
-                        db.execute("INSERT OR IGNORE INTO tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+                        // the same rules as setting tags, so a tag never holds a comma
+                        for tag in parse_tags(tag) {
+                            db.execute("INSERT OR IGNORE INTO tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+                        }
                     }
                 }
                 n += 1;
             }
             counts.insert(table.into(), json!(n));
+        }
+        if !keep_ids {
+            // a timer running when the export was taken stops then, so the board keeps one timer at most
+            let taken = data.get("exported_at").and_then(Value::as_i64).unwrap_or(now).min(now);
+            for id in ids.get("time_entries").into_iter().flat_map(|m| m.values()) {
+                db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE id = ?1 AND ended_at IS NULL", params![id, taken])?;
+            }
         }
         let tasks = ids.remove("tasks").unwrap_or_default();
         for (task, column, points_at) in later {
@@ -2134,15 +2171,15 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
                 db.execute(&format!("UPDATE tasks SET {column} = ?1 WHERE id = ?2"), params![to, id])?;
             }
         }
-        let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids });
+        let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids, "export": fingerprint });
         log_event(db, "board.import", None, result.clone(), now)?;
         Ok(result)
     })
 }
 
 /// A consistent copy of the board in one SQLite file, taken with VACUUM INTO, so it is safe while Claude or the board
-/// is writing. By default it goes next to the board as `<name>-backup-<date>-<time>.db`; an existing file is never
-/// overwritten.
+/// is writing. By default it goes next to the board as `<name>-backup-<date>-<time>.db`, with `-2`, `-3`… added when
+/// that name is taken; a file named with `out` that already exists is refused. An existing file is never overwritten.
 pub fn backup(db: &Connection, out: Option<&str>, now: i64) -> Result<Value> {
     let board = db.path().unwrap_or_default();
     let file = match out {
@@ -2151,7 +2188,11 @@ pub fn backup(db: &Connection, out: Option<&str>, now: i64) -> Result<Value> {
         None => {
             let p = Path::new(board);
             let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scrum".into());
-            p.with_file_name(format!("{stem}-backup-{}.db", crate::time::stamp(now)))
+            let stamp = crate::time::stamp(now);
+            (1..)
+                .map(|n| p.with_file_name(if n == 1 { format!("{stem}-backup-{stamp}.db") } else { format!("{stem}-backup-{stamp}-{n}.db") }))
+                .find(|f| !f.exists())
+                .unwrap_or_default()
         }
     };
     if file.exists() {
@@ -3017,12 +3058,12 @@ mod tests {
         assert_eq!(v["tasks"][1]["tags"], json!(["=sum(a1)", "pay"]));
         let fresh = open_db(":memory:").unwrap();
         // through text, as the CLI does
-        let r = import(&fresh, &serde_json::from_str(&v.to_string()).unwrap(), false, now).unwrap();
+        let r = import(&fresh, &serde_json::from_str(&v.to_string()).unwrap(), false, false, now).unwrap();
         assert_eq!((r["imported"]["tasks"].as_i64(), r["ids_kept"].as_bool()), (Some(6), Some(true)));
         assert_eq!(dump(&fresh), dump(&db));
         assert_eq!(get_task(&fresh, 1).unwrap().parent_id, Some(2)); // a parent that came after its subtask
         // importing again is refused: the board isn't empty any more
-        let again = import(&fresh, &v, false, now).unwrap_err().0;
+        let again = import(&fresh, &v, false, false, now).unwrap_err().0;
         assert!(again.contains("isn't empty") && again.contains("--merge"), "{again}");
     }
 
@@ -3033,7 +3074,7 @@ mod tests {
         let db = db();
         add_project(&db, "web", &env::temp_dir().to_string_lossy(), false).unwrap();
         add(&db, "Already here", None, None, now);
-        let r = import(&db, &v, true, now).unwrap();
+        let r = import(&db, &v, true, false, now).unwrap();
         assert_eq!((r["merged"].as_bool(), r["ids_kept"].as_bool()), (Some(true), Some(false)));
         assert_eq!(list_projects(&db).unwrap().len(), 1); // "web" is the same project
         let tasks = list_tasks(&db, &Filter { status: Some("all"), limit: Some(100), ..Default::default() }, now).unwrap();
@@ -3051,11 +3092,55 @@ mod tests {
     }
 
     #[test]
+    fn merging_the_same_export_twice_is_refused_unless_forced() {
+        let now = at("2026-10-28T10:00");
+        let v = export_json(&full_board(now), now).unwrap();
+        let db = db();
+        add(&db, "Already here", None, None, now);
+        import(&db, &v, true, false, now).unwrap();
+        let count = || db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0)).unwrap();
+        let after_one = count();
+        let e = import(&db, &v, true, false, now).unwrap_err().0;
+        assert!(e.contains("already imported") && e.contains("--force"), "{e}");
+        assert_eq!(count(), after_one); // nothing added
+        import(&db, &v, true, true, now).unwrap(); // asked for: done
+        assert_eq!(count(), after_one * 2 - 1);
+        // a board restored from the export already has it, so merging it in again is refused too
+        let restored = db_with(&v, now);
+        assert!(import(&restored, &v, true, false, now).unwrap_err().0.contains("already imported"));
+    }
+
+    fn db_with(v: &Value, now: i64) -> Connection {
+        let db = db();
+        import(&db, v, false, false, now).unwrap();
+        db
+    }
+
+    #[test]
+    fn a_merged_running_timer_stops_at_the_export_time_so_one_timer_runs() {
+        let now = at("2026-10-28T10:00");
+        let source = db();
+        add(&source, "Theirs", None, None, now);
+        start_timer(&source, "1", now).unwrap(); // still running when exported
+        let taken = now + 3_600_000;
+        let v = export_json(&source, taken).unwrap();
+        let db = db();
+        add(&db, "Mine", None, None, now);
+        start_timer(&db, "1", now + 60_000).unwrap();
+        import(&db, &v, true, false, now + 7_200_000).unwrap();
+        let open: i64 = db.query_row("SELECT COUNT(*) FROM time_entries WHERE ended_at IS NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(open, 1);
+        assert_eq!(running_timer(&db).unwrap().map(|t| t.1), Some(1)); // the board's own timer keeps running
+        let ended: i64 = db.query_row("SELECT ended_at FROM time_entries WHERE task_id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(ended, taken); // the merged one counts up to the export, not up to now
+    }
+
+    #[test]
     fn a_bad_export_is_refused_and_changes_nothing() {
         let now = at("2026-10-28T10:00");
         let db = db();
         let fails = |v: Value, with: &str| {
-            let e = import(&db, &v, false, now).unwrap_err().0;
+            let e = import(&db, &v, false, false, now).unwrap_err().0;
             assert!(e.contains(with), "{e}");
             assert!(board_is_empty(&db).unwrap(), "a failed import left rows behind");
         };
@@ -3077,7 +3162,11 @@ mod tests {
         let lines: Vec<&str> = csv.trim_end().split("\r\n").collect(); // records end in CRLF; a line break inside a field is quoted
         assert_eq!(lines[0], "id,title,status,priority,project,sprint,parent,points,due,tags,repeats,created,done,blocked_reason,description");
         assert_eq!(lines.len(), 6); // the header and five live tasks; the deleted one is left out
-        assert!(lines[2].starts_with("2,\"Checkout, \"\"v2\"\"\",doing,normal,web,Sprint 1,,3,,'=sum(a1);pay,"), "{}", lines[2]);
+        // tags are joined with a comma, which a tag can't contain, so the cell splits back exactly
+        assert!(lines[2].starts_with("2,\"Checkout, \"\"v2\"\"\",doing,normal,web,Sprint 1,,3,,\"'=sum(a1),pay\","), "{}", lines[2]);
+        update_task(&db, "1", &Patch { tags: Some("a;b, c"), ..Default::default() }, now).unwrap();
+        let csv = export_csv(&db).unwrap();
+        assert!(csv.split("\r\n").nth(1).unwrap().contains(",\"a;b,c\","), "{csv}");
         assert!(lines[1].starts_with("1,Write tests,todo,normal,,,2,,2026-10-30T18:00:00.000"), "{}", lines[1]);
         assert_eq!(csv_field("-1"), "'-1");
         assert_eq!(csv_field("a\nb"), "\"a\nb\"");
@@ -3117,9 +3206,13 @@ mod tests {
         assert_eq!(fs::canonicalize(file.parent().unwrap()).unwrap(), fs::canonicalize(&dir).unwrap());
         assert_eq!(b["tasks"], 1);
         assert_eq!(get_task(&open_db(&file.to_string_lossy()).unwrap(), 1).unwrap().title, "Keep me");
-        assert!(backup(&db, None, now).unwrap_err().0.contains("already exists"));
+        // a second backup in the same second gets its own name instead of an error
+        let second = backup(&db, None, now).unwrap();
+        assert!(second["file"].as_str().unwrap().ends_with(&format!("scrum-backup-{}-2.db", crate::time::stamp(now))), "{second}");
+        assert_eq!(second["tasks"], 1);
         let named = dir.join("sub").join("mine.db");
         assert_eq!(backup(&db, Some(&named.to_string_lossy()), now).unwrap()["tasks"], 1);
+        assert!(backup(&db, Some(&named.to_string_lossy()), now).unwrap_err().0.contains("already exists")); // a name given is never overwritten
         assert!(backup(&open_db(":memory:").unwrap(), None, now).unwrap_err().0.contains("--out"));
         drop(db);
         let _ = fs::remove_dir_all(&dir);
