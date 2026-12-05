@@ -252,7 +252,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a card needs the task, its colour, selection, flash state and clock, and the width; a struct for one call site adds noise")]
 fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now: Instant, today: i64, tomorrow: i64, w: usize) -> Paragraph<'static> {
     let rest = if selected { SURFACE } else { BASE };
     let bg = match flash {
@@ -486,7 +486,7 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
         let room = r.width.saturating_sub(10) as usize;
         let n = p.value.chars().count();
         let tail: String = p.value.chars().skip(n.saturating_sub(room)).collect();
-        let blink = (t.saturating_duration_since(p.opened).as_millis() / 530) % 2 == 0;
+        let blink = (t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
         vec![Line::from(vec![Span::styled("❯ ", bold(color)), Span::styled(tail, fg(TEXT)), Span::styled(if blink { "▎" } else { " " }, fg(color))])]
     };
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), r);

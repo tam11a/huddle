@@ -108,10 +108,8 @@ const MIGRATIONS: [&str; 2] = ["
 "];
 
 pub fn open_db(file: &str) -> Result<Connection> {
-    if file != ":memory:" {
-        if let Some(dir) = Path::new(file).parent() {
-            fs::create_dir_all(dir)?;
-        }
+    if file != ":memory:" && let Some(dir) = Path::new(file).parent() {
+        fs::create_dir_all(dir)?;
     }
     let db = Connection::open(file)?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
@@ -812,7 +810,10 @@ pub fn list_sprints(db: &Connection, all: bool, now: i64) -> Result<Vec<Value>> 
         .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     ids.into_iter().map(|id| {
         let mut s = sprint_detail(db, &id.to_string(), now)?;
-        s.as_object_mut().map(|o| { o.shift_remove("burndown"); o.shift_remove("open"); });
+        if let Some(o) = s.as_object_mut() {
+            o.shift_remove("burndown");
+            o.shift_remove("open");
+        }
         Ok(s)
     }).collect()
 }
@@ -980,10 +981,8 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         let (task, at, kind, payload) = row?;
         let p: Value = serde_json::from_str(&payload).unwrap_or_default();
         let to = if kind == "task.add" { &p["status"] } else { &p["to"] };
-        if p["from"] == "blocked" {
-            if let Some(start) = since.remove(&task) {
-                clip(task, start, at);
-            }
+        if p["from"] == "blocked" && let Some(start) = since.remove(&task) {
+            clip(task, start, at);
         }
         if to == "blocked" {
             since.insert(task, at);
@@ -1209,7 +1208,7 @@ mod tests {
 
     #[test]
     fn migration_2_upgrades_an_existing_board_in_place() {
-        let file = std::env::temp_dir().join(format!("huddle-upgrade-{}.db", std::process::id()));
+        let file = env::temp_dir().join(format!("huddle-upgrade-{}.db", std::process::id()));
         let _ = fs::remove_file(&file);
         {
             let old = Connection::open(&file).unwrap();

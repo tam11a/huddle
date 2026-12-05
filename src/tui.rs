@@ -47,6 +47,7 @@ pub enum Action {
 }
 
 /// One step back: the task as it was before the last change, or the task the last add created.
+#[expect(clippy::large_enum_variant, reason = "only one Undo is ever held, in State; boxing would add an allocation per edit for no saving")]
 enum Undo {
     Changed(Task),
     Added(i64),
@@ -623,7 +624,7 @@ mod tests {
         keys(&mut s, &db, &typed("ui, bug").iter().map(String::as_str).collect::<Vec<_>>());
         keys(&mut s, &db, &["return"]);
         let t = board::get_task(&db, 1).unwrap();
-        assert_eq!((t.points, t.tags.clone()), (Some(5), vec!["bug".to_string(), "ui".to_string()]));
+        assert_eq!((t.points, t.tags), (Some(5), vec!["bug".to_string(), "ui".to_string()]));
         keys(&mut s, &db, &["u"]); // undo brings the old tags back, and keeps the points and sprint
         let t = board::get_task(&db, 1).unwrap();
         assert_eq!((t.points, t.tags.len(), t.sprint_id), (Some(5), 0, Some(1)));
