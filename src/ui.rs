@@ -21,7 +21,8 @@ use unicode_width::UnicodeWidthStr;
 
 type Rgb = (u8, u8, u8);
 const TEXT: Rgb = (205, 214, 244);
-const DIM: Rgb = (127, 132, 156);
+/// a touch lighter than Mocha's overlay1 (127, 132, 156), which is 4.4:1 on the base: under the 4.5:1 text minimum (TB-4)
+const DIM: Rgb = (130, 135, 160);
 const SUBTLE: Rgb = (69, 71, 90);
 const SURFACE: Rgb = (49, 50, 68);
 const BASE: Rgb = (30, 30, 46);
@@ -52,23 +53,24 @@ pub struct View<'a> {
     pub file: &'a str,
 }
 
-/// The light theme: each Mocha colour above and its Catppuccin Latte counterpart (DIM takes Latte's subtext0
-/// rather than overlay1, which is too faint on a light background).
+/// The light theme: each Mocha colour above and its Catppuccin Latte counterpart. Latte's own yellow, peach, green,
+/// teal, pink, blue, subtext0 and overlay are too light for text on its base (yellow is 2.3:1), so those are
+/// darkened, keeping their hue, until text reaches 4.5:1 on the base and 3:1 on the selection (TB-4, NFR-A11Y-4).
 const LATTE: [(Rgb, Rgb); 14] = [
     (TEXT, (76, 79, 105)),
-    (DIM, (108, 111, 133)),
+    (DIM, (104, 107, 128)),
     (SUBTLE, (188, 192, 204)),
     (SURFACE, (204, 208, 218)),
     (BASE, (239, 241, 245)),
     (RED, (210, 15, 57)),
-    (PEACH, (254, 100, 11)),
-    (YELLOW, (223, 142, 29)),
-    (GREEN, (64, 160, 43)),
-    (TEAL, (23, 146, 153)),
-    (BLUE, (30, 102, 245)),
+    (PEACH, (185, 73, 8)),
+    (YELLOW, (149, 95, 19)),
+    (GREEN, (49, 123, 33)),
+    (TEAL, (19, 120, 125)),
+    (BLUE, (29, 98, 235)),
     (MAUVE, (136, 57, 239)),
-    (PINK, (234, 118, 203)),
-    (OVERLAY, (124, 127, 147)),
+    (PINK, (159, 80, 138)),
+    (OVERLAY, (104, 107, 123)),
 ];
 
 /// How many colours the terminal shows.
@@ -114,6 +116,16 @@ fn no_color() -> bool {
     *NO.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) || look().theme == "mono")
 }
 
+/// The selected card or row is shown in reverse video, not by a background colour: with no colour, and in the light
+/// theme in 16 colours, where the terminal's own greys are too close to its background to mark it (TB-3).
+fn reverse_selection() -> bool {
+    no_color() || reversed(look())
+}
+
+fn reversed(l: Look) -> bool {
+    l.theme == "light" && l.depth == Depth::X16
+}
+
 /// A palette colour in the theme's own colours. Colours that aren't in the palette (blends) pass through.
 fn tone(rgb: Rgb, theme: &str) -> Rgb {
     match theme {
@@ -124,6 +136,12 @@ fn tone(rgb: Rgb, theme: &str) -> Rgb {
 
 /// A colour as the terminal can show it.
 fn paint(rgb: Rgb, l: Look) -> Color {
+    if l.depth == Depth::X16
+        && l.theme == "light"
+        && let Some(grey) = light16(rgb)
+    {
+        return grey;
+    }
     let rgb = tone(rgb, l.theme);
     match l.depth {
         Depth::True => Color::Rgb(rgb.0, rgb.1, rgb.2),
@@ -176,6 +194,19 @@ fn ansi16(rgb: Rgb) -> Color {
         h if h < 200.0 => pick(Color::Cyan, Color::LightCyan),
         h if h < 260.0 => pick(Color::Blue, Color::LightBlue),
         _ => pick(Color::Magenta, Color::LightMagenta),
+    }
+}
+
+/// The light theme's greys in 16 colours, by what they do rather than how light they are: by lightness, text would
+/// be grey on white and the selection white on white (TB-3). Black text, dark grey for dim text, light grey for
+/// borders, and the bright white background.
+fn light16(rgb: Rgb) -> Option<Color> {
+    match rgb {
+        TEXT => Some(Color::Black),
+        DIM | OVERLAY => Some(Color::DarkGray),
+        SUBTLE | SURFACE => Some(Color::Gray),
+        BASE => Some(Color::White),
+        _ => None,
     }
 }
 
@@ -398,7 +429,7 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
                     Span::styled(format!("   ◆ {name} {}/{} {unit} · {}d left", sp["done"], sp["scope"], sp["days_left"]), bold(MAUVE))
                 }
             }))
-            .chain([Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(SUBTLE))])
+            .chain([Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(DIM))])
             .collect::<Vec<_>>(),
         )),
         left,
@@ -478,7 +509,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
         if col.is_empty() {
             let hint = if on { "press a to add" } else { "·" };
             let row = Rect { y: inner.y + inner.height / 2, height: 1.min(inner.height), ..inner };
-            f.render_widget(Paragraph::new(Span::styled(hint, fg(SUBTLE))).centered(), row);
+            f.render_widget(Paragraph::new(Span::styled(hint, fg(DIM))).centered(), row);
             continue;
         }
         for (r, t) in col.iter().skip(top).take(fits).enumerate() {
@@ -549,7 +580,7 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
     }
     let p = Paragraph::new(vec![first, Line::from(meta)]);
     match bg {
-        _ if no_color() && selected => p.style(Style::new().add_modifier(Modifier::REVERSED)),
+        _ if reverse_selection() && selected => p.style(Style::new().add_modifier(Modifier::REVERSED)),
         Some(bg) => p.style(Style::new().bg(c(bg))),
         None => p,
     }
@@ -597,10 +628,10 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
         ];
         spans.extend(due);
         let line = Line::from(spans);
-        // under NO_COLOR the selected row is shown in reverse video, not by a background colour alone (T-16)
+        // under NO_COLOR (and the light theme in 16 colours) the selected row is reverse video, not a background (T-16)
         lines.push(if !on {
             line
-        } else if no_color() {
+        } else if reverse_selection() {
             line.style(Style::new().add_modifier(Modifier::REVERSED))
         } else {
             line.style(Style::new().bg(c(SURFACE)))
@@ -705,7 +736,7 @@ fn chart_panel(f: &mut Frame, area: Rect, grow: f64, b: &Board, now: i64) {
 fn project_panel(f: &mut Frame, area: Rect, b: &Board) {
     let block = panel(" projects · this week ".into(), TEAL).padding(Padding::horizontal(1));
     if b.projects.is_empty() {
-        let lines = vec![Line::styled("no projects yet", fg(DIM)), Line::styled("huddle project add <slug>", fg(SUBTLE))];
+        let lines = vec![Line::styled("no projects yet", fg(DIM)), Line::styled("huddle project add <slug>", fg(DIM))];
         return f.render_widget(Paragraph::new(lines).block(block), area);
     }
     let most = b.projects.iter().map(|p| p.open).max().unwrap_or(0).max(1);
@@ -1111,7 +1142,7 @@ fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant,
         let span = (days.len() as f64).max(1.0);
         let label = |d: Option<&Value>| Span::styled(d.map(|d| str_(&d["day"])).unwrap_or_default(), fg(DIM));
         let chart_w = Chart::new(vec![
-            Dataset::default().name("ideal").marker(Marker::Braille).graph_type(GraphType::Line).style(fg(SUBTLE)).data(&ideal),
+            Dataset::default().name("ideal").marker(Marker::Braille).graph_type(GraphType::Line).style(fg(DIM)).data(&ideal),
             Dataset::default().name("remaining").marker(Marker::Braille).graph_type(GraphType::Line).style(bold(PINK)).data(&remaining),
         ])
         .block(panel(" burndown ".into(), PINK))
@@ -1347,5 +1378,64 @@ mod tests {
         assert_eq!(depth("auto", with(&[])), Depth::X256);
         assert_eq!(depth("16", with(&[("COLORTERM", "truecolor")])), Depth::X16); // asked for by name: wins
         assert_eq!(depth("truecolor", with(&[])), Depth::True);
+    }
+
+    /// WCAG 2 relative luminance and contrast ratio.
+    fn contrast(a: Rgb, b: Rgb) -> f64 {
+        let lin = |v: u8| {
+            let v = v as f64 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: Rgb| 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2);
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Every colour drawn as text reaches 4.5:1 on the background in both themes, and 3:1 on the selected card or
+    /// row (where the bar and bold title also mark it); the body text keeps 4.5:1 there too. The progress fills are
+    /// indicators, held to 3:1 on their track. SUBTLE is left out: it only draws borders and empty bar segments,
+    /// decoration that a title or a count next to it already says (NFR-A11Y-4).
+    #[test]
+    fn text_colours_reach_wcag_contrast_in_both_themes() {
+        let text = [TEXT, DIM, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY];
+        for theme in ["dark", "light"] {
+            let (base, surface) = (tone(BASE, theme), tone(SURFACE, theme));
+            for c in text {
+                let fg = tone(c, theme);
+                assert!(contrast(fg, base) >= 4.5, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the base", contrast(fg, base));
+                assert!(contrast(fg, surface) >= 3.0, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the selection", contrast(fg, surface));
+            }
+            assert!(contrast(tone(TEXT, theme), surface) >= 4.5, "{theme}: text on the selection");
+            for fill in [GREEN, PEACH, MAUVE] {
+                assert!(contrast(tone(fill, theme), surface) >= 3.0, "{theme}: gauge fill {fill:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_theme_in_16_colours_keeps_text_readable_and_the_selection_visible() {
+        use Color::*;
+        let l = Look { theme: "light", depth: Depth::X16 };
+        // xterm's default palette, a stand-in for whatever the terminal's own is
+        let xterm = |c: Color| match c {
+            Black => (0, 0, 0),
+            DarkGray => (127, 127, 127),
+            Gray => (229, 229, 229),
+            White => (255, 255, 255),
+            c => panic!("{c:?} is not a grey"),
+        };
+        let bg = xterm(paint(BASE, l));
+        assert!(contrast(xterm(paint(TEXT, l)), bg) >= 4.5);
+        assert!(contrast(xterm(paint(DIM, l)), bg) >= 3.0); // dim text is dark grey, never grey on white
+        assert_ne!(paint(DIM, l), Gray);
+        assert_ne!(paint(SURFACE, l), paint(BASE, l));
+        assert!(reversed(l)); // and the selection is reverse video, which every palette shows
+        assert!(!reversed(Look { theme: "dark", depth: Depth::X16 }) && !reversed(Look { theme: "light", depth: Depth::True }));
+        // the hues are the dark ANSI ones, which a light terminal draws dark enough to read
+        let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(|c| paint(c, l));
+        assert_eq!(hues, [Red, Yellow, Yellow, Green, Cyan, Blue, Magenta, Magenta]);
+        // dark in 16 colours is as before
+        let dark = Look { theme: "dark", depth: Depth::X16 };
+        assert_eq!([TEXT, DIM, SURFACE, BASE].map(|c| paint(c, dark)), [White, Gray, DarkGray, Black]);
     }
 }
