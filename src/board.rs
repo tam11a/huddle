@@ -2054,7 +2054,7 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
             }
         }
         let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids });
-        log_event(db, "import", None, result.clone(), now)?;
+        log_event(db, "board.import", None, result.clone(), now)?;
         Ok(result)
     })
 }
@@ -2810,7 +2810,7 @@ mod tests {
     /// An export without the moment it was made, for comparing two boards.
     fn dump(db: &Connection) -> Value {
         let mut v = export_json(db, 0).unwrap();
-        v["events"] = json!(v["events"].as_array().unwrap().iter().filter(|e| e["type"] != "import").collect::<Vec<_>>());
+        v["events"] = json!(v["events"].as_array().unwrap().iter().filter(|e| e["type"] != "board.import").collect::<Vec<_>>());
         v
     }
 

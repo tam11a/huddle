@@ -172,6 +172,7 @@ Every write appends one row. `source` is always `scrum`.
 | `project.add` | A project is registered or its path changes | `{"slug", "path"}` |
 | `sprint.add` | A sprint is created | `{"sprint", "name"}` |
 | `sprint.close` | A sprint is closed | `{"sprint"}` |
+| `board.import` | `huddle import` restores or merges a JSON export (the export's own events are copied as they were) | `{"imported": {<table>: count}, "merged", "ids_kept"}` |
 
 Timer starts and stops are recorded in `time_entries`, not in `events`.
 
