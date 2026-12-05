@@ -24,6 +24,10 @@ fn main() -> ExitCode {
         Ok(None) => {}
         Ok(Some(cli::Out::Text(t))) => println!("{t}"),
         Ok(Some(cli::Out::Json(v))) => println!("{v}"),
+        Ok(Some(cli::Out::JsonNote(v, note))) => {
+            println!("{v}");
+            eprintln!("{note}");
+        }
         Err(e) => {
             eprintln!("Error: {e}");
             return ExitCode::FAILURE;

@@ -1,5 +1,5 @@
 // The commands Claude runs. Each prints JSON (or the usage text).
-use crate::board::{self, Error, Filter, NewTask, Patch, Result, err};
+use crate::board::{self, Error, Filter, NewTask, NoteFilter, Patch, Result, err};
 use crate::time::now;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub enum Out {
     Text(String),
     Json(Value),
+    /// JSON on stdout and a note on stderr, such as "showing 50 of 73"
+    JsonNote(Value, String),
 }
 
 pub fn usage() -> String {
@@ -20,25 +22,31 @@ pub fn usage() -> String {
   move <id> <status> [--reason text]          statuses: {} (blocked needs --reason)
   update <id> [--title t] [--due d|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]
       [--sprint id|current|none] [--points n|none] [--parent id|none] [--every rule|none] [--tags a,b]   (--tags replaces; "" clears)
-  list [--status s|open|all] [--project p] [--query words|id] [--due-before d] [--sprint id|current|none] [--tag t] [--parent id]
+  list [--status s|open|all|deleted] [--all] [--deleted] [--project p] [--query words|id] [--due-before d]
+      [--sprint id|current|none] [--tag t] [--parent id] [--limit n] [--offset n] [--with-total]
+                               open tasks, most urgent first, 50 at a time (--limit up to 500); --all adds done ones,
+                               --deleted lists the trash; --with-total prints {{tasks, total, offset, has_more}}
+  show <id>                    one task in full: subtasks, notes, time entries, history (deleted ones too)
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint close <id|current>
   start <id>                   track time on a task (stops any running timer; backlog/todo moves to doing)
   stop                         stop the running timer
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
+  notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]   notes, newest first
   project add <slug> [path] [--no-hook] [--replace]   (path defaults to the current folder; its repo's git commits feed the
                                stand-up, and a post-commit hook moves this project's tasks named in commits: "#12" starts it,
                                "fixes #12" finishes it; tasks with no project never move. --replace moves a slug to a new folder)
   project list
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
+Titles, names, note text and paths with spaces go in quotes ("Fix the login") or after -- (add --due fri -- Fix the login).
 dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w"##,
         board::db_file().unwrap_or_else(|e| e.0),
         board::STATUSES.join(", ")
     )
 }
 
-const VALUES: [&str; 20] = [
+const VALUES: [&str; 22] = [
     "project",
     "due",
     "priority",
@@ -59,53 +67,165 @@ const VALUES: [&str; 20] = [
     "start",
     "end",
     "goal",
+    "limit",
+    "offset",
 ];
-const FLAGS: [&str; 6] = ["delete", "restore", "help", "no-hook", "all", "replace"];
+const FLAGS: [&str; 8] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total"];
 
-/// Splits argv into positionals and --options, the way the Node version's parseArgs did.
-fn parse(args: &[String]) -> Result<(Vec<String>, HashMap<String, String>)> {
-    let (mut pos, mut opt) = (vec![], HashMap::new());
+struct Args {
+    /// words before `--`
+    pos: Vec<String>,
+    /// words after `--`, never read as options
+    rest: Vec<String>,
+    opt: HashMap<String, String>,
+}
+
+/// Splits argv into positionals, the words after `--`, and --options. A single-dash word like `-p` is refused
+/// (options are spelled out), so it can't end up in a title; "-" alone is a word.
+fn parse(args: &[String]) -> Result<Args> {
+    let mut a = Args { pos: vec![], rest: vec![], opt: HashMap::new() };
     let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let Some(name) = a.strip_prefix("--").or(if a == "-h" { Some("help") } else { None }) else {
-            pos.push(a.clone());
-            continue;
+    while let Some(w) = it.next() {
+        let name = match w.strip_prefix("--") {
+            Some(n) => n,
+            None if w == "-h" => "help",
+            None if w.len() > 1 && w.starts_with('-') => {
+                return err(format!("unknown option {w}: options are spelled out, like --priority; put text that starts with - after --\n\n{}", usage()));
+            }
+            None => {
+                a.pos.push(w.clone());
+                continue;
+            }
         };
         if name.is_empty() {
-            pos.extend(it.by_ref().cloned());
+            a.rest.extend(it.by_ref().cloned());
             break;
         }
         let (name, inline) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v.to_string())));
         if VALUES.contains(&name) {
             let v = inline.or_else(|| it.next().cloned()).ok_or_else(|| Error::invalid(format!("--{name} needs a value")))?;
-            opt.insert(name.to_string(), v);
+            a.opt.insert(name.to_string(), v);
         } else if FLAGS.contains(&name) && inline.is_none() {
-            opt.insert(name.to_string(), String::new());
+            a.opt.insert(name.to_string(), String::new());
         } else {
             return err(format!("unknown option --{name}\n\n{}", usage()));
         }
     }
-    Ok((pos, opt))
+    Ok(a)
+}
+
+/// What one command takes: how many command words (`sprint add` is 2), how many positionals after them, whether the
+/// last one is free text (a title, name or note, which may also come after `--`), and which options.
+struct Spec {
+    words: usize,
+    args: (usize, usize),
+    text: bool,
+    opts: &'static [&'static str],
+}
+
+const TASK_OPTS: [&str; 11] = ["project", "due", "priority", "status", "reason", "desc", "sprint", "points", "parent", "every", "tags"];
+
+fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
+    let s = |words, args, text, opts| Some(Spec { words, args, text, opts });
+    match (cmd?, sub) {
+        ("add", _) => s(1, (1, 1), true, &TASK_OPTS),
+        ("move", _) => s(1, (2, 2), false, &["reason"]),
+        ("update", _) => {
+            s(1, (1, 1), false, &["title", "due", "priority", "project", "status", "reason", "desc", "delete", "restore", "sprint", "points", "parent", "every", "tags"])
+        }
+        ("list", _) => s(1, (0, 0), false, &["status", "all", "deleted", "project", "query", "due-before", "sprint", "tag", "parent", "limit", "offset", "with-total"]),
+        ("show", _) => s(1, (1, 1), false, &[]),
+        ("note", _) => s(1, (1, 1), true, &["kind", "task", "project"]),
+        ("notes", _) => s(1, (0, 0), false, &["task", "project", "kind", "limit", "offset", "with-total"]),
+        ("project", Some("add")) => s(2, (1, 2), false, &["no-hook", "replace"]),
+        ("project", Some("list")) => s(2, (0, 0), false, &[]),
+        ("sprint", Some("add")) => s(2, (1, 1), true, &["project", "start", "end", "goal"]),
+        ("sprint", Some("list")) => s(2, (0, 0), false, &["all"]),
+        ("sprint", Some("show")) => s(2, (0, 1), false, &[]),
+        ("sprint", Some("close")) => s(2, (1, 1), false, &[]),
+        ("start", _) => s(1, (1, 1), false, &[]),
+        ("stop", _) => s(1, (0, 0), false, &[]),
+        ("facts", _) => s(1, (1, 1), false, &[]),
+        ("report", _) => s(1, (0, 1), false, &[]),
+        ("hook", _) => s(1, (0, 2), false, &[]),
+        _ => None,
+    }
+}
+
+/// Checks the words and options against the command's spec and returns its arguments, the free text joined from
+/// what came after `--`. A stray word is an error rather than part of a title.
+fn check(a: &Args, sp: &Spec, what: &str) -> Result<Vec<String>> {
+    if let Some(o) = a.opt.keys().find(|o| !sp.opts.contains(&o.as_str()) && *o != "help") {
+        return err(format!("{what} doesn't take --{o}\n\n{}", usage()));
+    }
+    let mut args: Vec<String> = a.pos.get(sp.words..).unwrap_or_default().to_vec();
+    if sp.text && !a.rest.is_empty() {
+        if args.len() >= sp.args.1 {
+            return err(format!("{what}: give the text once, either in quotes or after --"));
+        }
+        args.push(a.rest.join(" "));
+    } else {
+        args.extend(a.rest.iter().cloned());
+    }
+    if args.len() > sp.args.1 {
+        let extra = &args[sp.args.1];
+        let hint = if sp.text {
+            format!("put the text in quotes (\"{}\") or after --", args[sp.args.1 - 1..].join(" "))
+        } else if what == "project add" {
+            format!("a path with spaces needs quotes (\"{}\")", args[1..].join(" "))
+        } else {
+            "check the quotes".to_string()
+        };
+        return err(format!("{what}: unexpected \"{extra}\"; {hint}\n\n{}", usage()));
+    }
+    Ok(args)
 }
 
 fn need<'a>(v: Option<&'a str>, what: &str) -> Result<&'a str> {
-    v.filter(|v| !v.is_empty()).ok_or_else(|| Error::invalid(format!("missing {what}\n\n{}", usage())))
+    v.filter(|v| !v.trim().is_empty()).ok_or_else(|| Error::invalid(format!("missing {what}\n\n{}", usage())))
+}
+
+/// A page as a bare array (the default, so scripts keep working), with a note on stderr when there is more; or with
+/// --with-total, the whole `{tasks, total, offset, has_more}` object.
+fn paged(v: Value, name: &str, with_total: bool) -> Out {
+    if with_total {
+        return Out::Json(v);
+    }
+    let shown = v[name].as_array().map_or(0, Vec::len) as i64;
+    let (total, offset) = (v["total"].as_i64().unwrap_or(0), v["offset"].as_i64().unwrap_or(0));
+    let list = v[name].clone();
+    if v["has_more"] == true {
+        let next = offset + shown;
+        Out::JsonNote(list, format!("huddle: showing {name} {}-{next} of {total}; add --offset {next} for more, or --with-total for the count as JSON", offset + 1))
+    } else {
+        Out::Json(list)
+    }
 }
 
 pub fn run(args: &[String], db: &Connection) -> Result<Out> {
-    let (p, o) = parse(args)?;
-    let o = |k: &str| o.get(k).map(String::as_str);
+    let a = parse(args)?;
+    let cmd = if a.opt.contains_key("help") { Some("help") } else { a.pos.first().map(String::as_str) };
+    let sub = a.pos.get(1).map(String::as_str);
+    let Some(sp) = spec(cmd, sub) else {
+        return match (cmd, sub) {
+            (Some("help") | None, _) => Ok(Out::Text(usage())),
+            (Some("project"), _) => err(format!("project add|list\n\n{}", usage())),
+            (Some("sprint"), _) => err(format!("sprint add|list|show|close\n\n{}", usage())),
+            (Some(c), _) => err(format!("unknown command \"{c}\"\n\n{}", usage())),
+        };
+    };
+    let what = a.pos[..sp.words].join(" ");
+    let p = check(&a, &sp, &what)?;
+    let o = |k: &str| a.opt.get(k).map(String::as_str);
     let arg = |i: usize| p.get(i).map(String::as_str);
-    let rest = p.get(1..).unwrap_or_default().join(" ");
-    let rest = rest.as_str();
     let json = |v: Value| Ok(Out::Json(v));
     let task = |t: board::Task| json(t.view());
 
-    match if o("help").is_some() { Some("help") } else { arg(0) } {
-        Some("add") => task(board::add_task(
+    match what.as_str() {
+        "add" => task(board::add_task(
             db,
             &NewTask {
-                title: need(Some(rest), "title")?,
+                title: need(arg(0), "title")?,
                 project: o("project"),
                 due: o("due"),
                 priority: o("priority"),
@@ -120,15 +240,15 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             },
             now(),
         )?),
-        Some("move") => task(board::update_task(
+        "move" => task(board::update_task(
             db,
-            need(arg(1), "task id")?,
-            &Patch { status: Some(need(arg(2), "status")?), blocked_reason: o("reason"), ..Default::default() },
+            need(arg(0), "task id")?,
+            &Patch { status: Some(need(arg(1), "status")?), blocked_reason: o("reason"), ..Default::default() },
             now(),
         )?),
-        Some("update") => task(board::update_task(
+        "update" => task(board::update_task(
             db,
-            need(arg(1), "task id")?,
+            need(arg(0), "task id")?,
             &Patch {
                 title: o("title"),
                 due: o("due"),
@@ -147,57 +267,50 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             },
             now(),
         )?),
-        Some("list") => json(
-            board::list_tasks(
-                db,
-                &Filter {
-                    status: o("status"),
-                    project: o("project"),
-                    query: o("query"),
-                    due_before: o("due-before"),
-                    limit: Some(50),
-                    sprint: o("sprint"),
-                    tag: o("tag"),
-                    parent: o("parent"),
-                    ..Default::default()
-                },
-                now(),
-            )?
-            .iter()
-            .map(board::Task::view)
-            .collect(),
-        ),
-        Some("note") => json(board::add_note(db, need(Some(rest), "note text")?, o("kind"), o("task"), o("project"), now())?),
-        Some("project") => match arg(1) {
-            Some("add") => {
-                let path = std::path::absolute(arg(3).unwrap_or("."))?;
-                json(crate::hooks::add_project(db, need(arg(2), "project slug")?, &path, o("no-hook").is_none(), o("replace").is_some())?)
-            }
-            Some("list") => json(board::list_projects(db)?.into_iter().map(|(slug, path)| serde_json::json!({ "slug": slug, "path": path })).collect()),
-            _ => err(format!("project add|list\n\n{}", usage())),
-        },
-        Some("sprint") => match arg(1) {
-            Some("add") => json(board::add_sprint(
-                db,
-                need(Some(p.get(2..).unwrap_or_default().join(" ").as_str()), "sprint name")?,
-                o("project"),
-                o("start"),
-                o("end"),
-                o("goal"),
-                now(),
-            )?),
-            Some("list") => json(board::list_sprints(db, o("all").is_some(), now())?.into()),
-            Some("show") => json(board::sprint_detail(db, arg(2).unwrap_or("current"), now())?),
-            Some("close") => json(board::close_sprint(db, need(arg(2), "sprint id")?, now())?),
-            _ => err(format!("sprint add|list|show|close\n\n{}", usage())),
-        },
-        Some("start") => json(board::start_timer(db, need(arg(1), "task id")?, now())?),
-        Some("stop") => json(board::stop_timer(db, now())?),
-        Some("facts") => json(board::facts(db, need(arg(1), "period")?, now())?),
-        Some("report") => json(board::report(db, arg(1).unwrap_or("today"), now())?),
-        Some("hook") => Ok(Out::Text(crate::hooks::run(db, arg(1), arg(2), now())?)),
-        Some("help") | None => Ok(Out::Text(usage())),
-        Some(cmd) => err(format!("unknown command \"{cmd}\"\n\n{}", usage())),
+        "list" => {
+            let status = match (o("status"), o("all"), o("deleted")) {
+                (s, None, None) => s,
+                (None, Some(_), None) => Some("all"),
+                (None, None, Some(_)) => Some("deleted"),
+                _ => return err("give one of --status, --all and --deleted"),
+            };
+            let (limit, offset) = board::paging(o("limit"), o("offset"), board::PAGE)?;
+            let f = Filter {
+                status,
+                project: o("project"),
+                query: o("query"),
+                due_before: o("due-before"),
+                limit: Some(limit),
+                offset: Some(offset),
+                sprint: o("sprint"),
+                tag: o("tag"),
+                parent: o("parent"),
+                ..Default::default()
+            };
+            Ok(paged(board::list_page(db, &f, now())?.view("tasks", board::Task::view), "tasks", o("with-total").is_some()))
+        }
+        "show" => json(board::task_detail(db, need(arg(0), "task id")?, now())?),
+        "note" => json(board::add_note(db, need(arg(0), "note text")?, o("kind"), o("task"), o("project"), now())?),
+        "notes" => {
+            let (limit, offset) = board::paging(o("limit"), o("offset"), board::PAGE)?;
+            let f = NoteFilter { task: o("task"), project: o("project"), kind: o("kind"), limit: Some(limit), offset: Some(offset) };
+            Ok(paged(board::list_notes(db, &f)?.view("notes", board::Note::view), "notes", o("with-total").is_some()))
+        }
+        "project add" => {
+            let path = std::path::absolute(arg(1).unwrap_or("."))?;
+            json(crate::hooks::add_project(db, need(arg(0), "project slug")?, &path, o("no-hook").is_none(), o("replace").is_some())?)
+        }
+        "project list" => json(board::list_projects(db)?.into_iter().map(|(slug, path)| serde_json::json!({ "slug": slug, "path": path })).collect()),
+        "sprint add" => json(board::add_sprint(db, need(arg(0), "sprint name")?, o("project"), o("start"), o("end"), o("goal"), now())?),
+        "sprint list" => json(board::list_sprints(db, o("all").is_some(), now())?.into()),
+        "sprint show" => json(board::sprint_detail(db, arg(0).unwrap_or("current"), now())?),
+        "sprint close" => json(board::close_sprint(db, need(arg(0), "sprint id")?, now())?),
+        "start" => json(board::start_timer(db, need(arg(0), "task id")?, now())?),
+        "stop" => json(board::stop_timer(db, now())?),
+        "facts" => json(board::facts(db, need(arg(0), "period")?, now())?),
+        "report" => json(board::report(db, arg(0).unwrap_or("today"), now())?),
+        "hook" => Ok(Out::Text(crate::hooks::run(db, arg(0), arg(1), now())?)),
+        _ => err(format!("unknown command \"{what}\"\n\n{}", usage())),
     }
 }
 
@@ -207,15 +320,19 @@ mod tests {
 
     fn run_(db: &Connection, args: &[&str]) -> Result<Value> {
         match run(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), db)? {
-            Out::Json(v) => Ok(v),
+            Out::Json(v) | Out::JsonNote(v, _) => Ok(v),
             Out::Text(t) => Ok(Value::String(t)),
         }
+    }
+    fn fails(db: &Connection, args: &[&str], with: &str) {
+        let e = run_(db, args).unwrap_err().0;
+        assert!(e.contains(with), "{args:?}: {e}");
     }
 
     #[test]
     fn run_parses_commands() {
         let db = board::open_db(":memory:").unwrap();
-        assert_eq!(run_(&db, &["add", "Write", "docs", "--priority", "low"]).unwrap()["title"], "Write docs");
+        assert_eq!(run_(&db, &["add", "Write docs", "--priority", "low"]).unwrap()["title"], "Write docs");
         assert_eq!(run_(&db, &["move", "#1", "review"]).unwrap()["status"], "review");
         assert_eq!(run_(&db, &["list", "--status=review"]).unwrap().as_array().unwrap().len(), 1);
         assert!(run_(&db, &["move", "#1"]).unwrap_err().0.contains("missing status"));
@@ -224,5 +341,59 @@ mod tests {
         assert!(run_(&db, &["add", "Stuck", "--status", "blocked"]).unwrap_err().0.contains("reason"));
         assert_eq!(run_(&db, &["add", "Stuck", "--status", "blocked", "--reason", "no keys"]).unwrap()["blocked_reason"], "no keys");
         assert_eq!(run_(&db, &["list", "--sprint", "none"]).unwrap().as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn stray_words_and_short_options_are_refused_not_joined_into_the_title() {
+        let db = board::open_db(":memory:").unwrap();
+        fails(&db, &["add", "Fix x", "-p", "high"], "unknown option -p");
+        fails(&db, &["add", "Fix", "the", "login"], "put the text in quotes (\"Fix the login\") or after --");
+        fails(&db, &["note", "Use", "Postgres"], "unexpected \"Postgres\"");
+        fails(&db, &["sprint", "add", "Sprint", "12"], "unexpected \"12\"");
+        fails(&db, &["move", "1", "done", "now"], "unexpected \"now\"");
+        fails(&db, &["project", "add", "web", "/tmp/My", "Folder"], "a path with spaces needs quotes (\"/tmp/My Folder\")");
+        fails(&db, &["move", "1", "done", "--priority", "high"], "move doesn't take --priority");
+        // after -- every word is text, even one that looks like an option
+        assert_eq!(run_(&db, &["add", "--due", "fri", "--", "Fix", "-p", "flag"]).unwrap()["title"], "Fix -p flag");
+        fails(&db, &["add", "Fix", "--", "it"], "give the text once");
+        assert_eq!(run_(&db, &["note", "--kind", "decision", "--", "Use", "Postgres"]).unwrap()["kind"], "decision");
+        assert_eq!(run_(&db, &["add", "-"]).unwrap()["title"], "-");
+    }
+
+    #[test]
+    fn list_takes_all_deleted_and_pages() {
+        let db = board::open_db(":memory:").unwrap();
+        for i in 0..3 {
+            run_(&db, &["add", &format!("T{i}")]).unwrap();
+        }
+        run_(&db, &["move", "1", "done"]).unwrap();
+        run_(&db, &["update", "2", "--delete"]).unwrap();
+        let titles = |args: &[&str]| run_(&db, args).unwrap().as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(titles(&["list"]), ["T2"]);
+        assert_eq!(titles(&["list", "--all"]), ["T2", "T0"]); // done comes after open work
+        assert_eq!(titles(&["list", "--deleted"]), ["T1"]);
+        fails(&db, &["list", "--all", "--status", "todo"], "one of --status, --all and --deleted");
+        let page = run_(&db, &["list", "--all", "--limit", "1", "--with-total"]).unwrap();
+        assert_eq!((page["tasks"].as_array().unwrap().len(), page["total"].as_i64(), page["has_more"].as_bool()), (1, Some(2), Some(true)));
+        match run(&["list", "--all", "--limit", "1"].map(String::from), &db).unwrap() {
+            Out::JsonNote(v, note) => assert!(v.is_array() && note.contains("showing tasks 1-1 of 2; add --offset 1"), "{note}"),
+            _ => panic!("a cut-off list should say so"),
+        }
+        assert!(matches!(run(&["list", "--all"].map(String::from), &db).unwrap(), Out::Json(_)));
+        fails(&db, &["list", "--limit", "501"], "limit must be");
+    }
+
+    #[test]
+    fn show_and_notes_read_a_task_and_its_notes() {
+        let db = board::open_db(":memory:").unwrap();
+        run_(&db, &["add", "Checkout"]).unwrap();
+        run_(&db, &["note", "Stripe, not Adyen", "--kind", "decision", "--task", "1"]).unwrap();
+        run_(&db, &["note", "Lunch at 1"]).unwrap();
+        let t = run_(&db, &["show", "#1"]).unwrap();
+        assert_eq!((t["task"]["title"].as_str(), t["notes"][0]["content"].as_str()), (Some("Checkout"), Some("Stripe, not Adyen")));
+        assert_eq!(run_(&db, &["notes"]).unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(run_(&db, &["notes", "--task", "1"]).unwrap()[0]["kind"], "decision");
+        assert_eq!(run_(&db, &["notes", "--kind", "note", "--with-total"]).unwrap()["total"], 1);
+        fails(&db, &["show"], "missing task id");
     }
 }
