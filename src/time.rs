@@ -94,6 +94,11 @@ pub fn iso_local(ms: i64) -> String {
     local(ms).to_rfc3339_opts(SecondsFormat::Millis, false)
 }
 
+/// Local date and time for a file name: "20261026-093000".
+pub fn stamp(ms: i64) -> String {
+    local(ms).format("%Y%m%d-%H%M%S").to_string()
+}
+
 /// The local date alone: "2026-10-26".
 pub fn iso_date(ms: i64) -> String {
     local(ms).format("%Y-%m-%d").to_string()

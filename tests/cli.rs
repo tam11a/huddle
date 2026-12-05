@@ -115,3 +115,39 @@ fn every_entry_point_reads_one_config_file() {
     assert!(!run(&["config", "bogus"]).0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_import_and_backup_round_trip_through_files() {
+    let dir = std::env::temp_dir().join(format!("huddle-cli-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |db: &str, args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", dir.join(db)).env("HUDDLE_CONFIG", NO_CONFIG).current_dir(&dir).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    assert!(run("a.db", &["add", "Ship it", "--tags", "release"]).0);
+    assert!(run("a.db", &["note", "Use semver", "--task", "1"]).0);
+    let (ok, out, _) = run("a.db", &["export", "--out", "board.json"]);
+    assert!(ok && out.contains("\"format\":\"json\""), "{out}");
+    assert!(!run("a.db", &["export", "--out", "board.json"]).0); // never overwrites
+    let (ok, out, err) = run("b.db", &["import", "board.json"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("\"ids_kept\":true"), "{out}");
+    let (_, shown, _) = run("b.db", &["show", "1"]);
+    assert!(shown.contains("Ship it") && shown.contains("Use semver") && shown.contains("release"), "{shown}");
+    let (ok, _, err) = run("b.db", &["import", "board.json"]);
+    assert!(!ok && err.contains("--merge"), "{err}");
+    assert!(run("b.db", &["import", "board.json", "--merge"]).0);
+    assert_eq!(run("b.db", &["list"]).1.matches("Ship it").count(), 2);
+    let (_, csv, _) = run("a.db", &["export", "--format", "csv"]);
+    assert!(csv.starts_with("id,title,status") && csv.contains("1,Ship it,todo,normal"), "{csv}");
+    let (_, md, _) = run("a.db", &["export", "--format", "md"]);
+    assert!(md.contains("- [ ] #1 Ship it (`release`)"), "{md}");
+    assert!(!run("a.db", &["export", "--format", "xml"]).0);
+    let (ok, out, err) = run("a.db", &["backup"]);
+    assert!(ok && out.contains("a-backup-") && out.contains("\"tasks\":1"), "{out}{err}");
+    let (ok, _, err) = run("a.db", &["backup", "--out", "copy.db"]);
+    assert!(ok && dir.join("copy.db").exists(), "{err}");
+    assert_eq!(run("copy.db", &["list"]).1.matches("Ship it").count(), 1); // the copy opens as a board
+    let _ = std::fs::remove_dir_all(&dir);
+}

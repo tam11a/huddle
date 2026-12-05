@@ -39,6 +39,11 @@ pub fn usage() -> String {
   project list
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
+  export [--format json|csv|md] [--out file]   the whole board: json (everything, for import), csv (tasks), md (to read);
+                               --out writes a new file instead of printing
+  import <file.json> [--merge] restore a json export into an empty board (ids kept); --merge adds it to a board in use
+                               with new ids, matching projects by slug
+  backup [--out file]          a consistent copy of the board file (default: next to it, named with the date and time)
   config                       the settings in force (board file, workdays, end of day, focus length, theme, colours, intro)
                                and where each came from; `config path` prints the config file, `config init` writes a
                                commented one if there is none
@@ -49,7 +54,9 @@ dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +
     )
 }
 
-const VALUES: [&str; 22] = [
+const VALUES: [&str; 24] = [
+    "format",
+    "out",
     "project",
     "due",
     "priority",
@@ -73,7 +80,7 @@ const VALUES: [&str; 22] = [
     "limit",
     "offset",
 ];
-const FLAGS: [&str; 8] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total"];
+const FLAGS: [&str; 9] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge"];
 
 struct Args {
     /// words before `--`
@@ -151,6 +158,9 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("facts", _) => s(1, (1, 1), false, &[]),
         ("report", _) => s(1, (0, 1), false, &[]),
         ("hook", _) => s(1, (0, 2), false, &[]),
+        ("export", _) => s(1, (0, 0), false, &["format", "out"]),
+        ("import", _) => s(1, (1, 1), false, &["merge"]),
+        ("backup", _) => s(1, (0, 0), false, &["out"]),
         _ => None,
     }
 }
@@ -203,6 +213,16 @@ fn paged(v: Value, name: &str, with_total: bool) -> Out {
     } else {
         Out::Json(list)
     }
+}
+
+/// Writes a new file; an existing one is never overwritten.
+fn write_new(file: &str, text: &str) -> Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(file).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists { Error::invalid(format!("{file} already exists; give another --out")) } else { Error::internal(e) }
+    })?;
+    f.write_all(text.as_bytes())?;
+    Ok(())
 }
 
 /// `huddle config [path|init]`: needs no board, and works when the config file has a mistake in it (it says what).
@@ -339,6 +359,30 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         "facts" => json(board::facts(db, need(arg(0), "period")?, now())?),
         "report" => json(board::report(db, arg(0).unwrap_or("today"), now())?),
         "hook" => Ok(Out::Text(crate::hooks::run(db, arg(0), arg(1), now())?)),
+        "export" => {
+            let format = o("format").unwrap_or("json");
+            let text = match format {
+                "json" => board::export_json(db, now())?.to_string(),
+                "csv" => board::export_csv(db)?,
+                "md" => board::export_md(db, now())?,
+                _ => return err(format!("--format must be one of {}", board::EXPORT_FORMATS.join(", "))),
+            };
+            match o("out") {
+                Some(f) => {
+                    write_new(f, &text)?;
+                    json(serde_json::json!({ "file": std::path::absolute(f)?.to_string_lossy(), "format": format, "bytes": text.len() }))
+                }
+                None if format == "json" => Ok(Out::Text(text)),
+                None => Ok(Out::Text(text.trim_end().to_string())),
+            }
+        }
+        "import" => {
+            let file = need(arg(0), "the export file")?;
+            let text = std::fs::read_to_string(file).map_err(|e| Error::invalid(format!("can't read {file}: {e}")))?;
+            let data: Value = serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{file} isn't JSON ({e}); import reads `huddle export --format json`")))?;
+            json(board::import(db, &data, o("merge").is_some(), now())?)
+        }
+        "backup" => json(board::backup(db, o("out"), now())?),
         _ => err(format!("unknown command \"{what}\"\n\n{}", usage())),
     }
 }
