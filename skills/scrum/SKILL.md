@@ -9,20 +9,20 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 
 | Tool | Command | What it does |
 |---|---|---|
-| `add_task` | `add "<title>" [--project p] [--due d] [--priority p] [--status s] [--desc text]` | Create a task; returns it with its id (`#12`) |
+| `add_task` | `add "<title>" [--project p] [--due d] [--priority p] [--status s] [--reason text] [--desc text]` | Create a task; returns it with its id (`#12`) |
 | `move_task` | `move <id> <status> [--reason text]` | Move a task: `backlog`, `todo`, `doing`, `review`, `blocked` (needs a reason), `done` |
 | `update_task` | `update <id> [--title t] [--due d\|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]` | Change a task |
 | `list_tasks` | `list [--status s\|open\|all] [--project p] [--query words] [--due-before d]` | Open tasks by default, most urgent first |
 | `add_note` | `note "<text>" [--kind note\|decision\|report] [--task id] [--project p]` | Save a note; `report` notes are read back by the next stand-up |
 | `add_project` / `list_projects` | `project add <slug> [path] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
-| `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, the last report, time tracked, running sprints |
+| `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing) |
 | `report` | `report [today\|week]` | The numbers for a report: done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
 | `add_sprint` / `list_sprints` / `sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint close <id>` | Time-boxed sprints with a goal; `sprint` gives progress and a burndown |
 | `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time |
 
 Tasks can also have a sprint (`sprint`: an id or `current`), story `points`, a `parent` (making them subtasks), `repeats` (`daily`, `weekdays`, `weekly`, `monthly`: finishing one makes the next) and `tags`.
 
-Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T09:30`, `today`, `tomorrow 9:30`, `fri`, `+2h`. A date with no time means 18:00.
+Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T09:30`, `today`, `tomorrow 9:30`, `fri`, `next fri`, `+2h`, `+3d`, `+2w`. A date with no time means 18:00.
 
 ## Rules
 
