@@ -57,6 +57,13 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - Alt-numpad input works on Windows.
   - Wide characters and emoji line up.
   - Ctrl-C quits during the intro. ([#7])
+- **Board file, import and backup** (re-audit DA-1 to DA-13):
+  - Several sessions opening a new or older board at once no longer fail mid-migration, and a board from a newer huddle is refused.
+  - `SCRUM_DB` must be absolute like `db`; on Windows a path needs a drive letter, and `/c/...` means `C:\...`.
+  - Merging the same export twice needs `--force`, a merged running timer stops at the export time, and import reads a byte-order mark and UTF-16.
+  - A second backup in the same second gets its own name, and CSV tags are joined with commas.
+  - Finishing a repeating task again brings its copy back up to date, a monthly repeat keeps its day through an undo, and a repeat with no due date uses `end_of_day`.
+  - `2026-12-31T09:30Z` reads, and the year range uses the local calendar. Config errors give the right fix. ([#13])
 
 ## [0.7.0] - 2026-11-01 (not tagged)
 
@@ -74,3 +81,4 @@ The first version in Rust: one `huddle` binary with a terminal board, a CLI that
 [#10]: https://github.com/tam11a/huddle/pull/10
 [#11]: https://github.com/tam11a/huddle/pull/11
 [#12]: https://github.com/tam11a/huddle/pull/12
+[#13]: https://github.com/tam11a/huddle/pull/13
