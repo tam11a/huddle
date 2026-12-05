@@ -64,6 +64,11 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - A second backup in the same second gets its own name, and CSV tags are joined with commas.
   - Finishing a repeating task again brings its copy back up to date, a monthly repeat keeps its day through an undo, and a repeat with no due date uses `end_of_day`.
   - `2026-12-31T09:30Z` reads, and the year range uses the local calendar. Config errors give the right fix. ([#13])
+- **Terminal board** (re-audit TB-1 to TB-14):
+  - `a` adds to the column it was pressed in; a bad answer keeps the prompt and its text; only `y` deletes, so the wheel no longer cancels.
+  - Light theme text reaches 4.5:1 contrast, and in 16 colours its greys stay readable and the selection shows.
+  - Focus ends when its timer is stopped elsewhere; the same message twice shows again; a failed reload keeps the board.
+  - The list and header fit narrow screens, the prompt cursor steps over accents and emoji whole, `E` and `f` work on the task page, and help gives the focus length. ([#14])
 
 ## [0.7.0] - 2026-11-01 (not tagged)
 
@@ -82,3 +87,4 @@ The first version in Rust: one `huddle` binary with a terminal board, a CLI that
 [#11]: https://github.com/tam11a/huddle/pull/11
 [#12]: https://github.com/tam11a/huddle/pull/12
 [#13]: https://github.com/tam11a/huddle/pull/13
+[#14]: https://github.com/tam11a/huddle/pull/14

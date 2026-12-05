@@ -66,8 +66,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
 | NFR-A11Y-1 | Turn colour off when `NO_COLOR` is set | Done | `ui.rs:50` |
-| NFR-A11Y-2 | Never carry meaning by colour alone | Done | Urgent and high show as U and H, overdue dates as "!", and under `NO_COLOR` the selected list row is reverse video (`ui.rs:122`, `ui.rs:360`) |
-| NFR-A11Y-3 | Offer a light theme and a 256-colour fallback | Done | `theme = "light"` (Catppuccin Latte) or `"mono"`; `colors = "auto"` picks truecolor only when `COLORTERM` says so or in Windows Terminal, else the nearest xterm-256 colours; `"16"` maps by hue to the ANSI colours (`ui.rs` `paint`) |
+| NFR-A11Y-2 | Never carry meaning by colour alone | Done | Urgent and high show as U and H, overdue dates as "!", and under `NO_COLOR` (and in the light theme in 16 colours) the selected card or list row is reverse video (`ui.rs` `reverse_selection`) |
+| NFR-A11Y-3 | Offer a light theme and a 256-colour fallback | Done | `theme = "light"` (Catppuccin Latte) or `"mono"`; `colors = "auto"` picks truecolor only when `COLORTERM` says so or in Windows Terminal, else the nearest xterm-256 colours; `"16"` maps by hue to the ANSI colours, and the light theme's greys by role (black text, dark grey dim text, a bright white background) so text stays readable on a light terminal (`ui.rs` `paint`, `light16`) |
+| NFR-A11Y-4 | Keep text readable: at least 4.5:1 contrast (WCAG 2) for every text colour on the background, in both themes | Done | Latte's yellow, peach, green, teal, pink, blue and greys are darkened, keeping their hue, and Mocha's dim text lightened; text is also at least 3:1 on the selected card's background, and body text 4.5:1. Borders and empty bar segments are decoration and exempt. A test computes every ratio (`ui.rs` `text_colours_reach_wcag_contrast_in_both_themes`) |
 
 ## Maintainability
 
