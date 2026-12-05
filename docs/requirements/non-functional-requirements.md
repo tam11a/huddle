@@ -1,21 +1,21 @@
 # Non-functional requirements
 
-huddle meets 23 of 32 quality requirements in full and 5 in part; 4 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
+huddle meets 26 of 32 quality requirements in full and 4 in part; 2 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
 | Quality | Done | Partial | Planned |
 |---|---|---|---|
-| [Privacy](#privacy) | 2 | 1 | 0 |
+| [Privacy](#privacy) | 3 | 0 | 0 |
 | [Reliability](#reliability) | 5 | 0 | 1 |
 | [Performance](#performance) | 2 | 2 | 0 |
-| [Portability](#portability) | 2 | 0 | 1 |
+| [Portability](#portability) | 3 | 0 | 0 |
 | [Usability](#usability) | 2 | 0 | 1 |
-| [Accessibility](#accessibility) | 2 | 0 | 1 |
+| [Accessibility](#accessibility) | 3 | 0 | 0 |
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 3 | 0 | 0 |
-| **Total** | **23** | **5** | **4** |
+| **Total** | **26** | **4** | **2** |
 
 ## Privacy
 
@@ -23,7 +23,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | NFR-PRIV-1 | Keep all data in one local SQLite file; make no network calls other than running the local `git` | Done | No HTTP client in the dependency tree; the only subprocess is `git` |
 | NFR-PRIV-2 | Collect no telemetry or usage data | Done | No telemetry code |
-| NFR-PRIV-3 | Let the user choose the board file (`SCRUM_DB`). **Gap:** a value set only in Claude Code's settings is not seen by the git hook or the terminal board, so they use a different file | Partial | `board.rs:47` |
+| NFR-PRIV-3 | Let the user choose the board file, the same for every entry point: `db` in the config file (read by the CLI, MCP server, terminal board and both hooks), or `SCRUM_DB`, which still wins | Done | `config.rs`, `board.rs` (`db_source`); test `every_entry_point_reads_one_config_file` |
 
 ## Reliability
 
@@ -51,7 +51,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | NFR-PORT-1 | Run on Linux, macOS and Windows. The session hook's command runs in sh, Git Bash or PowerShell; the commit hook finds `huddle` or `huddle.cmd` in Git for Windows' sh | Done | `hooks/hooks.json`, `hooks.rs:14`; CI on all three |
 | NFR-PORT-2 | Store times as UTC epoch milliseconds and read days in local time, safe across daylight-saving changes | Done | `time.rs:15` |
-| NFR-PORT-3 | Let the user set the work week, end-of-day time and focus length | Planned | Fixed today: Sat–Sun weekend, 18:00, 25 min |
+| NFR-PORT-3 | Let the user set the work week, end-of-day time and focus length | Done | Config keys `workdays` (streaks, `weekdays` repeats), `end_of_day` (a date with no time), `focus_minutes`; defaults Mon–Fri, 18:00, 25 min (`config.rs`) |
 
 ## Usability
 
@@ -67,7 +67,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | NFR-A11Y-1 | Turn colour off when `NO_COLOR` is set | Done | `ui.rs:50` |
 | NFR-A11Y-2 | Never carry meaning by colour alone | Done | Urgent and high show as U and H, overdue dates as "!", and under `NO_COLOR` the selected list row is reverse video (`ui.rs:122`, `ui.rs:360`) |
-| NFR-A11Y-3 | Offer a light theme and a 256-colour fallback | Planned | Today: truecolor Catppuccin Mocha only |
+| NFR-A11Y-3 | Offer a light theme and a 256-colour fallback | Done | `theme = "light"` (Catppuccin Latte) or `"mono"`; `colors = "auto"` picks truecolor only when `COLORTERM` says so or in Windows Terminal, else the nearest xterm-256 colours; `"16"` maps by hue to the ANSI colours (`ui.rs` `paint`) |
 
 ## Maintainability
 

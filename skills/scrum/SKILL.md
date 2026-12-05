@@ -28,7 +28,7 @@ Tasks can also have a sprint (`sprint`: an id like `#3`, or `current`), story `p
 - **The trash:** `list_tasks` with status `deleted` (`list --deleted`) lists deleted tasks, so you can find the id to restore (`update_task` with `restore`).
 - **On the command line,** put a title, name, note or path with spaces in one pair of quotes, or after `--` (`huddle add --due fri -- Fix the login`). Stray words are refused, not added to the title.
 
-Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T09:30`, `today`, `tomorrow 9:30`, `fri`, `next fri`, `+2h`, `+3d`, `+2w`. A date with no time means 18:00. Tasks come back with `due` ("Mon 2 Nov, 18:00", for reading) and `due_iso` (with the year and offset, for comparing), and `priority_name` next to the number.
+Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T09:30`, `today`, `tomorrow 9:30`, `fri`, `next fri`, `+2h`, `+3d`, `+2w`. A date with no time means the end of the workday (18:00 unless the user's config file sets `end_of_day`). Tasks come back with `due` ("Mon 2 Nov, 18:00", for reading) and `due_iso` (with the year and offset, for comparing), and `priority_name` next to the number.
 
 ## Rules
 
@@ -40,6 +40,7 @@ Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T
 - When you add a task while working in a registered repo, set its `project` to that repo's slug, so commits there can move it.
 - Ask before creating or changing more than one task at a time.
 - If the user wants to see the whole board, tell them to run `huddle` with no arguments in their terminal.
+- Settings (which board file, work week, end of day, focus length, theme) live in one config file: `huddle config` shows them and where each came from, `huddle config init` writes a commented one. To use another board, set `db` there rather than only `SCRUM_DB` in Claude Code's settings, which the git hook and the terminal don't see.
 - When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first).
 
 ## Rituals

@@ -27,7 +27,7 @@ flowchart LR
 | **Done:** a layout that works at 80×24 | NFR-USE-2 |
 | **Done:** show any running timer in the header; quitting during focus stops its timer and says so | FR-TUI-6 |
 | Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
-| One config file read by every entry point (ends the `SCRUM_DB` split) | NFR-PRIV-3 |
+| **Done:** one config file read by every entry point (ends the `SCRUM_DB` split); `huddle config` | NFR-PRIV-3, TR-DATA-8 |
 | **Done:** lists report totals and support paging (MCP and CLI); ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
 | **Done:** `list_notes`, `get_task` with notes and history; a trash list (MCP and CLI: `notes`, `show`, `list --deleted`) | FR-NOTE-3, FR-TASK-3 |
 | **Done:** the CLI refuses stray words and short options instead of adding them to the title; the skill lists every option | FR-CLI-2 |
@@ -64,8 +64,8 @@ flowchart LR
 
 | Item | Requirements |
 |---|---|
-| Config: work week, end-of-day time, focus length, theme, intro on/off | NFR-PORT-3 |
-| Light theme, 256-colour fallback, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
+| **Done:** config: work week, end-of-day time, focus length, theme, intro on/off | NFR-PORT-3 |
+| **Done:** light theme, 256- and 16-colour fallbacks, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
 | Time: manual entries, edit or discard, idle cap, a gaps report | FR-TIME-4 |
 | Reports for a month or custom range, compared with the previous period | FR-FACT-3 |
 | Export and import (JSON, Markdown, CSV, GitHub issues); `huddle backup` | NFR-REL-6 |

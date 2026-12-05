@@ -33,21 +33,21 @@ Adding a dependency needs a reason that the standard library and these four can'
 
 | ID | Requirement | Status |
 |---|---|---|
-| TR-DATA-1 | All data lives in one SQLite file, found in this order: `$SCRUM_DB`; `$XDG_DATA_HOME/huddle/scrum.db` (when absolute); `$HOME/.local/share/huddle/scrum.db` (`%USERPROFILE%` when `HOME` is unset). With none of them set it fails with an error, never a relative path. The folder is created if missing | Done |
+| TR-DATA-1 | All data lives in one SQLite file, found in this order: `$SCRUM_DB`; `db` in the config file (TR-DATA-8); `$XDG_DATA_HOME/huddle/scrum.db` (when absolute); `$HOME/.local/share/huddle/scrum.db` (`%USERPROFILE%` when `HOME` is unset). With none of them set it fails with an error, never a relative path. The folder is created if missing | Done |
 | TR-DATA-2 | Every connection sets `journal_mode=WAL`, `busy_timeout=5000` and `foreign_keys=ON` | Done |
 | TR-DATA-3 | The schema version is `PRAGMA user_version`; migrations are an append-only array, each applied in its own transaction | Done |
 | TR-DATA-4 | Tables are `STRICT`; times are INTEGER epoch milliseconds (UTC); booleans and enums are checked by `CHECK` constraints | Done |
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
 | TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes, also when made with a delete or restore). A failed `COMMIT` rolls back | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
-| TR-DATA-8 | A config file, read by every entry point, can set the board path | Planned |
+| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`. A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line | Done |
 
 ## CLI contract
 
 | ID | Requirement | Status |
 |---|---|---|
 | TR-CLI-1 | `huddle` with no arguments opens the terminal board only when both stdin and stdout are terminals; otherwise it prints the usage | Done |
-| TR-CLI-2 | On success, print one JSON value (or plain text for `help` and `hook`) on stdout and exit 0. A list cut short by its page also says so on stderr (`huddle: showing tasks 1-50 of 73; add --offset 50 …`) | Done |
+| TR-CLI-2 | On success, print one JSON value (or plain text for `help`, `hook` and `config path`) on stdout and exit 0. A list cut short by its page also says so on stderr (`huddle: showing tasks 1-50 of 73; add --offset 50 …`) | Done |
 | TR-CLI-3 | On failure, print `Error: <message>` on stderr and exit 1 | Done |
 | TR-CLI-4 | Options take `--name value` or `--name=value`; `--` ends options; `-h` means `--help`. Any other single-dash word (`-p`), an option the command doesn't take and a word past the command's arguments are errors | Done |
 | TR-CLI-5 | A title, sprint name, note or path is one argument (quoted), or for titles, names and notes the words after `--` joined by spaces; unquoted words are refused with the quoted form in the message | Done |
@@ -74,6 +74,9 @@ Adding a dependency needs a reason that the standard library and these four can'
 | `report [period]` | `today` (default), `week` | report object |
 | `hook <commit\|session>` | — | plain text |
 | `mcp` | — | runs the MCP server |
+| `config` | — | `{file, file_from, file_exists, settings: {<key>: {value, from}}}`; `from` is `default`, `config`, or for `db` also `SCRUM_DB` |
+| `config path` | — | the config file path, plain text |
+| `config init` | — | `{file, created}`; writes a commented default file only if there is none |
 
 ### Task JSON shape
 
@@ -156,7 +159,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 |---|---|---|
 | TR-TIME-1 | Stored times are UTC epoch milliseconds; days start at local midnight, computed so DST gaps move forward an hour. Day counts (`+3d`, `+2w`, the week window, sprint lengths) are calendar days in local time, so a week across a DST change is still 7 days. Times Claude reads are local; window times are local ISO with offset | Done |
 | TR-TIME-2 | Accepted input: `2026-10-31`, `2026-10-31T09:30`, RFC 3339, `today`, `tomorrow`/`tmrw`, weekday names (`fri`, `friday`), `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, `in 2h`, each with an optional time (`9:30`, `5pm`, `at 9`). Results must fall in years 1000–9999; anything else is an error, never a wrapped or 1970 date | Done |
-| TR-TIME-3 | A date with no time means 18:00; a time with no date means its next occurrence; today's weekday name after its time means next week; `next fri` is Friday of next week (weeks start Monday) | Done |
+| TR-TIME-3 | A date with no time means the end of the workday (`end_of_day` in the config file, 18:00 by default); a time with no date means its next occurrence; today's weekday name after its time means next week; `next fri` is Friday of next week (weeks start Monday) | Done |
 | TR-TIME-4 | Weekday names match whole words only; `next <weekday>` and weeks (`+2w`) are accepted. **Gap:** no months (`+1mo`), `eow` or `eom` | Partial |
 
 ## Terminal board
@@ -164,7 +167,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | ID | Requirement | Status |
 |---|---|---|
 | TR-TUI-1 | crossterm raw mode and alternate screen through `ratatui::try_init`, restored on exit and on panic | Done |
-| TR-TUI-2 | 24-bit colour (Catppuccin Mocha); `NO_COLOR` set and non-empty turns colour off | Done |
+| TR-TUI-2 | Colours from the config file: `theme` dark (Catppuccin Mocha), light (Catppuccin Latte) or mono; `colors` auto (truecolor when `COLORTERM` is `truecolor`/`24bit` or in Windows Terminal, else xterm-256), `truecolor`, `256` or `16`. `NO_COLOR` set and non-empty turns colour off. `intro = false` skips the greeting | Done |
 | TR-TUI-3 | The info strip (detail, chart, projects) shows at 90×24 or larger | Done |
 | TR-TUI-4 | Frames every 33 ms while animating; otherwise wait for a key, the 2 s reload, or 60 s | Done |
 | TR-TUI-5 | Load at most 1,000 tasks; done shows only today's | Done |
