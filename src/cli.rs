@@ -384,6 +384,17 @@ mod tests {
     }
 
     #[test]
+    fn the_skill_lists_every_option_and_tool() {
+        let skill = include_str!("../skills/scrum/SKILL.md");
+        for o in VALUES.iter().chain(&FLAGS).filter(|o| **o != "help") {
+            assert!(skill.contains(&format!("--{o}")), "SKILL.md doesn't mention --{o}");
+        }
+        for t in crate::mcp::TOOLS {
+            assert!(skill.contains(&format!("`{t}`")), "SKILL.md doesn't mention {t}");
+        }
+    }
+
+    #[test]
     fn show_and_notes_read_a_task_and_its_notes() {
         let db = board::open_db(":memory:").unwrap();
         run_(&db, &["add", "Checkout"]).unwrap();
