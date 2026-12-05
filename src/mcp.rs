@@ -686,6 +686,17 @@ mod tests {
     }
 
     #[test]
+    fn the_skill_names_update_tasks_arguments_as_the_schema_does() {
+        let row = SKILL.lines().find(|l| l.starts_with("| `update_task` |")).unwrap();
+        let tools = tools();
+        let schema = tools.as_array().unwrap().iter().find(|t| t["name"] == "update_task").unwrap();
+        for p in schema["inputSchema"]["properties"].as_object().unwrap().keys() {
+            assert!(row.contains(&format!("`{p}`")), "SKILL.md's update_task row doesn't name {p}");
+        }
+        assert!(SKILL.contains("`sprint close <id\\|current>`") || SKILL.contains("sprint close <id\\|current>"));
+    }
+
+    #[test]
     fn none_and_empty_clear_fields_through_the_tools() {
         let db = board::open_db(":memory:").unwrap();
         board::add_project(&db, "web", "/web", false).unwrap();

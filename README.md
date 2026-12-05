@@ -59,7 +59,7 @@ The reasoning and trade-offs behind each one are in [design decisions](docs/arch
 ## What's in the repo
 
 ```text
-.github/          CI: fmt, clippy and tests on Linux, macOS and Windows; the release workflow (on a v* tag)
+.github/          CI: fmt, clippy and tests on Linux, macOS and Windows, dist and actionlint checks; the release workflow (on a v* tag)
 .claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
 brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
@@ -67,9 +67,9 @@ hooks/            SessionStart hook that shows Claude what's in flight
 skills/scrum/     the skill: the tools, rules and rituals Claude follows
 src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks, config file
 tests/            end-to-end tests of the built binary
-Cargo.toml        crate manifest: version, four dependencies, lints, release profile
+Cargo.toml        crate manifest: version, dependencies, lints, release profile
 rustfmt.toml      formatting settings for cargo fmt
-scripts/          set-version.sh: sets the version in Cargo.toml, Cargo.lock and the plugin manifest
+scripts/          set-version.sh: sets the version in Cargo.toml, Cargo.lock, the plugin manifest and this README's badge
 CHANGELOG.md      what changed in each release
 dist-workspace.toml  cargo-dist settings for the release workflow (targets, installers)
 ```
@@ -94,11 +94,7 @@ On Windows, in PowerShell:
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.ps1 | iex"
 ```
 
-Or download your platform's archive from [Releases](https://github.com/tam11a/huddle/releases), compare it with its `.sha256` file, and put `huddle` (`huddle.exe`) on your `PATH`. While the repository is private, those links need a GitHub login, so use the GitHub CLI instead:
-
-```bash
-gh release download --repo tam11a/huddle --pattern 'huddle-x86_64-unknown-linux-gnu.tar.xz*'
-```
+Or download your platform's archive from [Releases](https://github.com/tam11a/huddle/releases), compare it with its `.sha256` file, and put `huddle` (`huddle.exe`) on your `PATH`. `huddle --version` says which version you have.
 
 **From source.** With Rust (edition 2024, so rustc 1.85 or newer):
 
@@ -124,7 +120,7 @@ The plugin brings the `scrum` skill, the MCP server and the session-start summar
 huddle project add myapp
 ```
 
-This also adds the post-commit hook. A commit naming `#12` starts task 12 and `fixes #12` finishes it, but only if task 12 belongs to this project; tasks with no project never move from commits. The hook skips GitHub's `(#45)` squash suffix, links and code spans, and acts only on new commits, not on amends, rebases or cherry-picks. One limit remains: a bare `#45` that means a GitHub issue still moves huddle task 45 if that task is in the same project. If the repo shares its hooks folder with other repos (a global `core.hooksPath`), or its hook isn't a shell script, huddle leaves it alone and prints the line to add yourself.
+This also adds the post-commit hook. A commit naming `#12` starts task 12 and `fixes #12` finishes it, but only if task 12 belongs to this project; tasks with no project never move from commits. The hook skips GitHub's `(#45)` squash suffix, links and code spans, and acts only on new commits, not on amends, rebases or cherry-picks. One limit remains: a bare `#45` that means a GitHub issue still moves huddle task 45 if that task is in the same project. huddle writes the hook only where it stays on your machine (`.git/hooks`). If the repo's hooks folder is shared with other repos (a global `core.hooksPath`) or committed with the repo (husky's `.husky/`), or the hook isn't a shell script or its end can't be read safely (an `exec`, or an `exit` after other commands), huddle leaves it alone and prints the line to add yourself. The line for a committed hook does nothing, silently, on a teammate's machine without huddle. In a hook that ends with `exit` (`exit 0`, `exit $?`), the line goes just before it.
 
 Then ask Claude things like "add a task to fix the checkout bug, due fri", "scrum" or "plan my day", and open the board:
 
@@ -155,7 +151,7 @@ claude mcp add -s user huddle -- huddle mcp
 | Command | What it does |
 |---|---|
 | `huddle` | Opens the terminal board (`?` lists every key) |
-| `huddle --help` | Prints every command, option and accepted date form |
+| `huddle --help` | Prints every command, option and accepted date form (`-h` and `help` too); `huddle --version` prints the version. Neither opens the board |
 | `huddle add "Write the API docs" --due fri --priority high` | Adds a task and prints it with its id |
 | `huddle move 4 blocked --reason "waiting for design"` | Moves a task; blocked needs a reason |
 | `huddle list` | Lists open tasks, most urgent first, 50 at a time (`--limit`, `--offset`; `--all` adds done ones, `--deleted` lists the trash) |
@@ -175,11 +171,12 @@ claude mcp add -s user huddle -- huddle mcp
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
 | `scripts/set-version.sh 0.8.0` | Sets the version everywhere it is written; tagging `v0.8.0` then builds the release ([releasing](docs/releasing.md)) |
 
-The commands print JSON, which is what Claude reads; only `--help`, `config path`, the hooks and `export` as CSV or Markdown print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
+The commands print JSON, which is what Claude reads; only `--help`, `--version`, `config path`, the hooks and `export` as CSV or Markdown print plain text, with control characters taken out of board text so a title can't send escape codes to your terminal. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Five things to know:
 
 - **A title or path with spaces goes in quotes,** or after `--` (`huddle add --due fri -- Fix the login`). A stray word or a short option such as `-p` is an error rather than part of the title.
+- **`none` or `""` clears a field:** project, due date, sprint, points, parent and repeat (`huddle update 12 --project none`), in the CLI and the MCP tools alike. A `--reason` is only for a task that is or becomes blocked; with any other status it is refused.
 
-- **Choose a board in the config file,** not only in Claude Code's `env` settings: `db = "~/boards/work.db"` in `huddle config path`'s file is read by Claude's MCP server, the session hook, the git commit hook and the terminal board alike. `SCRUM_DB` still works and wins over the file, but the git hook and a terminal only see it if your shell sets it too ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)).
+- **Choose a board in the config file,** not only in Claude Code's `env` settings: `db = "~/boards/work.db"` in `huddle config path`'s file is read by Claude's MCP server, the session hook, the git commit hook and the terminal board alike. `SCRUM_DB` still works and wins over the file, but the git hook and a terminal only see it if your shell sets it too ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)). A mistake in a setting only the terminal board uses (`theme`, `colors`, `intro`, `focus_minutes`) is a warning on stderr for the CLI, Claude's MCP server and the hooks, which carry on; only the board waits until it's fixed.
 - **The board takes the mouse** (a click picks a task, the wheel scrolls), so selecting text needs your terminal's override, usually shift-drag. `HUDDLE_NO_MOUSE=1 huddle` leaves the mouse alone ([FR-TUI-8](docs/requirements/functional-requirements.md#terminal-board)).
 - **To change the logo,** edit `brand/tools/build_logo.py` and run it; don't edit the SVGs in `brand/logo/` ([brand guide](brand/README.md)).
 

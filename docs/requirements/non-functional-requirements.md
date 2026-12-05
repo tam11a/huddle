@@ -92,5 +92,5 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
 | NFR-COMP-1 | Open boards made by older versions: migration 1 unchanged, letter-prefixed ids, one event payload shape | Done | Tests `migration_2_upgrades_an_existing_board_in_place`, `events_keep_their_payload_shape` |
-| NFR-COMP-2 | Negotiate the MCP protocol version: the client's version when it is one huddle supports (2024-11-05 to 2025-11-25), else the newest | Done | `mcp.rs` |
+| NFR-COMP-2 | Negotiate the MCP protocol version: the client's version when it is one huddle supports (2024-11-05, 2025-06-18, 2025-11-25), else the newest supported one older than it, else the newest. 2025-03-26 isn't offered, since it requires JSON-RPC batches | Done | `mcp.rs` |
 | NFR-COMP-3 | Follow the Claude Code plugin, marketplace and hooks formats | Done | `.claude-plugin/`, `hooks/hooks.json` |
