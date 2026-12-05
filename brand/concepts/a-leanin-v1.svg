@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t"><title id="t">huddle: lean-in</title>
+<g transform="rotate(45 128 128)" fill="#111">
+  <rect x="108" y="46" width="102" height="52" rx="16"/>
+  <rect x="108" y="46" width="102" height="52" rx="16" transform="rotate(90 128 128)"/>
+  <rect x="108" y="46" width="102" height="52" rx="16" transform="rotate(180 128 128)"/>
+  <rect x="108" y="46" width="102" height="52" rx="16" transform="rotate(270 128 128)"/>
+</g></svg>
