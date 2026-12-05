@@ -1,0 +1,107 @@
+# Design decisions
+
+These are the choices that shape huddle, recorded after the fact from the code and its history. Each says what was decided, why, and what it costs. New decisions are added at the end with the next number.
+
+Part of the [huddle documentation](../README.md).
+
+| ADR | Decision | Status |
+|---|---|---|
+| [ADR-1](#adr-1-one-binary-in-rust) | One binary, in Rust | Accepted |
+| [ADR-2](#adr-2-sqlite-in-one-local-file) | SQLite in one local file | Accepted |
+| [ADR-3](#adr-3-every-rule-lives-in-boardrs) | Every rule lives in `board.rs` | Accepted |
+| [ADR-4](#adr-4-a-hand-written-mcp-server) | A hand-written MCP server | Accepted |
+| [ADR-5](#adr-5-facts-from-the-board-words-from-claude) | Facts from the board, words from Claude | Accepted |
+| [ADR-6](#adr-6-keep-charlie-lites-schema) | Keep Charlie Lite's schema | Accepted |
+| [ADR-7](#adr-7-an-append-only-event-log) | An append-only event log | Accepted |
+| [ADR-8](#adr-8-commit-references-scoped-to-the-repos-project) | Commit references scoped to the repo's project | Accepted |
+| [ADR-9](#adr-9-the-terminal-board-polls-the-database) | The terminal board polls the database | Accepted |
+| [ADR-10](#adr-10-soft-delete) | Soft delete | Accepted |
+| [ADR-11](#adr-11-human-friendly-json) | Human-friendly JSON | Under review |
+
+## ADR-1: One binary, in Rust
+
+**Decision.** huddle is a single Rust binary. It began as a Node tool and was rewritten in Rust (commit `edab592`).
+
+**Why.** One file to install and run on any OS; fast start-up, which matters because every hook and CLI call starts a new process; SQLite compiled in, so nothing else needs installing.
+
+**Cost.** Installing from source needs a Rust toolchain, which is the main barrier to trying huddle until prebuilt binaries ship.
+
+## ADR-2: SQLite in one local file
+
+**Decision.** All data lives in one SQLite file in the user's data folder, opened in WAL mode with a 5 s busy timeout.
+
+**Why.** Local-first and private by default; transactions and constraints for free; several processes (Claude's MCP server, the terminal board, a git hook) can safely share one file.
+
+**Cost.** No sync between machines. Putting the file in a synced folder (Dropbox, iCloud) risks corrupting the WAL; a sync story needs its own design.
+
+## ADR-3: Every rule lives in `board.rs`
+
+**Decision.** CLI, MCP, the terminal board and hooks are thin adapters. Validation, state changes, events and derived numbers all live in `board.rs`.
+
+**Why.** A task moved by Claude, by a key press or by a commit follows exactly the same rules and leaves the same trail, so stand-ups and reports can trust the data.
+
+**Cost.** `board.rs` is a 1,300-line module covering many concerns. Splitting it (tasks, sprints, time, stats, facts) is likely as it grows.
+
+## ADR-4: A hand-written MCP server
+
+**Decision.** `huddle mcp` implements JSON-RPC over stdio by hand with `serde_json`, without an MCP SDK (commit `2df8a29`).
+
+**Why.** The protocol surface huddle needs (initialize, ping, tools/list, tools/call) is small; no async runtime or extra dependency is needed.
+
+**Cost.** Protocol changes must be tracked by hand. Today the server echoes the client's protocol version instead of negotiating, and offers no prompts, resources or structured output.
+
+## ADR-5: Facts from the board, words from Claude
+
+**Decision.** huddle returns facts; Claude writes the prose. The skill and the MCP server instructions both forbid inventing tasks, commits or blockers, and require asking before bulk changes.
+
+**Why.** A stand-up is only useful if it is true. Keeping generation out of huddle keeps it deterministic and testable, and keeps any API key out of it.
+
+**Cost.** The rules are instructions to the model, not checks in code. A misbehaving client could still make bulk changes.
+
+## ADR-6: Keep Charlie Lite's schema
+
+**Decision.** Migration 1 is Charlie Lite's schema, unchanged, including its unused `reminders` table and `test_cmd` column; Charlie-style ids (`O-12`) and event payloads are accepted.
+
+**Why.** huddle came from Charlie; existing boards open and upgrade in place.
+
+**Cost.** Some dead schema. Once huddle extends the schema (migration 2), Charlie and huddle should not both write the same board.
+
+## ADR-7: An append-only event log
+
+**Decision.** Every change appends a row to `events`; nothing updates or deletes events.
+
+**Why.** "What moved yesterday", cycle time and hours blocked can only be answered from history, not from current state.
+
+**Cost.** The log grows without bound (small rows, so this is years away from mattering). Reports scan it, and undo doesn't use it yet.
+
+## ADR-8: Commit references scoped to the repo's project
+
+**Decision.** The post-commit hook moves only tasks that belong to the project registered for that repo.
+
+**Why.** `#12` in a commit usually means a GitHub issue. Scoping stops a commit in one repo from moving an unrelated task 12.
+
+**Cost.** Tasks without a project are never moved by commits, and the user must register each repo.
+
+## ADR-9: The terminal board polls the database
+
+**Decision.** The board reloads from SQLite every 2 s and after each key, rather than being notified of changes.
+
+**Why.** No IPC, no daemon, no file watcher; changes from Claude appear within 2 s, which is fast enough for a person watching.
+
+**Cost.** Repeated full reloads (2–3 per key press). Fine at hundreds of tasks; worth narrowing in the thousands.
+
+## ADR-10: Soft delete
+
+**Decision.** Deleting sets `deleted_at`; restore clears it.
+
+**Why.** Mistakes are cheap to undo, and history (events, time, notes) keeps pointing at a real row.
+
+**Cost.** Deleted tasks pile up, and there is not yet a way to list them.
+
+## ADR-11: Human-friendly JSON
+
+**Decision.** Task JSON uses display forms: `"#12"` ids, `"Mon 2 Nov, 18:00"` dates, `"1h05"` durations, `"1/2 done"` subtasks.
+
+**Why.** Claude can quote values straight into a stand-up without converting them.
+
+**Cost.** No year in dates, which is ambiguous near New Year; priority is still a number. **Under review:** the plan for 0.8 adds ISO dates and priority names next to the display forms rather than replacing them.
