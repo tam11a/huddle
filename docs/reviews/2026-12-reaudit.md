@@ -1,0 +1,91 @@
+# Re-audit, December 2026
+
+A third pass over huddle at commit `de4a1f9`, after the [code audit](2026-12-audit.md) fixes landed, found **41 new issues**: 0 high, 18 medium or low-medium, 23 low. None of them can panic. The worst ones fail to open a new board when several sessions start at once, bring back a stale repeat copy, let a merge double the board, and let terminal control characters or unknown arguments through.
+
+Part of the [huddle documentation](../README.md). This adds to the [first review](2026-12-review.md) and the [code audit](2026-12-audit.md); nothing here repeats them.
+
+## How it was done
+
+| Area | Files | Method |
+|---|---|---|
+| Data, config and export | `src/board.rs`, `src/config.rs`, `src/time.rs`, `src/cli.rs` (import, export, backup) | Read in full; races reproduced with several processes opening one new board; repeats, merges and dates reproduced with the built binary |
+| Terminal board | `src/tui.rs`, `src/ui.rs` | Read in full; colours measured as WCAG contrast ratios against the theme's base; keys checked in crossterm's source |
+| Interfaces and contracts | `src/mcp.rs`, `src/hooks.rs`, `src/main.rs`, `skills/scrum/SKILL.md`, `README.md`, `docs/` | Read in full; MCP calls sent by hand; hooks tried in scratch repos; docs compared with the code |
+
+Each finding says whether it was **reproduced** (seen happen), or **traced** (followed through the code to specific lines). Line numbers are at `de4a1f9`.
+
+## Fix first
+
+| # | Finding | Where |
+|---|---|---|
+| 1 | Several sessions opening a **new or older board at once fail mid-migration** | `board.rs:173-176` |
+| 2 | `import --merge` of the same export twice **duplicates every task** silently, and can leave two timers running | `board.rs:1973-2059` |
+| 3 | Finishing a repeating task again **brings back a stale copy**: old rule, title, sprint, and a due date that may be past | `board.rs:700-705` |
+| 4 | A hook line appended after a trailing `exit` **never runs, though huddle reports success** | `hooks.rs:189-195` |
+| 5 | MCP tools **silently ignore unknown or misplaced arguments**, so a typo changes nothing and says it worked | `mcp.rs:258-261` |
+| 6 | Control characters reach the terminal through `export --format md|csv` to stdout | `cli.rs:362-377`, `hooks.rs:261` |
+
+## Data, config and export
+
+| ID | Finding | Where | Severity | Confidence |
+|---|---|---|---|---|
+| DA-1 | Several processes opening a new or older board at once fail mid-migration ("table projects already exists", "duplicate column name: repeat_of"): `open_db` reads `user_version` before `BEGIN IMMEDIATE`, and sets `busy_timeout` after `journal_mode=WAL` | `board.rs:173-176` | Medium | Reproduced |
+| DA-2 | Finishing a repeating task again restores the old withdrawn copy unchanged: old rule, due date, title and sprint, and its due date can already be past | `board.rs:700-705` | Medium | Reproduced |
+| DA-3 | `import --merge` can leave two open timers (breaking one timer at a time), and merging the same export twice duplicates every task silently | `board.rs:1973-2059` | Medium | Reproduced |
+| DA-4 | Config `db = "/c/hudtest/x.db"` (Git Bash style) is accepted on Windows but resolves to `<current drive>:\c\hudtest\x.db` | `config.rs:224-235` | Medium | Traced |
+| DA-5 | Changing a monthly copy's due date and back (what undo sends) loses `recur_day`, so a repeat on the 31st moves to the 28th for good | `board.rs:806-812` | Low-medium | Reproduced |
+| DA-6 | A repeat copy of a task with no due date gets 18:00 hard-coded as milliseconds after midnight: it ignores `end_of_day`, and is an hour off on a DST change day | `board.rs:715` | Low | Reproduced |
+| DA-7 | A relative `SCRUM_DB` is accepted and makes a new board in every folder, though a relative `db` in the config file is refused | `board.rs:85-86` | Low | Reproduced |
+| DA-8 | An older huddle opens and writes a board made by a newer one (`user_version` above what it knows) without a word | `board.rs:173-176` | Low | Reproduced |
+| DA-9 | `import` fails on a file that starts with a UTF-8 byte-order mark, and PowerShell 5.1's `>` writes UTF-16 | `cli.rs:379-383` | Low | Reproduced |
+| DA-10 | Two default backups in the same second fail with "already exists; give another --out", though the user gave no name | `board.rs:2065-2080` | Low | Reproduced |
+| DA-11 | Config errors suggest the wrong fix: `intro = True` says to quote it, and a focus_minutes that isn't a whole number does too | `config.rs:185` | Low | Reproduced |
+| DA-12 | The CSV tags cell joins tags with `;`, but a tag may contain `;`, so the cell can't be split back | `board.rs:1876` | Low | Reproduced |
+| DA-13 | The date range check uses the UTC year, not the local one, and `2026-12-31T09:30Z` (RFC 3339 without seconds) is refused | `time.rs:107-112`, `194-199` | Low | Traced |
+
+## Terminal board
+
+| ID | Finding | Where | Severity | Confidence |
+|---|---|---|---|---|
+| TB-1 | `a` adds to the column under the cursor when Enter is pressed, not when `a` was; a refresh while typing can move it | `tui.rs:630`, `696` | Medium | Traced |
+| TB-2 | Undoing a due-date change resets a monthly repeat's `recur_day` (the board side is DA-5) | `tui.rs:436`, `board.rs:808` | Medium | Reproduced |
+| TB-3 | The light theme in 16 colours is unreadable: DIM maps to Gray on White, SURFACE and BASE are both White, so the selection doesn't show | `ui.rs:150-160` | Medium | Traced |
+| TB-4 | Light theme in truecolor: YELLOW is 2.31:1 on the Latte base, PEACH 2.64, GREEN 2.96, TEAL 3.31, all under the 4.5:1 text minimum | `ui.rs:57-72` | Low-medium | Measured |
+| TB-5 | The same toast message twice in a row gives no feedback, a side effect of the T-11 fix | `tui.rs:589` | Low-medium | Traced |
+| TB-6 | Focus keeps counting, and hides another running timer, after its own timer is stopped elsewhere | `tui.rs:406-423`, `ui.rs:406-413` | Low-medium | Traced |
+| TB-7 | Ctrl+Alt+letter acts as the plain key on Linux and macOS; the AltGr exception should be Windows only | `tui.rs:801` | Low-medium | Traced |
+| TB-8 | The list view loses task titles under about 70 columns | `ui.rs:570` | Low | Reproduced |
+| TB-9 | Header stats are cut on narrow screens: the gauge is a fixed 30 cells | `ui.rs:378` | Low | Reproduced |
+| TB-10 | The prompt cursor splits combining marks and emoji sequences | `tui.rs:145-154`, `ui.rs:815` | Low | Traced |
+| TB-11 | The task page's hints name keys (`E`, `f`) that do nothing there | `ui.rs:1204`, `1228`, `tui.rs:487` | Low | Traced |
+| TB-12 | Help always says focus lasts 25 minutes, ignoring `focus_minutes` | `ui.rs:875` | Low | Traced |
+| TB-13 | The mouse wheel cancels the delete confirmation | `tui.rs:603`, `969` | Low | Traced |
+| TB-14 | An error closes the prompt and loses the typed text; a failed board load in the main loop quits the board. Also each key loads the board twice, and the stand-up error path skips the 20-entry log cap | `tui.rs:585`, `943`, `977` | Low | Traced |
+
+## Interfaces and contracts
+
+| ID | Finding | Where | Severity | Confidence |
+|---|---|---|---|---|
+| IC-1 | A hook line appended after a trailing `exit $?` or `exit 1` never runs, but huddle reports success | `hooks.rs:189-195` | Medium | Reproduced |
+| IC-2 | MCP tools silently ignore unknown or misplaced arguments (`update_task {"state":"done"}`, `add_task {"due_date":"fri"}`) | `mcp.rs:258-261` | Medium | Reproduced |
+| IC-3 | The docs say the repo is private, but it is public | `README.md:97-100`, `docs/releasing.md:57-58`, `technical-requirements.md:194` (TR-REL-1) | Medium | Traced |
+| IC-4 | huddle writes into an in-repo hooks folder that is usually committed (`.husky/post-commit`), spreading the line to teammates and printing cmd.exe errors on machines without huddle | `hooks.rs:204-214` | Medium | Traced |
+| IC-5 | Control characters reach the terminal through `export --format md|csv` to stdout, and the session summary doesn't strip them from blocked reasons | `cli.rs:362-377`, `hooks.rs:261` | Medium | Reproduced |
+| IC-6 | Clearing fields is inconsistent: project `"none"` fails, while due `""` silently clears | `mcp.rs:406` | Low-medium | Reproduced |
+| IC-7 | A `blocked_reason` given with `--reason` is stored on a task that isn't blocked | `cli.rs:295`, `mcp.rs:284` | Low | Reproduced |
+| IC-8 | Protocol 2025-03-26 is accepted but its batches are refused, though that version requires batch support | `mcp.rs:9`, `76` | Low | Traced |
+| IC-9 | One line of invalid UTF-8 stops the MCP server | `mcp.rs:42` | Low | Reproduced |
+| IC-10 | `huddle --help` opens or creates the board; a config error that only matters to the terminal board (`theme = "x"`) stops `--help`, the session hook and the MCP server; there's no `--version` | `main.rs:18-27` | Low | Reproduced |
+| IC-11 | `huddle mcp <anything>` says unknown command "mcp" | `main.rs:24` | Low | Reproduced |
+| IC-12 | SKILL.md's install route, `update_task --status/--reason` against the schema, and `sprint close <id|current>` disagree with the code and docs | `skills/scrum/SKILL.md` | Low | Traced |
+| IC-13 | The README's version badge is hard-coded and not updated by `scripts/set-version.sh`; the README says four dependencies, `Cargo.toml` has six | `README.md`, `scripts/set-version.sh` | Low | Traced |
+| IC-14 | CI never runs `dist generate --check`, so the release workflow can drift from `dist-workspace.toml` | `.github/workflows/` | Low | Traced |
+
+**Checked and sound:** no panics from the new import, export and backup code; SQL still always uses bound parameters; the config parser refuses unknown keys and tables.
+
+## Suggested order
+
+1. **Data safety:** DA-1, DA-2, DA-3, DA-5, DA-8. These stop failed opens, stale copies and doubled boards.
+2. **Paths and files:** DA-4, DA-7, DA-9, DA-10, DA-12, DA-13, DA-6, DA-11. Small, each with a test.
+3. **Interfaces:** IC-1, IC-2, IC-5, IC-4, then IC-6 to IC-14. These stop silent failures Claude and the user can't see.
+4. **Terminal board:** TB-1, TB-2 (with DA-5), TB-3, TB-4, then TB-5 to TB-14.
