@@ -15,12 +15,12 @@ pub fn usage() -> String {
         r##"huddle [<command> [args]]   (prints JSON; board file: {})
   (no command, in a terminal)                 open the interactive board
   mcp                                         serve these commands as MCP tools over stdio (Claude connects to it)
-  add "<title>" [--project p] [--due d] [--priority urgent|high|normal|low] [--status s] [--desc text]
+  add "<title>" [--project p] [--due d] [--priority urgent|high|normal|low] [--status s] [--reason text] [--desc text]
       [--sprint id|current] [--points n] [--parent id] [--every daily|weekdays|weekly|monthly] [--tags a,b]
   move <id> <status> [--reason text]          statuses: {} (blocked needs --reason)
   update <id> [--title t] [--due d|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]
       [--sprint id|current|none] [--points n|none] [--parent id|none] [--every rule|none] [--tags a,b]   (--tags replaces; "" clears)
-  list [--status s|open|all] [--project p] [--query words] [--due-before d] [--sprint id|current] [--tag t] [--parent id]
+  list [--status s|open|all] [--project p] [--query words|id] [--due-before d] [--sprint id|current|none] [--tag t] [--parent id]
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint close <id|current>
   start <id>                   track time on a task (stops any running timer; backlog/todo moves to doing)
@@ -32,7 +32,7 @@ pub fn usage() -> String {
   project list
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
-dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, +2h"##,
+dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w"##,
         board::db_file().unwrap_or_else(|e| e.0),
         board::STATUSES.join(", ")
     )
@@ -110,6 +110,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
                 due: o("due"),
                 priority: o("priority"),
                 status: o("status"),
+                blocked_reason: o("reason"),
                 description: o("desc"),
                 sprint: o("sprint"),
                 points: o("points"),
@@ -220,5 +221,8 @@ mod tests {
         assert!(run_(&db, &["move", "#1"]).unwrap_err().0.contains("missing status"));
         assert!(run_(&db, &["list", "--bogus"]).unwrap_err().0.contains("unknown option"));
         assert!(run_(&db, &["--help"]).unwrap().as_str().unwrap().starts_with("huddle"));
+        assert!(run_(&db, &["add", "Stuck", "--status", "blocked"]).unwrap_err().0.contains("reason"));
+        assert_eq!(run_(&db, &["add", "Stuck", "--status", "blocked", "--reason", "no keys"]).unwrap()["blocked_reason"], "no keys");
+        assert_eq!(run_(&db, &["list", "--sprint", "none"]).unwrap().as_array().unwrap().len(), 2);
     }
 }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 const PROTOCOL: &str = "2025-06-18";
-const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, +2h. A date with no time means 18:00.";
+const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w. A date with no time means 18:00.";
 const INSTRUCTIONS: &str = "Huddle is the user's personal scrum board. Facts come from the board, words come from you: \
 never invent a task, commit or blocker. When you start, finish, hand off for review or get blocked on work that matches \
 a task on the board, move that task and say so in one line. Ask before creating or changing more than one task at a time.";
@@ -78,6 +78,7 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 due: due.as_deref(),
                 priority: priority.as_deref(),
                 status: status.as_deref(),
+                blocked_reason: s("reason").as_deref(),
                 description: description.as_deref(),
                 sprint: sprint.as_deref(),
                 points: points.as_deref(),
@@ -174,6 +175,7 @@ fn tools() -> Value {
                 "due": text(DATES),
                 "priority": priority,
                 "status": { "type": "string", "enum": STATUSES, "description": "Defaults to todo" },
+                "reason": text("Why it is blocked; required when status is blocked"),
                 "description": text("Longer notes"),
                 "sprint": sprint,
                 "points": points,
@@ -217,9 +219,9 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "status": { "type": "string", "enum": list_status },
                 "project": text("A registered project slug"),
-                "query": text("Words in the title or description, or a task id"),
+                "query": text("Words in the title or description, or a task id (#12, 12 or O-12)"),
                 "due_before": text(DATES),
-                "sprint": sprint,
+                "sprint": text("A sprint id, \"current\", or \"none\" for tasks in no sprint"),
                 "tag": text("Only tasks with this tag"),
                 "parent": text("Only the subtasks of this task"),
             }},
@@ -252,7 +254,7 @@ fn tools() -> Value {
         },
         {
             "name": "facts",
-            "description": "Everything a stand-up, plan, end-of-day or weekly review needs: done, moved, doing, review, blocked, due today, overdue, decisions, the user's commits and the last report.",
+            "description": "Everything a stand-up, plan, end-of-day or weekly review needs: done, moved, doing, review, blocked, due today, overdue, decisions, the user's commits, the last report, and sprints running or over (ended but not closed: say it needs closing).",
             "annotations": read_only,
             "inputSchema": { "type": "object", "required": ["period"], "properties": {
                 "period": { "type": "string", "enum": PERIODS, "description": "last_workday is the most recent day with any activity" },
@@ -273,13 +275,13 @@ fn tools() -> Value {
                 "name": text("Like \"Sprint 12\" or \"Checkout v2\""),
                 "project": text("A registered project slug"),
                 "start": text(&format!("First day; defaults to today. {DATES}")),
-                "end": text("Last day, a date or +14d from the start; defaults to two weeks"),
+                "end": text("Last day as a date, or a length from the start like +14d (14 days); defaults to two weeks"),
                 "goal": text("What the sprint should achieve"),
             }},
         },
         {
             "name": "list_sprints",
-            "description": "Open sprints (or all with all=true), with progress: done and scope (points, or tasks when nothing has points), days left, state.",
+            "description": "Open sprints (or all with all=true), with progress: done and scope (points, or tasks when nothing has points), days left, state (planned, running, or over: its end has passed but it isn't closed yet).",
             "annotations": read_only,
             "inputSchema": { "type": "object", "properties": { "all": { "type": "boolean" } } },
         },
@@ -291,7 +293,7 @@ fn tools() -> Value {
         },
         {
             "name": "close_sprint",
-            "description": "Close a sprint. Its unfinished tasks are listed in the answer, to move to the next sprint or back to the backlog.",
+            "description": "Close a sprint (a closed one can't be closed again). Its unfinished tasks are listed in the answer, to move to the next sprint or back to the backlog.",
             "inputSchema": { "type": "object", "required": ["sprint"], "properties": { "sprint": sprint } },
         },
         {
