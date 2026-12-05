@@ -180,6 +180,8 @@ pub struct TaskPage {
     pub subtasks: Vec<Task>,
     /// newest first: (when, event type, payload)
     pub history: Vec<(i64, String, Value)>,
+    /// newest first
+    pub notes: Vec<board::Note>,
     pub timing: bool,
 }
 
@@ -189,6 +191,7 @@ pub fn load_page(db: &Connection, id: i64, now: i64) -> Result<TaskPage> {
         task: board::get_task(db, id)?,
         subtasks: board::list_tasks(db, &Filter { status: Some("all"), parent: Some(&parent), ..Default::default() }, now)?,
         history: board::task_history(db, id, 30)?,
+        notes: board::list_notes(db, &board::NoteFilter { task: Some(&parent), limit: Some(board::MAX_PAGE), ..Default::default() })?.items,
         timing: board::running_timer(db)?.is_some_and(|r| r.1 == id),
     })
 }
@@ -1371,6 +1374,18 @@ mod tests {
         board::update_task(&db, "1", &Patch { description: Some(&long), ..Default::default() }, now()).unwrap();
         board::add_task(&db, &NewTask { title: "Write notes", parent: Some("1"), ..Default::default() }, now()).unwrap();
         board::start_timer(&db, "1", now()).unwrap(); // todo → doing
+        board::add_note(&db, "Use Stripe", Some("decision"), Some("1"), None, now()).unwrap();
+        board::add_note(
+            &db,
+            "Card first,
+then the receipt",
+            None,
+            Some("1"),
+            None,
+            now(),
+        )
+        .unwrap();
+        board::add_note(&db, "Not this task's", None, None, None, now()).unwrap();
         let mut s = State::new(); // doing
         let lines = screen(&mut s, &board_now(&db), now());
         assert!(has(&lines, "enter shows all"), "the detail panel says it's cut: {}", lines.join("\n"));
@@ -1381,9 +1396,21 @@ mod tests {
         keys(&mut s, &db, &["d", "G"]); // d doesn't mark it done from the page
         assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
         let lines = screen(&mut s, &board_now(&db), now());
-        for text in ["Subtasks 0/1", "#2 Write notes", "timer running", "History", "moved todo → doing", "changed description", "added to todo"] {
+        for text in [
+            "Subtasks 0/1",
+            "#2 Write notes",
+            "timer running",
+            "Notes 2",
+            "decision · Use Stripe",
+            "Card first",
+            "History",
+            "moved todo → doing",
+            "changed description",
+            "added to todo",
+        ] {
             assert!(has(&lines, text), "{text}: {}", lines.join("\n"));
         }
+        assert!(!has(&lines, "Not this task's"));
         keys(&mut s, &db, &["escape"]);
         assert!(s.task_page.is_none() && !s.quit);
     }

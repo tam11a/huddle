@@ -1099,6 +1099,19 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         Line::styled("nothing tracked yet · f starts a focus session", fg(DIM))
     });
 
+    lines.extend([Line::raw(""), head(&format!("Notes {}", pg.notes.len()))]);
+    if pg.notes.is_empty() {
+        lines.push(Line::styled("none", fg(DIM)));
+    }
+    for n in &pg.notes {
+        let kind = if n.kind == "note" { String::new() } else { format!("{} · ", n.kind) };
+        for (i, l) in n.content.lines().enumerate() {
+            let when = if i == 0 { format!("{:<20} ", fmt_when(n.at)) } else { " ".repeat(21) };
+            let kind = if i == 0 { kind.clone() } else { String::new() };
+            lines.push(Line::from(vec![Span::styled(when, fg(DIM)), Span::styled(kind, fg(MAUVE)), Span::styled(l.to_string(), fg(TEXT))]));
+        }
+    }
+
     lines.extend([Line::raw(""), head("History")]);
     for (at, kind, payload) in &pg.history {
         lines.push(Line::from(vec![Span::styled(format!("{:<20} ", fmt_when(*at)), fg(DIM)), Span::styled(happened(kind, payload), fg(TEXT))]));
