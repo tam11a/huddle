@@ -25,7 +25,7 @@ huddle is a personal scrum board and stand-up assistant for [Claude Code](https:
 - **A board** with backlog, todo, doing, review, blocked and done, plus priorities, due dates, projects, tags, subtasks and repeating tasks.
 - **Rituals:** stand-up, plan today, end of day, weekly review, reports, sprint planning and review, and turning a document into tasks.
 - **Sprints and time:** sprints with a burndown, and timers that show up on cards, stand-ups and reports.
-- **Git-aware:** your commits feed the stand-up, and a commit naming `#12` starts that task, `fixes #12` finishes it.
+- **Git-aware:** your commits feed the stand-up, and in a registered repo a commit naming `#12` starts that project's task, `fixes #12` finishes it.
 - **A terminal board** in the style of btop, for seeing and fixing everything by hand.
 
 Facts come from the board, words come from Claude: it can't invent a task, commit or blocker.
@@ -95,7 +95,9 @@ The plugin brings the `scrum` skill, the MCP server and the session-start summar
 huddle project add myapp
 ```
 
-This also adds the post-commit hook. Then ask Claude things like "add a task to fix the checkout bug, due fri", "scrum" or "plan my day", and open the board:
+This also adds the post-commit hook. A commit naming `#12` starts task 12 and `fixes #12` finishes it, but only if task 12 belongs to this project; tasks with no project never move from commits. The hook skips GitHub's `(#45)` squash suffix, links and code spans, and acts only on new commits, not on amends, rebases or cherry-picks. One limit remains: a bare `#45` that means a GitHub issue still moves huddle task 45 if that task is in the same project. If the repo shares its hooks folder with other repos (a global `core.hooksPath`), or its hook isn't a shell script, huddle leaves it alone and prints the line to add yourself.
+
+Then ask Claude things like "add a task to fix the checkout bug, due fri", "scrum" or "plan my day", and open the board:
 
 ```bash
 huddle
@@ -128,7 +130,7 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle report week` | Prints the week in numbers: done per day, streak, cycle time, hours blocked |
 | `huddle sprint show current` | Prints sprint progress and the burndown |
 | `huddle start 12` / `huddle stop` | Starts and stops the timer on a task |
-| `huddle project add <slug>` | Registers the current repo and installs its post-commit hook |
+| `huddle project add <slug>` | Registers the current repo (from any of its folders) and installs its post-commit hook |
 | `cargo build --release` | Builds the release binary |
 | `cargo test` | Runs the unit tests and the end-to-end tests |
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |

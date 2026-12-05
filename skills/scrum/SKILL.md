@@ -14,7 +14,7 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 | `update_task` | `update <id> [--title t] [--due d\|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]` | Change a task |
 | `list_tasks` | `list [--status s\|open\|all] [--project p] [--query words] [--due-before d]` | Open tasks by default, most urgent first |
 | `add_note` | `note "<text>" [--kind note\|decision\|report] [--task id] [--project p]` | Save a note; `report` notes are read back by the next stand-up |
-| `add_project` / `list_projects` | `project add <slug> [path]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up |
+| `add_project` / `list_projects` | `project add <slug> [path] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
 | `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, the last report, time tracked, running sprints |
 | `report` | `report [today\|week]` | The numbers for a report: done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
 | `add_sprint` / `list_sprints` / `sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint close <id>` | Time-boxed sprints with a goal; `sprint` gives progress and a burndown |
@@ -30,7 +30,8 @@ Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T
 - **Keep the board true while you work.** When you start, finish, hand off for review or get blocked on work that matches a task on the board, move that task and say so in one line.
 - Pass the id the user gives (`#12`, `12`) straight to `move_task` or `update_task`; there's no need to look it up first.
 - Titles are short and start with a verb.
-- If the current folder is a git repo that isn't registered (`list_projects`), offer once to register it, so its commits show up in stand-ups. Registering adds a post-commit hook: a commit naming `#12` starts that task, `fixes #12` finishes it.
+- If the current folder is a git repo that isn't registered (`list_projects`), offer once to register it, so its commits show up in stand-ups. Registering adds a post-commit hook: a commit naming `#12` starts that task, `fixes #12` finishes it, but only if task 12 belongs to that repo's project. Tasks with no project never move from commits.
+- When you add a task while working in a registered repo, set its `project` to that repo's slug, so commits there can move it.
 - Ask before creating or changing more than one task at a time.
 - If the user wants to see the whole board, tell them to run `huddle` with no arguments in their terminal.
 - When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first).
