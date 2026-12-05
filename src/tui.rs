@@ -1887,4 +1887,40 @@ then the receipt",
         assert_eq!(s.errors.len(), ERRORS);
         assert_eq!(s.errors[0].1, "old 1");
     }
+
+    #[test]
+    fn the_list_keeps_a_readable_title_on_narrow_screens() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_project(&db, "web", "/tmp/web", false).unwrap();
+        let due = crate::time::fmt_local_iso(now() + 2 * DAY);
+        board::add_task(&db, &NewTask { title: "Write the release notes", status: Some("doing"), project: Some("web"), due: Some(&due), ..Default::default() }, now())
+            .unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["tab"]);
+        let row = |lines: &[String]| lines.iter().find(|l| l.contains("#1 ")).cloned().unwrap_or_default();
+        let when = crate::time::fmt_when(now() + 2 * DAY);
+        let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
+        assert!(row(&lines).contains("Write the release notes") && row(&lines).contains("web") && row(&lines).contains(&when), "{}", lines.join("\n"));
+        let lines = sized(&mut s, &board_now(&db), now(), 60, 20); // the project goes first
+        assert!(row(&lines).contains("Write the relea") && !row(&lines).contains("web") && row(&lines).contains(&when), "{}", lines.join("\n"));
+        let lines = sized(&mut s, &board_now(&db), now(), 50, 16); // then the due date
+        assert!(row(&lines).contains("Write the release notes"), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn the_header_gauge_shrinks_so_the_counts_stay_whole() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "A", "doing");
+        let mut s = State::new();
+        let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
+        assert!(lines[1].contains("0 due today") && lines[1].contains("0 done today") && lines[1].contains("today 0/1"), "{}", lines[1]);
+        for (w, h) in [(60, 20), (44, 16)] {
+            let lines = sized(&mut s, &board_now(&db), now(), w, h);
+            let head = &lines[1];
+            assert!(head.contains("1 open") && head.contains("today 0/1"), "{w}: {head}");
+            // a count shows whole or not at all
+            assert!(!head.contains('✔') || head.contains("done today"), "{w}: {head}");
+            assert!(!head.contains("   ● ") || head.contains("overdue"), "{w}: {head}");
+        }
+    }
 }

@@ -406,34 +406,42 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).spacing(2).areas(inner);
+    // the gauge gives up room on a narrow screen, down to 12 cells, so the counts beside it stay readable (TB-9)
+    let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length((inner.width / 4).clamp(12, 30))]).spacing(2).areas(inner);
     let tone = |n: usize, color| if n > 0 { color } else { DIM };
-    f.render_widget(
-        Paragraph::new(Line::from(
-            vec![
-                Span::styled(format!(" {} open", open.len()), bold(TEXT)),
-                Span::styled("   ● ", fg(tone(overdue, RED))),
-                Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED))),
-                Span::styled("   ● ", fg(tone(due, YELLOW))),
-                Span::styled(format!("{due} due today"), fg(tone(due, YELLOW))),
-                Span::styled("   ✔ ", fg(tone(done, GREEN))),
-                Span::styled(format!("{done} done today"), fg(tone(done, GREEN))),
-            ]
-            .into_iter()
-            .chain(b.sprints.iter().take(2).map(|sp| {
-                let (name, unit) = (sp["name"].as_str().unwrap_or(""), sp["unit"].as_str().unwrap_or(""));
-                if sp["state"] == "over" {
-                    // ended but nobody closed it: say so, so it doesn't look like it's still running
-                    Span::styled(format!("   ◆ {name} {}/{} {unit} · over", sp["done"], sp["scope"]), bold(PEACH))
-                } else {
-                    Span::styled(format!("   ◆ {name} {}/{} {unit} · {}d left", sp["done"], sp["scope"], sp["days_left"]), bold(MAUVE))
-                }
-            }))
-            .chain([Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(DIM))])
-            .collect::<Vec<_>>(),
-        )),
-        left,
-    );
+    let counts = [
+        vec![Span::styled(format!(" {} open", open.len()), bold(TEXT))],
+        vec![Span::styled("   ● ", fg(tone(overdue, RED))), Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED)))],
+        vec![Span::styled("   ● ", fg(tone(due, YELLOW))), Span::styled(format!("{due} due today"), fg(tone(due, YELLOW)))],
+        vec![Span::styled("   ✔ ", fg(tone(done, GREEN))), Span::styled(format!("{done} done today"), fg(tone(done, GREEN)))],
+    ];
+    let sprints = b.sprints.iter().take(2).map(|sp| {
+        let (name, unit) = (sp["name"].as_str().unwrap_or(""), sp["unit"].as_str().unwrap_or(""));
+        vec![if sp["state"] == "over" {
+            // ended but nobody closed it: say so, so it doesn't look like it's still running
+            Span::styled(format!("   ◆ {name} {}/{} {unit} · over", sp["done"], sp["scope"]), bold(PEACH))
+        } else {
+            Span::styled(format!("   ◆ {name} {}/{} {unit} · {}d left", sp["done"], sp["scope"], sp["days_left"]), bold(MAUVE))
+        }]
+    });
+    let file = (!v.file.is_empty()).then(|| vec![Span::styled(format!("   {}", v.file), fg(DIM))]);
+    // items in order of importance, as many as fit: a count shows whole or not at all, and the first sprint or the
+    // file that doesn't fit ends in "…" if there's room for a few words of it
+    let mut stats: Vec<Span> = vec![];
+    let mut room = left.width as usize;
+    for (i, item) in counts.into_iter().chain(sprints).chain(file).enumerate() {
+        let w: usize = item.iter().map(Span::width).sum();
+        if w <= room || i == 0 {
+            room = room.saturating_sub(w);
+            stats.extend(item);
+            continue;
+        }
+        if i >= 4 && room >= 12 {
+            stats.extend(item.into_iter().map(|sp| Span::styled(clip(&sp.content, room), sp.style)));
+        }
+        break;
+    }
+    f.render_widget(Paragraph::new(Line::from(stats)), left);
     // the focus session shows while its own timer runs; a timer started by Claude or `huddle start` shows too, and
     // replaces the focus at once when it stopped the focus's timer (TB-6)
     let focus = s.focus.as_ref().filter(|fo| b.timer.as_ref().is_some_and(|(id, _, _)| *id == fo.id));
@@ -600,8 +608,20 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
     let block = if all.len() > top + fits { block.title_bottom(more(all.len() - top - fits)) } else { block };
     f.render_widget(block, area);
-    let title_w = (inner.width as usize).saturating_sub(54); // the rest: marks, status, id, project and an 18-cell due date
-    let mut lines = vec![Line::styled(format!("   {:<9}  {:<6} {:<w$}  {:<12} {}", "status", "id", "title", "project", "due", w = title_w), fg(DIM))];
+    // marks, status and id take 23 cells, a project 13 and the due date 18; on a narrow screen the project goes,
+    // then the due date, so the title keeps room to be read (TB-8)
+    let room = |project: bool, due: bool| (inner.width as usize).saturating_sub(23 + if project { 13 } else { 0 } + if due { 18 } else { 0 });
+    let show_project = room(true, true) >= 24;
+    let show_due = show_project || room(false, true) >= 16;
+    let title_w = room(show_project, show_due);
+    let mut head = format!("   {:<9}  {:<6} {:<w$}  ", "status", "id", "title", w = title_w);
+    if show_project {
+        head += &format!("{:<12} ", "project");
+    }
+    if show_due {
+        head += "due";
+    }
+    let mut lines = vec![Line::styled(head, fg(DIM))];
     for (r, t) in all.iter().skip(top).take(fits).enumerate() {
         hits.push((Rect { y: inner.y + 1 + r as u16, height: 1, ..inner }, Hit::Task(t.id)));
         let on = sel == Some(t.id);
@@ -624,9 +644,11 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
             Span::styled(format!("{:<9}  ", t.status), fg(COLUMN[i])),
             Span::styled(format!("{:<6} ", fmt_id(t.id)), fg(DIM)),
             Span::styled(format!("{}  ", pad(&t.title, title_w)), if on { bold(TEXT) } else { fg(TEXT) }),
-            Span::styled(format!("{} ", pad(t.project.as_deref().unwrap_or(""), 12)), fg(TEAL)),
         ];
-        spans.extend(due);
+        if show_project {
+            spans.push(Span::styled(format!("{} ", pad(t.project.as_deref().unwrap_or(""), 12)), fg(TEAL)));
+        }
+        spans.extend(due.filter(|_| show_due));
         let line = Line::from(spans);
         // under NO_COLOR (and the light theme in 16 colours) the selected row is reverse video, not a background (T-16)
         lines.push(if !on {
