@@ -108,6 +108,7 @@ huddle
 | See the board | Run `huddle` in a terminal (it refreshes every 2 s, so you can watch Claude change it) |
 | Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
 | Find your data | `~/.local/share/huddle/scrum.db`, or the file in `SCRUM_DB` ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
+| Read a whole task | Press `enter` on it: description, subtasks, time and history; `esc` closes |
 | Stop the board | Press `q` or `ctrl-c` |
 | Stop the MCP server | Nothing to do: it ends with the Claude Code session |
 
@@ -138,7 +139,7 @@ claude mcp add -s user huddle -- huddle mcp
 The commands print JSON, which is what Claude reads; only `--help` and the hooks print plain text. Three things to know:
 
 - **`SCRUM_DB` set only in Claude Code's settings** isn't seen by the git hook or the terminal board, so they use the default file. Set it in your shell as well ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)).
-- **The board's overlays don't scroll yet:** a long stand-up, report or sprint screen is cut off on small terminals ([FR-TUI-5](docs/requirements/functional-requirements.md#terminal-board)).
+- **The board takes the mouse** (a click picks a task, the wheel scrolls), so selecting text needs your terminal's override, usually shift-drag. `HUDDLE_NO_MOUSE=1 huddle` leaves the mouse alone ([FR-TUI-8](docs/requirements/functional-requirements.md#terminal-board)).
 - **To change the logo,** edit `brand/tools/build_logo.py` and run it; don't edit the SVGs in `brand/logo/` ([brand guide](brand/README.md)).
 
 ## How we work

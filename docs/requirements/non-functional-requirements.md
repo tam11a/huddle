@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle 0.7.0 meets 19 of 32 quality requirements in full and 8 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest are packaging and usability on small terminals. The performance targets are proposed and have not been measured.
+huddle meets 20 of 32 quality requirements in full and 7 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -10,12 +10,12 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Reliability](#reliability) | 4 | 0 | 2 |
 | [Performance](#performance) | 2 | 2 | 0 |
 | [Portability](#portability) | 2 | 0 | 1 |
-| [Usability](#usability) | 1 | 1 | 1 |
+| [Usability](#usability) | 2 | 0 | 1 |
 | [Accessibility](#accessibility) | 1 | 1 | 1 |
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 2 | 1 | 0 |
-| **Total** | **19** | **8** | **5** |
+| **Total** | **20** | **7** | **5** |
 
 ## Privacy
 
@@ -58,7 +58,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
 | NFR-USE-1 | Make every error say what was wrong and how to fix it (known projects, accepted date forms, valid statuses) | Done | e.g. `board.rs:310`, `time.rs:106` |
-| NFR-USE-2 | Fit or scroll every screen at 80×24. **Gap:** overlays and panels cut content | Partial | See the [review](../reviews/2026-12-review.md#21-nothing-in-an-overlay-can-scroll-the-bug-you-hit) |
+| NFR-USE-2 | Fit or scroll every screen at 80×24 | Done | Screens scroll with a scrollbar and "↓ N more"; columns fold under 90 columns; tested at 80×24 and 60×20 in `tui.rs` |
 | NFR-USE-3 | Install without a Rust toolchain (prebuilt binaries, package managers) | Planned | Today: `cargo install --git` |
 
 ## Accessibility
