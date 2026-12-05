@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle meets 21 of 32 quality requirements in full and 6 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
+huddle meets 22 of 32 quality requirements in full and 5 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -14,8 +14,8 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Accessibility](#accessibility) | 2 | 0 | 1 |
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
-| [Compatibility](#compatibility) | 2 | 1 | 0 |
-| **Total** | **21** | **6** | **5** |
+| [Compatibility](#compatibility) | 3 | 0 | 0 |
+| **Total** | **22** | **5** | **5** |
 
 ## Privacy
 
@@ -91,5 +91,5 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
 | NFR-COMP-1 | Open boards made by older versions: migration 1 unchanged, letter-prefixed ids, one event payload shape | Done | Tests `migration_2_upgrades_an_existing_board_in_place`, `events_keep_their_payload_shape` |
-| NFR-COMP-2 | Negotiate the MCP protocol version. **Gap:** the server echoes whatever version the client asks for | Partial | `mcp.rs:40` |
+| NFR-COMP-2 | Negotiate the MCP protocol version: the client's version when it is one huddle supports (2024-11-05 to 2025-11-25), else the newest | Done | `mcp.rs` |
 | NFR-COMP-3 | Follow the Claude Code plugin, marketplace and hooks formats | Done | `.claude-plugin/`, `hooks/hooks.json` |

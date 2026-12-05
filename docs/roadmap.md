@@ -28,8 +28,8 @@ flowchart LR
 | **Done:** show any running timer in the header; quitting during focus stops its timer and says so | FR-TUI-6 |
 | Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
 | One config file read by every entry point (ends the `SCRUM_DB` split) | NFR-PRIV-3 |
-| Lists report totals and support paging; ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
-| `list_notes`, `get_task` with notes and history; a trash list | FR-NOTE-3, FR-TASK-3 |
+| **Done:** lists report totals and support paging (MCP); ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
+| **Done:** `list_notes`, `get_task` with notes and history; a trash list (MCP) | FR-NOTE-3, FR-TASK-3 |
 | Commit hook falls back to `huddle.cmd` and logs failures | FR-PROJ-3, NFR-PORT-1 |
 | CI (test, clippy, fmt) on Linux, macOS, Windows; prebuilt binaries | NFR-MAINT-3, NFR-USE-3 |
 
@@ -43,7 +43,8 @@ flowchart LR
 | Acceptance criteria per task; an optional Definition of Done checked on done | FR-TASK-11 |
 | An `inbox` status for quick capture, cleared in "plan my day" | FR-TASK-12 |
 | Claude Code hooks: mirror TaskCreated/TaskCompleted; a Stop hook for work with no task moved | FR-HOOK-2 |
-| Rituals as MCP prompts; board summary as an MCP resource; a lean default tool set; protocol version negotiation | FR-MCP-5, NFR-COMP-2 |
+| **Done:** rituals as MCP prompts; protocol version negotiation; JSON-RPC error codes; `structuredContent` | FR-MCP-5, NFR-COMP-2 |
+| Board summary as an MCP resource; a lean default tool set | FR-MCP-5 |
 
 **Exit gate:** asked "what next?", Claude picks a task using only `next_task`, and a session that edits code without moving a task gets a reminder.
 

@@ -83,8 +83,10 @@ Keys appear in this order; optional keys are left out when empty.
 | `title` | string | `"Write the API docs"` | |
 | `status` | string | `"doing"` | |
 | `priority` | integer | `1` | 0 urgent … 3 low; `facts` omits it when normal |
+| `priority_name` | string | `"high"` | `urgent`, `high`, `normal` or `low`; left out with `priority` |
 | `project` | string? | `"web"` | |
-| `due` | string? | `"Mon 2 Nov, 18:00"` | Local time, no year (see gaps) |
+| `due` | string? | `"Mon 2 Nov, 18:00"` | Local time, for reading |
+| `due_iso` | string? | `"2026-11-02T18:00:00.000+01:00"` | The same time as local ISO 8601 with its offset |
 | `blocked_reason` | string? | `"waiting on keys"` | |
 | `sprint` | string? | `"Sprint 1 (#1)"` | |
 | `points` | integer? | `5` | |
@@ -95,20 +97,26 @@ Keys appear in this order; optional keys are left out when empty.
 | `time_spent` | string? | `"1h05"` | |
 | `next` | string? | `"#13"` | Only right after finishing a repeating task |
 | `description` | string? | | Left out of `facts` |
+| `deleted`, `deleted_iso` | string? | | Only on a deleted task (the trash, `get_task`) |
 
-**Known gaps** (planned for 0.8): `due` has no year and no ISO form; `priority` is a number; `list` gives no total.
+Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `facts`, `written_iso` on notes and the last report, `saved_iso` from `add_note`, `starts_iso` and `ends_iso` on sprints, where `ends_iso` is the midnight after the last day). Days in `report` and burndowns also carry a `date` like `2026-11-02`.
+
+**Known gap:** the CLI's `list` still prints a bare array of at most 50 tasks with no total (MCP's `list_tasks` pages; see below).
 
 ## MCP contract
 
 | ID | Requirement | Status |
 |---|---|---|
 | TR-MCP-1 | Transport: stdio, one JSON-RPC 2.0 message per line, UTF-8; the server exits at end of input | Done |
-| TR-MCP-2 | Methods: `initialize` (returns `protocolVersion`, `capabilities.tools`, `serverInfo`, `instructions`), `ping`, `tools/list`, `tools/call`; any other request gets error −32601; a line that isn't JSON gets −32700 | Done |
-| TR-MCP-3 | Messages without an `id` are notifications and get no reply | Done |
-| TR-MCP-4 | A tool result is `{"content":[{"type":"text","text":"<JSON>"}]}`; a board error sets `isError: true` with the message as text | Done |
-| TR-MCP-5 | Arguments given as numbers are accepted as text; `tags` may be an array or a comma-separated string | Done |
-| TR-MCP-6 | Default protocol version `2025-06-18`. **Gap:** the client's requested version is echoed back without checking it is supported | Partial |
-| TR-MCP-7 | `structuredContent` and `outputSchema` for each tool | Planned |
+| TR-MCP-2 | Methods: `initialize` (returns `protocolVersion`, `capabilities.tools` and `capabilities.prompts`, `serverInfo`, `instructions`), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; any other request gets −32601 | Done |
+| TR-MCP-3 | Messages without an `id` are notifications and get no reply, nor do responses from the client | Done |
+| TR-MCP-4 | A tool result is `{"content":[{"type":"text","text":"<JSON>"}]}`. Bad input (a wrong id, date, status or argument type) sets `isError: true` with the message as text, so Claude can fix it; a board failure (the database) is JSON-RPC error −32603 | Done |
+| TR-MCP-5 | Arguments given as numbers are accepted as text; booleans also as `"true"`/`"false"`; any other wrong type is a tool error. `tags` may be an array of strings or a comma-separated string; a tag can't contain a comma, and a non-string or comma in an array item is an error | Done |
+| TR-MCP-6 | Supported protocol versions: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. `initialize` answers with the client's version when it is one of these, otherwise `2025-11-25`; the session keeps it | Done |
+| TR-MCP-7 | From `2025-06-18` on, a tool result whose JSON is an object also carries it as `structuredContent` (lists of projects or sprints are arrays, so text only). **Gap:** no `outputSchema` yet | Partial |
+| TR-MCP-8 | Errors: a line that isn't JSON gets −32700; a batch (array) or any non-object gets −32600 with `id: null`; a request with no method, a non-string method, a wrong `jsonrpc` or an `id` that is null or not a string or integer gets −32600; `params` that aren't an object, an unknown tool, `arguments` that aren't an object and an unknown prompt get −32602 | Done |
+| TR-MCP-9 | `list_tasks` and `list_notes` take `limit` (1–500, default 50) and `offset` and return `{tasks\|notes, total, offset, has_more}` | Done |
+| TR-MCP-10 | Prompts: `standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, each with an optional `extra` argument. The text is the ritual's section of `skills/scrum/SKILL.md`, built into the binary with `include_str!`, so the skill and the prompts can't drift | Done |
 
 ### Tools
 
@@ -117,8 +125,10 @@ Keys appear in this order; optional keys are left out when empty.
 | `add_task` | `title` | `project, due, priority, status, description, sprint, points, parent, repeats, tags` | |
 | `move_task` | `id, status` | `reason` | |
 | `update_task` | `id` | `title, due, priority, project, description, delete, restore, sprint, points, parent, repeats, tags` | |
-| `list_tasks` | — | `status, project, query, due_before, sprint, tag, parent` | yes |
+| `list_tasks` | — | `status` (a status, `open`, `all` or `deleted`), `project, query, due_before, sprint, tag, parent, limit, offset` | yes |
+| `get_task` | `id` | — (returns `{task, subtasks, notes, time_entries, history}`; deleted tasks too) | yes |
 | `add_note` | `content` | `kind, task, project` | |
+| `list_notes` | — | `task, project, kind, limit, offset` | yes |
 | `add_project` | `slug` | `path, hook, replace` | |
 | `list_projects` | — | — | yes |
 | `facts` | `period` | — | yes |
