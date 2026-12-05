@@ -201,15 +201,25 @@ fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Ends the focus session when its time is up, and stops its timer.
+/// Ends the focus session when its time is up (stopping only its own task's timer), or when its task is
+/// finished or deleted, wherever that happened.
 pub fn tick(s: &mut State, db: &Connection, t: Instant, now: i64) {
-    if let Some(f) = s.focus.take_if(|f| t.saturating_duration_since(f.started) >= f.length) {
-        let _ = board::stop_timer(db, now);
-        s.msg = format!("focus done: {} min on {} {}", f.length.as_secs() / 60, fmt_id(f.id), f.title);
-        s.err = false;
-        s.toast = t;
-        s.flash = Some((f.id, t));
+    let Some(f) = &s.focus else { return };
+    let closed = board::get_task(db, f.id).map_or(true, |task| task.status == "done" || task.deleted_at.is_some());
+    let up = t.saturating_duration_since(f.started) >= f.length;
+    if !(closed || up) {
+        return;
     }
+    let f = s.focus.take().unwrap();
+    let _ = board::stop_timer_on(db, f.id, now); // a timer started elsewhere on another task keeps running
+    s.msg = if up && !closed {
+        format!("focus done: {} min on {} {}", f.length.as_secs() / 60, fmt_id(f.id), f.title)
+    } else {
+        format!("focus ended: {} {} is closed", fmt_id(f.id), f.title)
+    };
+    s.err = false;
+    s.toast = t;
+    s.flash = Some((f.id, t));
 }
 
 fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
@@ -383,7 +393,8 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "f" if s.focus.is_some() => {
             let f = s.focus.take().unwrap();
-            let spent = board::stop_timer(db, now).ok().and_then(|v| v["time_spent"].as_str().map(String::from)).unwrap_or_default();
+            board::stop_timer_on(db, f.id, now)?;
+            let spent = board::get_task(db, f.id).map(|t| board::fmt_minutes(t.spent)).unwrap_or_default();
             s.msg = format!("focus stopped after {} min on {} ({spent} in all)", f.started.elapsed().as_secs() / 60, fmt_id(f.id));
         }
         _ => {
@@ -688,6 +699,26 @@ mod tests {
         keys(&mut s, &db, &["left", "tab", "d"]); // select the todo task, switch to the list, mark done
         assert_eq!(board::get_task(&db, 2).unwrap().status, "done");
         assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
+    }
+
+    #[test]
+    fn focus_only_stops_its_own_timer_and_ends_when_its_task_is_done() {
+        let db = board::open_db(":memory:").unwrap();
+        let add = |title| board::add_task(&db, &NewTask { title, status: Some("doing"), ..Default::default() }, now()).unwrap();
+        add("Focus here");
+        add("Started elsewhere");
+        let mut s = State::new();
+        keys(&mut s, &db, &["f"]); // focus on #1
+        board::start_timer(&db, "2", now()).unwrap(); // Claude starts #2, which stops #1
+        s.focus.as_mut().unwrap().started -= Duration::from_secs(26 * 60);
+        tick(&mut s, &db, Instant::now(), now());
+        assert_eq!(board::running_timer(&db).unwrap().map(|r| r.1), Some(2)); // #2 keeps running
+
+        board::stop_timer(&db, now()).unwrap();
+        keys(&mut s, &db, &["f"]); // focus on #1 again
+        board::update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, now()).unwrap();
+        tick(&mut s, &db, Instant::now(), now());
+        assert!(s.focus.is_none(), "focus should end when its task is done");
     }
 
     #[test]

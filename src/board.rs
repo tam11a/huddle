@@ -122,7 +122,11 @@ pub fn open_db(file: &str) -> Result<Connection> {
     Ok(db)
 }
 
+/// Runs `f` in a write transaction; inside one already (one board call made of others), it joins that one.
 fn tx<T>(db: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !db.is_autocommit() {
+        return f();
+    }
     db.execute_batch("BEGIN IMMEDIATE")?;
     match f() {
         Ok(v) => {
@@ -386,15 +390,34 @@ fn set_tags(db: &Connection, id: i64, tags: &[String]) -> Result<()> {
 fn sprint_ref(db: &Connection, r: &str, project: Option<i64>, now: i64) -> Result<Option<i64>> {
     match r.trim() {
         "" | "none" => Ok(None),
-        "current" => db.query_row(
-            "SELECT id FROM sprints WHERE closed_at IS NULL AND starts_at <= ?1 AND ends_at > ?1 AND (?2 IS NULL OR project_id IS ?2 OR project_id IS NULL)
-             ORDER BY project_id IS NULL, starts_at DESC LIMIT 1", params![now, project], |r| r.get(0)).optional()?
-            .map(Some).ok_or_else(|| Error("no sprint is running now; start one with `sprint add`".into())),
+        "current" => current_sprint(db, project, now).map(Some),
         r => {
             let id = parse_id(r)?;
             db.query_row("SELECT id FROM sprints WHERE id = ?1", [id], |r| r.get(0)).optional()?
                 .map(Some).ok_or_else(|| Error(format!("no sprint {}", fmt_id(id))))
         }
+    }
+}
+
+/// The open sprint running now. For a project: its own sprint, else the global one. With no project: the global
+/// one, else the only one running; when several project sprints run and none is global, it asks for an id.
+fn current_sprint(db: &Connection, project: Option<i64>, now: i64) -> Result<i64> {
+    let running: Vec<(i64, Option<i64>, Option<String>)> = db.prepare(
+        "SELECT s.id, s.project_id, p.slug FROM sprints s LEFT JOIN projects p ON p.id = s.project_id
+         WHERE s.closed_at IS NULL AND s.starts_at <= ?1 AND s.ends_at > ?1 ORDER BY s.starts_at DESC, s.id DESC")?
+        .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let of = |p: Option<i64>| running.iter().find(|s| s.1 == p).map(|s| s.0);
+    let found = match project {
+        Some(p) => of(Some(p)).or_else(|| of(None)),
+        None => of(None).or_else(|| (running.len() == 1).then(|| running[0].0)),
+    };
+    match found {
+        Some(id) => Ok(id),
+        None if project.is_none() && running.len() > 1 => {
+            let list: Vec<String> = running.iter().map(|s| format!("{} ({})", fmt_id(s.0), s.2.as_deref().unwrap_or("all projects"))).collect();
+            err(format!("several sprints are running: {}; give a sprint id or a project", list.join(", ")))
+        }
+        None => err("no sprint is running now; start one with `sprint add`"),
     }
 }
 
@@ -610,6 +633,10 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
 
         let kind = if p.delete { "task.delete" } else if p.restore { "task.restore" } else if changes.contains_key("to") { "task.status" } else { "task.update" };
         let finished = changes.get("to").is_some_and(|t| t == "done");
+        if finished || p.delete {
+            // time stops when the work does
+            db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE task_id = ?1 AND ended_at IS NULL", params![id, now])?;
+        }
         changes.insert("fields".into(), fields.into());
         log_event(db, kind, Some(id), Value::Object(changes), now)?;
         let mut t = get_row(db, id)?;
@@ -820,18 +847,28 @@ pub fn start_timer(db: &Connection, r: &str, now: i64) -> Result<Value> {
     if t.deleted_at.is_some() || t.status == "done" {
         return err(format!("{} is {}; time goes on open tasks", fmt_id(id), if t.status == "done" { "done" } else { "deleted" }));
     }
-    let stopped = stop_timer(db, now).ok();
-    db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])?;
-    let t = if t.status == "backlog" || t.status == "todo" { update_task(db, &id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now)? } else { t };
-    Ok(json!({ "started": t.view(), "stopped": stopped }))
+    // one transaction, so two sessions starting at once can't both leave a timer open
+    tx(db, || {
+        let stopped = if running_timer(db)?.is_some() { Some(stop_timer(db, now)?) } else { None };
+        db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])?;
+        let t = if t.status == "backlog" || t.status == "todo" { update_task(db, &id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now)? } else { get_row(db, id)? };
+        Ok(json!({ "started": t.view(), "stopped": stopped }))
+    })
 }
 
-/// Stops the running timer; says what it was on and for how long.
+/// Stops the running timer (and any other left open); says what it was on and for how long.
 pub fn stop_timer(db: &Connection, now: i64) -> Result<Value> {
-    let Some((entry, task, started)) = running_timer(db)? else { return err("no timer is running") };
-    db.execute("UPDATE time_entries SET ended_at = ?2 WHERE id = ?1", params![entry, now.max(started)])?;
-    let t = get_row(db, task)?;
-    Ok(json!({ "id": fmt_id(task), "title": t.title, "this_time": fmt_minutes(now - started), "time_spent": fmt_minutes(t.spent) }))
+    tx(db, || {
+        let Some((_, task, started)) = running_timer(db)? else { return err("no timer is running") };
+        db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?1) WHERE ended_at IS NULL", [now])?;
+        let t = get_row(db, task)?;
+        Ok(json!({ "id": fmt_id(task), "title": t.title, "this_time": fmt_minutes(now - started), "time_spent": fmt_minutes(t.spent) }))
+    })
+}
+
+/// Stops the timer on one task, if one is running there; other tasks' timers keep going.
+pub fn stop_timer_on(db: &Connection, task: i64, now: i64) -> Result<bool> {
+    Ok(db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE task_id = ?1 AND ended_at IS NULL", params![task, now])? > 0)
 }
 
 /// (entry, task, started_at) of the running timer.
@@ -845,7 +882,7 @@ fn time_in(db: &Connection, from: i64, to: i64) -> Result<Value> {
     let rows: Vec<(i64, String, Option<String>, i64)> = db.prepare(
         "SELECT t.id, t.title, p.slug, SUM(MIN(COALESCE(e.ended_at, ?2), ?2) - MAX(e.started_at, ?1)) AS ms
          FROM time_entries e JOIN tasks t ON t.id = e.task_id LEFT JOIN projects p ON p.id = t.project_id
-         WHERE e.started_at < ?2 AND COALESCE(e.ended_at, ?2) > ?1 GROUP BY t.id ORDER BY ms DESC")?
+         WHERE t.deleted_at IS NULL AND e.started_at < ?2 AND COALESCE(e.ended_at, ?2) > ?1 GROUP BY t.id ORDER BY ms DESC")?
         .query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
     let total: i64 = rows.iter().map(|r| r.3).sum();
     Ok(json!({
@@ -1267,6 +1304,51 @@ mod tests {
         assert_eq!((r["time"]["total"].as_str(), r["time"]["tasks"][0]["title"].as_str()), (Some("2h30"), Some("Write docs")));
         update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, t0 + 5 * h).unwrap();
         assert!(start_timer(&db, "1", t0 + 6 * h).is_err());
+    }
+
+    #[test]
+    fn finishing_or_deleting_a_task_stops_its_timer() {
+        let db = db();
+        let (t0, h) = (at("2026-10-28T09:00"), 3_600_000);
+        add(&db, "Finish me", None, None, t0);
+        add(&db, "Delete me", None, None, t0);
+        start_timer(&db, "1", t0).unwrap();
+        update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, t0 + h).unwrap();
+        assert!(running_timer(&db).unwrap().is_none());
+        assert_eq!(get_task(&db, 1).unwrap().spent, h); // not still counting
+        start_timer(&db, "2", t0 + 2 * h).unwrap();
+        update_task(&db, "2", &Patch { delete: true, ..Default::default() }, t0 + 3 * h).unwrap();
+        assert!(running_timer(&db).unwrap().is_none());
+        assert_eq!(report(&db, "today", t0 + 4 * h).unwrap()["time"]["total"], "1h00"); // the deleted task's hour is gone
+    }
+
+    #[test]
+    fn current_sprint_prefers_the_global_one_and_refuses_to_guess() {
+        let db = db();
+        let mon = at("2026-10-26T09:00");
+        add_project(&db, "web", "/tmp/web").unwrap();
+        add_project(&db, "api", "/tmp/api").unwrap();
+        add_sprint(&db, "Web sprint", Some("web"), None, None, None, mon).unwrap(); // #1
+        add_sprint(&db, "Team sprint", None, None, None, None, mon).unwrap(); // #2
+        let web = project_id(&db, Some("web")).unwrap();
+        assert_eq!(sprint_ref(&db, "current", None, mon).unwrap(), Some(2));
+        assert_eq!(sprint_ref(&db, "current", web, mon).unwrap(), Some(1));
+        close_sprint(&db, "2", mon).unwrap();
+        add_sprint(&db, "Api sprint", Some("api"), None, None, None, mon).unwrap(); // #3
+        let e = sprint_ref(&db, "current", None, mon).unwrap_err().0;
+        assert!(e.contains("#1") && e.contains("#3"), "{e}");
+    }
+
+    #[test]
+    fn stopping_closes_every_open_timer() {
+        let db = db();
+        let t0 = at("2026-10-28T09:00");
+        add(&db, "A", None, None, t0);
+        add(&db, "B", None, None, t0);
+        // two sessions started a timer at the same moment
+        db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (1, ?1), (2, ?1)", [t0]).unwrap();
+        stop_timer(&db, t0 + 60_000).unwrap();
+        assert!(running_timer(&db).unwrap().is_none());
     }
 
     #[test]
