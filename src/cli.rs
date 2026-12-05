@@ -77,7 +77,7 @@ fn parse(args: &[String]) -> Result<(Vec<String>, HashMap<String, String>)> {
         }
         let (name, inline) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v.to_string())));
         if VALUES.contains(&name) {
-            let v = inline.or_else(|| it.next().cloned()).ok_or_else(|| Error(format!("--{name} needs a value")))?;
+            let v = inline.or_else(|| it.next().cloned()).ok_or_else(|| Error::invalid(format!("--{name} needs a value")))?;
             opt.insert(name.to_string(), v);
         } else if FLAGS.contains(&name) && inline.is_none() {
             opt.insert(name.to_string(), String::new());
@@ -89,7 +89,7 @@ fn parse(args: &[String]) -> Result<(Vec<String>, HashMap<String, String>)> {
 }
 
 fn need<'a>(v: Option<&'a str>, what: &str) -> Result<&'a str> {
-    v.filter(|v| !v.is_empty()).ok_or_else(|| Error(format!("missing {what}\n\n{}", usage())))
+    v.filter(|v| !v.is_empty()).ok_or_else(|| Error::invalid(format!("missing {what}\n\n{}", usage())))
 }
 
 pub fn run(args: &[String], db: &Connection) -> Result<Out> {

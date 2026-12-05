@@ -28,14 +28,21 @@ fn mcp_speaks_json_rpc_over_stdio() {
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_task","arguments":{"title":"Write docs"}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tasks","arguments":{}}}"#,
+        r#"[{"jsonrpc":"2.0","id":4,"method":"ping"}]"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"standup"}}"#,
     ] {
         writeln!(stdin, "{line}").unwrap();
     }
     drop(stdin); // EOF ends the server
     let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
     let replies: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(replies.len(), 3); // the notification gets no reply
+    assert_eq!(replies.len(), 5); // the notification gets no reply
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "huddle");
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
     let listed: serde_json::Value = serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(listed[0]["title"], "Write docs");
+    assert_eq!((listed["tasks"][0]["title"].as_str(), listed["total"].as_i64(), listed["has_more"].as_bool()), (Some("Write docs"), Some(1), Some(false)));
+    // the version agreed in initialize holds for the session: 2025-06-18 has structured content
+    assert_eq!(replies[2]["result"]["structuredContent"], listed);
+    assert_eq!((replies[3]["id"].is_null(), replies[3]["error"]["code"].as_i64()), (true, Some(-32600))); // no batches
+    assert!(replies[4]["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("**Blockers**"));
 }

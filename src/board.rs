@@ -1,6 +1,6 @@
 // The board: tasks, notes, projects and stand-up facts in one SQLite file.
 // Migrations are append-only, so boards made by older versions open and upgrade in place.
-use crate::time::{DAY, add_days, fmt_day, fmt_when, iso, iso_local, next_day, parse_when, start_of_day};
+use crate::time::{DAY, add_days, fmt_day, fmt_when, iso, iso_date, iso_local, next_day, parse_when, start_of_day};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value, json};
@@ -13,33 +13,57 @@ pub const NOTE_KINDS: [&str; 3] = ["note", "decision", "report"];
 pub const PERIODS: [&str; 3] = ["last_workday", "today", "week"];
 const LOOKBACK_DAYS: i64 = 14;
 
+/// What went wrong: the message, whose fault it is, and the error underneath, if any.
 #[derive(Debug)]
-pub struct Error(pub String);
+pub struct Error(pub String, pub Kind, Option<Box<dyn std::error::Error + Send + Sync>>);
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Invalid: the input was wrong (a bad id, date or status), so the caller can fix it and try again.
+/// Internal: the board itself failed (the database, the file system), whatever the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Invalid,
+    Internal,
+}
+
+impl Error {
+    pub fn invalid(msg: impl Into<String>) -> Self {
+        Error(msg.into(), Kind::Invalid, None)
+    }
+    pub fn internal(e: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Error(e.to_string(), Kind::Internal, Some(Box::new(e)))
+    }
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.2.as_deref().map(|e| e as &(dyn std::error::Error + 'static))
+    }
+}
+/// Date parsing reports bad input as a String.
 impl From<String> for Error {
     fn from(e: String) -> Self {
-        Error(e)
+        Error::invalid(e)
     }
 }
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        Error(e.to_string())
+        Error::internal(e)
     }
 }
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
-        Error(e.to_string())
+        Error::internal(e)
     }
 }
 
 pub fn err<T>(msg: impl Into<String>) -> Result<T> {
-    Err(Error(msg.into()))
+    Err(Error::invalid(msg))
 }
 
 // ---------- db ----------
@@ -202,6 +226,7 @@ impl Task {
     pub fn view(&self) -> Value {
         let mut v = self.brief_base();
         v.insert("priority".into(), self.priority.into());
+        v.insert("priority_name".into(), priority_name(self.priority).into());
         self.extras(&mut v);
         let mut put = |k: &str, x: Value| v.insert(k.into(), x);
         if let Some(s) = &self.sprint {
@@ -231,6 +256,10 @@ impl Task {
         if !self.description.is_empty() {
             put("description", self.description.clone().into());
         }
+        if let Some(d) = self.deleted_at {
+            put("deleted", fmt_when(d).into());
+            put("deleted_iso", iso_local(d).into());
+        }
         Value::Object(v)
     }
 
@@ -240,6 +269,7 @@ impl Task {
         self.extras(&mut v);
         if self.priority != 2 {
             v.insert("priority".into(), self.priority.into());
+            v.insert("priority_name".into(), priority_name(self.priority).into());
         }
         if let Some(b) = v.shift_remove("blocked_reason") {
             v.insert("blocked_reason".into(), b);
@@ -261,6 +291,7 @@ impl Task {
         }
         if let Some(d) = self.due_at {
             v.insert("due".into(), fmt_when(d).into());
+            v.insert("due_iso".into(), iso_local(d).into());
         }
         if let Some(b) = self.blocked_reason.as_ref().filter(|b| !b.is_empty()) {
             v.insert("blocked_reason".into(), b.clone().into());
@@ -283,7 +314,14 @@ pub fn parse_id(r: &str) -> Result<i64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return err(format!("\"{r}\" is not a task id (looks like #12)"));
     }
-    s.parse().map_err(|_| Error(format!("\"{r}\" is not a task id (looks like #12)")))
+    s.parse().map_err(|_| Error::invalid(format!("\"{r}\" is not a task id (looks like #12)")))
+}
+
+pub const PRIORITIES: [&str; 4] = ["urgent", "high", "normal", "low"];
+
+/// 0-3 → "urgent", "high", "normal", "low".
+pub fn priority_name(p: i64) -> &'static str {
+    PRIORITIES.get(p.clamp(0, 3) as usize).copied().unwrap_or("normal")
 }
 
 pub fn parse_priority(p: &str) -> Result<i64> {
@@ -301,7 +339,7 @@ pub fn parse_priority(p: &str) -> Result<i64> {
 }
 
 fn check_status(s: &str) -> Result<&'static str> {
-    STATUSES.iter().find(|x| **x == s).copied().ok_or_else(|| Error(format!("status must be one of {}; got \"{s}\"", STATUSES.join(", "))))
+    STATUSES.iter().find(|x| **x == s).copied().ok_or_else(|| Error::invalid(format!("status must be one of {}; got \"{s}\"", STATUSES.join(", "))))
 }
 
 fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now: i64) -> Result<()> {
@@ -407,7 +445,7 @@ const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
 fn check_recur(r: &str) -> Result<Option<&'static str>> {
     match r.trim().to_lowercase().as_str() {
         "" | "none" => Ok(None),
-        r => RECUR.iter().find(|x| **x == r).copied().map(Some).ok_or_else(|| Error(format!("repeat must be one of {} or none; got \"{r}\"", RECUR.join(", ")))),
+        r => RECUR.iter().find(|x| **x == r).copied().map(Some).ok_or_else(|| Error::invalid(format!("repeat must be one of {} or none; got \"{r}\"", RECUR.join(", ")))),
     }
 }
 
@@ -422,7 +460,7 @@ fn parse_points(p: &str) -> Result<Option<i64>> {
             .ok()
             .filter(|n| (0..=MAX_POINTS).contains(n))
             .map(Some)
-            .ok_or_else(|| Error(format!("points must be a whole number from 0 to {MAX_POINTS}, got \"{p}\""))),
+            .ok_or_else(|| Error::invalid(format!("points must be a whole number from 0 to {MAX_POINTS}, got \"{p}\""))),
     }
 }
 
@@ -449,7 +487,10 @@ fn sprint_ref(db: &Connection, r: &str, project: Option<i64>, now: i64) -> Resul
         "current" => current_sprint(db, project, now).map(Some),
         r => {
             let id = parse_id(r)?;
-            db.query_row("SELECT id FROM sprints WHERE id = ?1", [id], |r| r.get(0)).optional()?.map(Some).ok_or_else(|| Error(format!("no sprint {}", fmt_id(id))))
+            db.query_row("SELECT id FROM sprints WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?
+                .map(Some)
+                .ok_or_else(|| Error::invalid(format!("no sprint {}", fmt_id(id))))
         }
     }
 }
@@ -561,7 +602,7 @@ pub fn get_task(db: &Connection, id: i64) -> Result<Task> {
 }
 
 fn get_row(db: &Connection, id: i64) -> Result<Task> {
-    tasks(db, &format!("{TASK_SELECT} WHERE t.id = ?"), vec![Sql::Integer(id)])?.pop().ok_or_else(|| Error(format!("no task {}", fmt_id(id))))
+    tasks(db, &format!("{TASK_SELECT} WHERE t.id = ?"), vec![Sql::Integer(id)])?.pop().ok_or_else(|| Error::invalid(format!("no task {}", fmt_id(id))))
 }
 
 #[derive(Default)]
@@ -840,7 +881,8 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
     })
 }
 
-/// status: a status name, "open" (default: everything not done), or "all". done_since hides tasks done before that time. Deleted tasks never show.
+/// status: a status name, "open" (default: everything not done), "all", or "deleted" (only soft-deleted tasks, which
+/// otherwise never show). done_since hides tasks done before that time. offset skips that many matches.
 #[derive(Default)]
 pub struct Filter<'a> {
     pub status: Option<&'a str>,
@@ -849,6 +891,7 @@ pub struct Filter<'a> {
     pub due_before: Option<&'a str>,
     pub done_since: Option<i64>,
     pub limit: Option<i64>,
+    pub offset: Option<i64>,
     /// a sprint id, "current", or "none" for tasks in no sprint
     pub sprint: Option<&'a str>,
     pub tag: Option<&'a str>,
@@ -856,15 +899,52 @@ pub struct Filter<'a> {
     pub parent: Option<&'a str>,
 }
 
-pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
-    let mut wh = vec!["t.deleted_at IS NULL"];
+/// The page size Claude gets when it doesn't ask, and the most it can ask for.
+pub const PAGE: i64 = 50;
+pub const MAX_PAGE: i64 = 500;
+
+/// A page size and offset as given ("20", 20 or none): a size 1-500, defaulting to `default`, and an offset from 0.
+pub fn paging(limit: Option<&str>, offset: Option<&str>, default: i64) -> Result<(i64, i64)> {
+    let num = |v: Option<&str>, what: &str, lo: i64, hi: i64, dflt: i64| match v.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(dflt),
+        Some(v) => {
+            v.parse::<i64>().ok().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| Error::invalid(format!("{what} must be a whole number from {lo} to {hi}, got \"{v}\"")))
+        }
+    };
+    Ok((num(limit, "limit", 1, MAX_PAGE, default)?, num(offset, "offset", 0, i64::from(i32::MAX), 0)?))
+}
+
+/// One page of a longer list: what's on it, how many match in all, and where it starts.
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub offset: i64,
+}
+
+impl<T> Page<T> {
+    /// `{ <name>: [...], total, offset, has_more }`, so a cut-off list says so.
+    pub fn view(&self, name: &str, item: impl Fn(&T) -> Value) -> Value {
+        let mut v = Map::new();
+        v.insert(name.into(), self.items.iter().map(item).collect());
+        v.insert("total".into(), self.total.into());
+        v.insert("offset".into(), self.offset.into());
+        v.insert("has_more".into(), (self.offset + (self.items.len() as i64) < self.total).into());
+        Value::Object(v)
+    }
+}
+
+fn task_where(db: &Connection, f: &Filter, now: i64) -> Result<(String, Vec<Sql>)> {
+    let status = f.status.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("open");
+    let mut wh = vec![if status == "deleted" { "t.deleted_at IS NOT NULL" } else { "t.deleted_at IS NULL" }];
     let mut args = vec![];
-    match f.status.filter(|s| !s.is_empty()).unwrap_or("open") {
+    match status {
         "open" => wh.push("t.status != 'done'"),
-        "all" => {}
+        "all" | "deleted" => {}
         s => {
             wh.push("t.status = ?");
-            args.push(Sql::Text(check_status(s)?.into()));
+            args.push(Sql::Text(
+                check_status(s).map_err(|_| Error::invalid(format!("status must be one of {}, open, all or deleted; got \"{s}\"", STATUSES.join(", "))))?.into(),
+            ));
         }
     }
     if let Some(id) = project_id(db, f.project)? {
@@ -907,18 +987,28 @@ pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
         wh.push("t.parent_id = ?");
         args.push(Sql::Integer(parse_id(p)?));
     }
-    args.push(Sql::Integer(f.limit.unwrap_or(200)));
-    tasks(
-        db,
-        &format!(
-            "{TASK_SELECT} WHERE {}
-         ORDER BY CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'backlog' THEN 4 ELSE 5 END,
-                  t.priority, t.due_at IS NULL, t.due_at, t.id
-         LIMIT ?",
-            wh.join(" AND ")
-        ),
-        args,
-    )
+    Ok((wh.join(" AND "), args))
+}
+
+/// Tasks matching the filter, most urgent first (the trash: most recently deleted first). At most `limit` (200 when
+/// not given; -1 for every one), after skipping `offset`.
+pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
+    let (wh, mut args) = task_where(db, f, now)?;
+    let order = if f.status.map(str::trim) == Some("deleted") {
+        "t.deleted_at DESC, t.id DESC"
+    } else {
+        "CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'backlog' THEN 4 ELSE 5 END,
+                  t.priority, t.due_at IS NULL, t.due_at, t.id"
+    };
+    args.extend([Sql::Integer(f.limit.unwrap_or(200)), Sql::Integer(f.offset.unwrap_or(0))]);
+    tasks(db, &format!("{TASK_SELECT} WHERE {wh} ORDER BY {order} LIMIT ? OFFSET ?"), args)
+}
+
+/// One page of `list_tasks`, with the number of tasks that match in all.
+pub fn list_page(db: &Connection, f: &Filter, now: i64) -> Result<Page<Task>> {
+    let (wh, args) = task_where(db, f, now)?;
+    let total = db.query_row(&format!("SELECT COUNT(*) FROM tasks t WHERE {wh}"), params_from_iter(args), |r| r.get(0))?;
+    Ok(Page { items: list_tasks(db, f, now)?, total, offset: f.offset.unwrap_or(0) })
 }
 
 pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option<&str>, project: Option<&str>, now: i64) -> Result<Value> {
@@ -941,8 +1031,114 @@ pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option
         )?;
         let id = db.last_insert_rowid();
         log_event(db, "note.add", task, json!({ "kind": kind }), now)?;
-        Ok(json!({ "id": id, "kind": kind, "saved": fmt_when(now) }))
+        Ok(json!({ "id": id, "kind": kind, "saved": fmt_when(now), "saved_iso": iso_local(now) }))
     })
+}
+
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub id: i64,
+    pub kind: String,
+    pub content: String,
+    pub task: Option<i64>,
+    pub project: Option<String>,
+    pub at: i64,
+}
+
+impl Note {
+    pub fn view(&self) -> Value {
+        let mut v = Map::new();
+        v.insert("id".into(), self.id.into());
+        v.insert("kind".into(), self.kind.clone().into());
+        v.insert("content".into(), self.content.clone().into());
+        if let Some(t) = self.task {
+            v.insert("task".into(), fmt_id(t).into());
+        }
+        if let Some(p) = &self.project {
+            v.insert("project".into(), p.clone().into());
+        }
+        v.insert("written".into(), fmt_when(self.at).into());
+        v.insert("written_iso".into(), iso_local(self.at).into());
+        Value::Object(v)
+    }
+}
+
+/// Which notes to list: on one task, in one project, of one kind; newest first.
+#[derive(Default)]
+pub struct NoteFilter<'a> {
+    pub task: Option<&'a str>,
+    pub project: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// Notes, decisions and reports, newest first, with how many match in all.
+pub fn list_notes(db: &Connection, f: &NoteFilter) -> Result<Page<Note>> {
+    let mut wh = vec!["1"];
+    let mut args = vec![];
+    if let Some(t) = f.task.filter(|t| !t.trim().is_empty()) {
+        wh.push("n.task_id = ?");
+        args.push(Sql::Integer(parse_id(t)?));
+    }
+    if let Some(id) = project_id(db, f.project)? {
+        wh.push("n.project_id = ?");
+        args.push(Sql::Integer(id));
+    }
+    if let Some(k) = f.kind.map(str::trim).filter(|k| !k.is_empty()) {
+        if !NOTE_KINDS.contains(&k) {
+            return err(format!("note kind must be one of {}; got \"{k}\"", NOTE_KINDS.join(", ")));
+        }
+        wh.push("n.kind = ?");
+        args.push(Sql::Text(k.into()));
+    }
+    let wh = wh.join(" AND ");
+    let total = db.query_row(&format!("SELECT COUNT(*) FROM notes n WHERE {wh}"), params_from_iter(args.clone()), |r| r.get(0))?;
+    let offset = f.offset.unwrap_or(0);
+    args.extend([Sql::Integer(f.limit.unwrap_or(PAGE)), Sql::Integer(offset)]);
+    let items = db
+        .prepare(&format!(
+            "SELECT n.id, n.kind, n.content, n.task_id, p.slug, n.created_at FROM notes n LEFT JOIN projects p ON p.id = n.project_id
+             WHERE {wh} ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?"
+        ))?
+        .query_map(params_from_iter(args), |r| Ok(Note { id: r.get(0)?, kind: r.get(1)?, content: r.get(2)?, task: r.get(3)?, project: r.get(4)?, at: r.get(5)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Page { items, total, offset })
+}
+
+/// A whole task, deleted or not: the task, its subtasks, its notes, its time entries and its latest changes.
+pub fn task_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
+    let t = get_row(db, parse_id(r)?)?;
+    let id = t.id.to_string();
+    let subtasks = list_tasks(db, &Filter { parent: Some(&id), status: Some("all"), limit: Some(-1), ..Default::default() }, now)?;
+    let notes = list_notes(db, &NoteFilter { task: Some(&id), limit: Some(MAX_PAGE), ..Default::default() })?;
+    let entries: Vec<(i64, Option<i64>)> = db
+        .prepare("SELECT started_at, ended_at FROM time_entries WHERE task_id = ?1 ORDER BY started_at DESC LIMIT 50")?
+        .query_map([t.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let at = |ms: i64| (fmt_when(ms), iso_local(ms));
+    Ok(json!({
+        "task": t.view(),
+        "subtasks": subtasks.iter().map(Task::brief).collect::<Value>(),
+        "notes": notes.items.iter().map(Note::view).collect::<Value>(),
+        "time_entries": entries.iter().map(|&(start, end)| {
+            let mut e = json!({ "started": at(start).0, "started_iso": at(start).1, "time": fmt_minutes(end.unwrap_or(now).max(start) - start) });
+            match end {
+                Some(end) => { e["ended"] = at(end).0.into(); e["ended_iso"] = at(end).1.into(); }
+                None => e["running"] = true.into(),
+            }
+            e
+        }).collect::<Value>(),
+        "history": task_history(db, t.id, 20)?.into_iter().map(|(when, kind, payload)| {
+            let mut e = json!({ "at": at(when).0, "at_iso": at(when).1, "type": kind });
+            if let (Some(e), Value::Object(p)) = (e.as_object_mut(), payload) {
+                for (k, v) in p {
+                    e.entry(k).or_insert(v);
+                }
+            }
+            e
+        }).collect::<Value>(),
+    }))
 }
 
 // ---------- sprints ----------
@@ -975,7 +1171,7 @@ pub fn add_sprint(db: &Connection, name: &str, project: Option<&str>, start: Opt
 
 /// Progress for one sprint: tasks and points done, days left, and a burndown (remaining work at the end of each day so far).
 pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
-    let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error("which sprint? give its id or \"current\"".into()))?;
+    let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error::invalid("which sprint? give its id or \"current\""))?;
     let (name, goal, starts, ends, closed, project): (String, String, i64, i64, Option<i64>, Option<String>) = db.query_row(
         "SELECT s.name, s.goal, s.starts_at, s.ends_at, s.closed_at, p.slug FROM sprints s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ?1",
         [id],
@@ -998,7 +1194,7 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
         let end = next_day(day);
         let left = scope - done_at.iter().filter(|(_, d)| d.is_some_and(|d| d < end)).map(|(w, _)| weight(*w)).sum::<i64>();
         let ideal = scope as f64 * (1.0 - ((end - starts) as f64 / DAY as f64).round() / span);
-        days.push(json!({ "day": fmt_day(day), "remaining": left, "ideal": (ideal * 10.0).round() / 10.0 }));
+        days.push(json!({ "day": fmt_day(day), "date": iso_date(day), "remaining": left, "ideal": (ideal * 10.0).round() / 10.0 }));
         day = end;
     }
     let state = if closed.is_some() {
@@ -1018,6 +1214,8 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
         "state": state,
         "starts": fmt_day(starts),
         "ends": fmt_day(ends - 1),
+        "starts_iso": iso_local(starts),
+        "ends_iso": iso_local(ends),
         "days_left": if state == "running" { ((ends - now) as f64 / DAY as f64).ceil() as i64 } else { 0 },
         "unit": if uses_points { "points" } else { "tasks" },
         "done": finished,
@@ -1048,7 +1246,7 @@ pub fn list_sprints(db: &Connection, all: bool, now: i64) -> Result<Vec<Value>> 
 
 /// Closes a sprint; its unfinished tasks stay where they are and come back in the answer, to move on or put in the next sprint.
 pub fn close_sprint(db: &Connection, r: &str, now: i64) -> Result<Value> {
-    let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error("which sprint? give its id or \"current\"".into()))?;
+    let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error::invalid("which sprint? give its id or \"current\""))?;
     tx(db, || {
         let closed: Option<i64> = db.query_row("SELECT closed_at FROM sprints WHERE id = ?1", [id], |r| r.get(0))?;
         if let Some(at) = closed {
@@ -1279,7 +1477,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
             "overdue": open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).count(),
         },
         "streak_days": streak(db, now)?,
-        "done_per_day": per_day.iter().zip(&days).map(|(n, d)| json!({ "day": fmt_day(*d), "done": n })).collect::<Value>(),
+        "done_per_day": per_day.iter().zip(&days).map(|(n, d)| json!({ "day": fmt_day(*d), "date": iso_date(*d), "done": n })).collect::<Value>(),
         "cycle_time_hours": { "tasks": cycles.len(), "median": median(cycles.clone()).map(round), "average": (!cycles.is_empty()).then(|| round(cycles.iter().sum::<f64>() / cycles.len() as f64)) },
         "blocked_hours": { "total": round(hours(blocked_ms)), "tasks": blocked_tasks.len() },
         "projects": project_stats(db, from)?.into_iter().map(|p| json!({ "project": p.slug, "open": p.open, "done": p.done })).collect::<Value>(),
@@ -1393,6 +1591,7 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
             "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) },
         },
         "now": fmt_when(now),
+        "now_iso": iso_local(now),
         "done": live("t.done_at >= ?1 AND t.done_at < ?2 ORDER BY t.done_at")?.iter().map(Task::brief).collect::<Value>(),
         "added": live("t.created_at >= ?1 AND t.created_at < ?2")?.iter().map(Task::brief).collect::<Value>(),
         "moved": moved.into_iter().filter(|m| m.3 != "done" && m.2 != m.3)
@@ -1405,7 +1604,7 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "todo_count": open.iter().filter(|t| t.status == "todo").count(),
         "decisions": decisions,
         "commits": commits(db, from, to).into_iter().map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
-        "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "text": text })),
+        "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "written_iso": iso_local(at), "text": text })),
         "time": time_in(db, from, to)?,
         "sprints": live_sprints(db, now)?,
     }))
@@ -1435,6 +1634,47 @@ mod tests {
         assert!(add_project(&db, "site", "/tmp/web", true).is_err()); // replace moves a slug; it doesn't share a folder
         add_project(&db, "web", "/tmp/web2", true).unwrap();
         assert_eq!(list_projects(&db).unwrap(), [("web".to_string(), "/tmp/web2".to_string())]);
+    }
+
+    #[test]
+    fn errors_say_whose_fault_they_are_and_keep_their_cause() {
+        let db = db();
+        assert_eq!(update_task(&db, "nine", &Patch::default(), 1).unwrap_err().1, Kind::Invalid);
+        assert_eq!(add_task(&db, &NewTask { title: "x", due: Some("someday"), ..Default::default() }, 1).unwrap_err().1, Kind::Invalid);
+        db.execute_batch("DROP TABLE notes").unwrap();
+        let e = add_note(&db, "x", None, None, None, 1).unwrap_err();
+        assert_eq!(e.1, Kind::Internal);
+        assert!(std::error::Error::source(&e).is_some());
+    }
+
+    #[test]
+    fn task_json_has_iso_dates_and_priority_names() {
+        let db = db();
+        let t = add_task(&db, &NewTask { title: "x", priority: Some("urgent"), due: Some("2026-11-02T09:30"), ..Default::default() }, 1).unwrap();
+        let (v, b) = (t.view(), t.brief());
+        assert_eq!((v["priority"].as_i64(), v["priority_name"].as_str()), (Some(0), Some("urgent")));
+        assert_eq!((b["priority"].as_i64(), b["priority_name"].as_str()), (Some(0), Some("urgent")));
+        assert_eq!(v["due_iso"], iso_local(at("2026-11-02T09:30")));
+        assert_eq!(b["due_iso"], v["due_iso"]);
+        assert_eq!(add(&db, "y", None, None, 1).view()["priority_name"], "normal");
+        assert!(add(&db, "z", None, None, 1).brief().get("priority_name").is_none()); // brief leaves out normal, as before
+    }
+
+    #[test]
+    fn paging_takes_1_to_500_and_counts_every_match() {
+        assert_eq!(paging(None, None, PAGE).unwrap(), (50, 0));
+        assert_eq!(paging(Some("500"), Some("10"), PAGE).unwrap(), (500, 10));
+        for (l, o) in [(Some("0"), None), (Some("501"), None), (Some("ten"), None), (None, Some("-1"))] {
+            assert!(paging(l, o, PAGE).is_err(), "{l:?} {o:?}");
+        }
+        let db = db();
+        for i in 0..5 {
+            add(&db, &format!("T{i}"), None, None, 1);
+        }
+        let p = list_page(&db, &Filter { limit: Some(2), offset: Some(4), ..Default::default() }, 2).unwrap();
+        assert_eq!((p.items.len(), p.total), (1, 5));
+        assert_eq!(p.view("tasks", Task::view)["has_more"], false);
+        assert!(list_tasks(&db, &Filter { status: Some("gone"), ..Default::default() }, 2).unwrap_err().0.contains("deleted"));
     }
 
     #[test]

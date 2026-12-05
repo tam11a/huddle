@@ -1,24 +1,49 @@
 // MCP server over stdio: the same board, as tools Claude calls directly. Newline-delimited JSON-RPC 2.0.
-use crate::board::{self, Error, Filter, NewTask, PERIODS, Patch, Result, STATUSES, Task, err};
+use crate::board::{self, Error, Filter, Kind, NewTask, NoteFilter, PERIODS, Patch, Result, STATUSES, Task, err};
 use crate::time::now;
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
 
-const PROTOCOL: &str = "2025-06-18";
+/// The protocol versions this server speaks, newest first. A client asking for one of them gets it; any other gets the newest.
+pub const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// Tool results carry `structuredContent` from this version on.
+const STRUCTURED_FROM: &str = "2025-06-18";
 const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w. A date with no time means 18:00.";
 const INSTRUCTIONS: &str = "Huddle is the user's personal scrum board. Facts come from the board, words come from you: \
 never invent a task, commit or blocker. When you start, finish, hand off for review or get blocked on work that matches \
 a task on the board, move that task and say so in one line. Ask before creating or changing more than one task at a time.";
 
+/// The skill is the one place the rituals are written; the prompts are its sections.
+const SKILL: &str = include_str!("../skills/scrum/SKILL.md");
+/// (prompt name, the start of its heading in SKILL.md, description)
+const PROMPTS: [(&str, &str, &str); 7] = [
+    ("standup", "Stand-up", "Yesterday, today and blockers, ready to paste into Teams or Slack"),
+    ("plan_today", "Plan today", "Pick at most 5 tasks for today, then move them to doing once agreed"),
+    ("end_of_day", "End of day", "What got done, what carries over, and save it as a report for tomorrow's stand-up"),
+    ("weekly_review", "Weekly review", "Done, slipped and next for the week"),
+    ("report", "Daily or weekly report", "A daily or weekly report with charts, from the board's numbers"),
+    ("plan_sprint", "Sprint planning", "Propose a sprint: name, dates, goal and tasks, then start it once agreed"),
+    ("sprint_review", "Sprint review", "How the sprint is going, and closing it"),
+];
+
+/// A ritual's section of SKILL.md: from its heading to the next heading.
+fn ritual(heading: &str) -> Option<String> {
+    let lines: Vec<&str> = SKILL.lines().collect();
+    let start = lines.iter().position(|l| l.strip_prefix("### ").is_some_and(|h| h.starts_with(heading)))?;
+    let end = lines[start + 1..].iter().position(|l| l.starts_with("## ") || l.starts_with("### ")).map_or(lines.len(), |n| start + 1 + n);
+    Some(lines[start..end].join("\n").trim().to_string())
+}
+
 pub fn serve(db: &Connection) -> Result<()> {
+    let mut session = Session::new(db);
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = handle(db, &line) {
+        if let Some(reply) = session.handle(&line) {
             writeln!(out, "{reply}")?;
             out.flush()?;
         }
@@ -26,59 +51,225 @@ pub fn serve(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// One JSON-RPC message in, at most one reply out: notifications get none.
-pub fn handle(db: &Connection, line: &str) -> Option<Value> {
-    let msg: Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })),
-    };
-    let id = msg.get("id")?.clone();
-    let params = &msg["params"];
-    let result = match msg["method"].as_str().unwrap_or("") {
-        "initialize" => json!({
-            "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "huddle", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
-        }),
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
-        "tools/call" => match call(db, params["name"].as_str().unwrap_or(""), &params["arguments"]) {
-            Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
-            Err(e) => json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true }),
-        },
-        m => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("unknown method {m}") } })),
-    };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
+/// One connection: the board and the protocol version agreed in `initialize`.
+pub struct Session<'a> {
+    db: &'a Connection,
+    version: &'static str,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(db: &'a Connection) -> Self {
+        Session { db, version: VERSIONS[0] }
+    }
+
+    /// One JSON-RPC message in, at most one reply out: notifications and responses get none.
+    pub fn handle(&mut self, line: &str) -> Option<Value> {
+        let msg: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => return Some(error(Value::Null, -32700, e.to_string())),
+        };
+        // one object per line: batches were dropped from MCP in 2025-06-18, and bare values aren't messages
+        let Value::Object(msg) = msg else {
+            return Some(error(Value::Null, -32600, "a message must be one JSON-RPC object; batches are not supported"));
+        };
+        let method = msg.get("method");
+        let Some(id) = msg.get("id") else {
+            return None; // a notification (or a response with no id): nothing to answer
+        };
+        if !(id.is_string() || id.is_i64() || id.is_u64()) {
+            return Some(error(Value::Null, -32600, "a request id must be a string or an integer, not null"));
+        }
+        let id = id.clone();
+        let Some(method) = method else {
+            // a client's answer to a request: this server sends none, so there is nothing to do
+            if msg.contains_key("result") || msg.contains_key("error") {
+                return None;
+            }
+            return Some(error(id, -32600, "a request needs a method"));
+        };
+        let Some(method) = method.as_str() else { return Some(error(id, -32600, "method must be a string")) };
+        if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Some(error(id, -32600, "jsonrpc must be \"2.0\""));
+        }
+        let empty = Value::Object(Map::new());
+        let params = match msg.get("params") {
+            None | Some(Value::Null) => &empty,
+            Some(p @ Value::Object(_)) => p,
+            Some(_) => return Some(error(id, -32602, "params must be an object")),
+        };
+        let result = match method {
+            "initialize" => {
+                let asked = params["protocolVersion"].as_str().unwrap_or("");
+                self.version = VERSIONS.iter().find(|v| **v == asked).copied().unwrap_or(VERSIONS[0]);
+                json!({
+                    "protocolVersion": self.version,
+                    "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
+                    "serverInfo": { "name": "huddle", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": INSTRUCTIONS,
+                })
+            }
+            "ping" => json!({}),
+            "tools/list" => json!({ "tools": tools() }),
+            "tools/call" => match self.call_tool(params) {
+                Ok(r) => r,
+                Err((code, message)) => return Some(error(id, code, message)),
+            },
+            "prompts/list" => json!({ "prompts": prompts() }),
+            "prompts/get" => match get_prompt(params) {
+                Ok(r) => r,
+                Err(message) => return Some(error(id, -32602, message)),
+            },
+            m => return Some(error(id, -32601, format!("unknown method {m}"))),
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    /// A tool's answer. A request that names no known tool or sends arguments that aren't an object is a protocol
+    /// error (-32602); bad values inside the arguments come back as a tool error Claude can read and fix, as the
+    /// spec asks; the board failing is an internal error (-32603).
+    fn call_tool(&self, params: &Value) -> std::result::Result<Value, (i64, String)> {
+        let Some(name) = params["name"].as_str() else { return Err((-32602, "tools/call needs a tool name".into())) };
+        if !TOOLS.contains(&name) {
+            return Err((-32602, format!("Unknown tool: {name}")));
+        }
+        let empty = Value::Object(Map::new());
+        let args = match &params["arguments"] {
+            Value::Null => &empty,
+            a @ Value::Object(_) => a,
+            _ => return Err((-32602, "arguments must be an object".into())),
+        };
+        match call(self.db, name, args) {
+            Ok(v) => {
+                let mut r = json!({ "content": [{ "type": "text", "text": v.to_string() }] });
+                // structured content has to be an object, so lists of projects or sprints stay text only
+                if v.is_object() && self.version >= STRUCTURED_FROM {
+                    r["structuredContent"] = v;
+                }
+                Ok(r)
+            }
+            Err(e) if e.1 == Kind::Invalid => Ok(json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true })),
+            Err(e) => Err((-32603, e.0)),
+        }
+    }
+}
+
+/// One JSON-RPC message, answered on a fresh session (the newest protocol version).
+#[cfg(test)]
+pub fn handle(db: &Connection, line: &str) -> Option<Value> {
+    Session::new(db).handle(line)
+}
+
+fn prompts() -> Value {
+    PROMPTS
+        .iter()
+        .map(|(name, heading, description)| {
+            json!({
+                "name": name,
+                "title": heading,
+                "description": description,
+                "arguments": [{ "name": "extra", "description": "Anything to add, like \"also mention the outage\"", "required": false }],
+            })
+        })
+        .collect()
+}
+
+fn get_prompt(params: &Value) -> std::result::Result<Value, String> {
+    let name = params["name"].as_str().ok_or("prompts/get needs a prompt name")?;
+    let (_, heading, description) = PROMPTS.iter().find(|p| p.0 == name).ok_or_else(|| format!("Unknown prompt: {name}"))?;
+    let section = ritual(heading).ok_or_else(|| format!("the {name} ritual is missing from the skill"))?;
+    let mut text = format!("Run this huddle ritual now with the huddle tools. Facts come from the board, words come from you.\n\n{section}");
+    match &params["arguments"]["extra"] {
+        Value::String(x) if !x.trim().is_empty() => text.push_str(&format!("\n\nThe user adds: {}", x.trim())),
+        Value::Null | Value::String(_) => {}
+        _ => return Err("the extra argument must be a string".into()),
+    }
+    Ok(json!({ "description": description, "messages": [{ "role": "user", "content": { "type": "text", "text": text } }] }))
+}
+
+/// A tool's arguments, read strictly: a value of the wrong type is an error, not quietly ignored.
+struct Args<'a>(&'a Value);
+
+impl Args<'_> {
+    /// Strings and numbers are taken as their text; booleans, arrays and objects are refused.
+    fn s(&self, k: &str) -> Result<Option<String>> {
+        match &self.0[k] {
+            Value::Null => Ok(None),
+            Value::String(s) => Ok(Some(s.clone())),
+            Value::Number(n) => Ok(Some(n.to_string())),
+            _ => err(format!("{k} must be a string")),
+        }
+    }
+    fn need(&self, k: &str) -> Result<String> {
+        self.s(k)?.filter(|v| !v.trim().is_empty()).ok_or_else(|| Error::invalid(format!("missing {k}")))
+    }
+    /// true or false, also as the strings "true" and "false".
+    fn flag(&self, k: &str) -> Result<Option<bool>> {
+        match &self.0[k] {
+            Value::Null => Ok(None),
+            Value::Bool(b) => Ok(Some(*b)),
+            Value::String(s) if s.trim().eq_ignore_ascii_case("true") => Ok(Some(true)),
+            Value::String(s) if s.trim().eq_ignore_ascii_case("false") => Ok(Some(false)),
+            v => err(format!("{k} must be true or false, got {v}")),
+        }
+    }
+    /// ["a", "b"] or "a, b". In a list, every tag must be a string without a comma (a comma separates tags).
+    fn tags(&self) -> Result<Option<String>> {
+        match &self.0["tags"] {
+            Value::Array(t) => {
+                let mut tags = vec![];
+                for x in t {
+                    match x.as_str() {
+                        Some(s) if s.contains(',') => return err(format!("a tag can't contain a comma: \"{s}\"; give each tag on its own")),
+                        Some(s) => tags.push(s),
+                        None => return err(format!("tags must be strings, got {x}")),
+                    }
+                }
+                Ok(Some(tags.join(",")))
+            }
+            _ => self.s("tags"),
+        }
+    }
+}
+
+const TOOLS: [&str; 17] = [
+    "add_task",
+    "move_task",
+    "update_task",
+    "list_tasks",
+    "get_task",
+    "add_note",
+    "list_notes",
+    "add_project",
+    "list_projects",
+    "facts",
+    "report",
+    "add_sprint",
+    "list_sprints",
+    "sprint",
+    "close_sprint",
+    "start_timer",
+    "stop_timer",
+];
+
 fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
-    // arguments arrive as JSON; the board takes strings, so numbers and bools are accepted as their text
-    let s = |k: &str| match &a[k] {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    };
-    let need = |k: &str| s(k).filter(|v| !v.is_empty()).ok_or_else(|| Error(format!("missing {k}")));
-    let flag = |k: &str| a[k].as_bool().unwrap_or(false);
-    let (project, due, priority, status, description) = (s("project"), s("due"), s("priority"), s("status"), s("description"));
-    let (sprint, points, parent, repeats) = (s("sprint"), s("points"), s("parent"), s("repeats"));
-    // tags may come as ["a", "b"] or "a, b"
-    let tags = match &a["tags"] {
-        Value::Array(t) => Some(t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
-        _ => s("tags"),
-    };
+    let a = Args(a);
+    let (project, due, priority, status, description) = (a.s("project")?, a.s("due")?, a.s("priority")?, a.s("status")?, a.s("description")?);
+    let (sprint, points, parent, repeats, tags, reason) = (a.s("sprint")?, a.s("points")?, a.s("parent")?, a.s("repeats")?, a.tags()?, a.s("reason")?);
     let n = now();
     Ok(match name {
         "add_task" => board::add_task(
             db,
             &NewTask {
-                title: &need("title")?,
+                title: &a.need("title")?,
                 project: project.as_deref(),
                 due: due.as_deref(),
                 priority: priority.as_deref(),
                 status: status.as_deref(),
-                blocked_reason: s("reason").as_deref(),
+                blocked_reason: reason.as_deref(),
                 description: description.as_deref(),
                 sprint: sprint.as_deref(),
                 points: points.as_deref(),
@@ -90,21 +281,21 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         )?
         .view(),
         "move_task" => {
-            board::update_task(db, &need("id")?, &Patch { status: Some(&need("status")?), blocked_reason: s("reason").as_deref(), ..Default::default() }, n)?.view()
+            board::update_task(db, &a.need("id")?, &Patch { status: Some(&a.need("status")?), blocked_reason: reason.as_deref(), ..Default::default() }, n)?.view()
         }
         "update_task" => board::update_task(
             db,
-            &need("id")?,
+            &a.need("id")?,
             &Patch {
-                title: s("title").as_deref(),
+                title: a.s("title")?.as_deref(),
                 due: due.as_deref(),
                 priority: priority.as_deref(),
                 project: project.as_deref(),
                 status: status.as_deref(),
-                blocked_reason: s("reason").as_deref(),
+                blocked_reason: reason.as_deref(),
                 description: description.as_deref(),
-                delete: flag("delete"),
-                restore: flag("restore"),
+                delete: a.flag("delete")?.unwrap_or(false),
+                restore: a.flag("restore")?.unwrap_or(false),
                 sprint: sprint.as_deref(),
                 points: points.as_deref(),
                 parent: parent.as_deref(),
@@ -114,40 +305,49 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
             n,
         )?
         .view(),
-        "list_tasks" => board::list_tasks(
-            db,
-            &Filter {
-                status: status.as_deref(),
-                project: project.as_deref(),
-                query: s("query").as_deref(),
-                due_before: s("due_before").as_deref(),
-                limit: Some(50),
-                sprint: sprint.as_deref(),
-                tag: s("tag").as_deref(),
-                parent: parent.as_deref(),
-                ..Default::default()
-            },
-            n,
-        )?
-        .iter()
-        .map(Task::view)
-        .collect(),
-        "add_note" => board::add_note(db, &need("content")?, s("kind").as_deref(), s("task").as_deref(), project.as_deref(), n)?,
+        "list_tasks" => {
+            let (limit, offset) = board::paging(a.s("limit")?.as_deref(), a.s("offset")?.as_deref(), board::PAGE)?;
+            board::list_page(
+                db,
+                &Filter {
+                    status: status.as_deref(),
+                    project: project.as_deref(),
+                    query: a.s("query")?.as_deref(),
+                    due_before: a.s("due_before")?.as_deref(),
+                    limit: Some(limit),
+                    offset: Some(offset),
+                    sprint: sprint.as_deref(),
+                    tag: a.s("tag")?.as_deref(),
+                    parent: parent.as_deref(),
+                    ..Default::default()
+                },
+                n,
+            )?
+            .view("tasks", Task::view)
+        }
+        "get_task" => board::task_detail(db, &a.need("id")?, n)?,
+        "add_note" => board::add_note(db, &a.need("content")?, a.s("kind")?.as_deref(), a.s("task")?.as_deref(), project.as_deref(), n)?,
+        "list_notes" => {
+            let (limit, offset) = board::paging(a.s("limit")?.as_deref(), a.s("offset")?.as_deref(), board::PAGE)?;
+            let (task, kind) = (a.s("task")?, a.s("kind")?);
+            let f = NoteFilter { task: task.as_deref(), project: project.as_deref(), kind: kind.as_deref(), limit: Some(limit), offset: Some(offset) };
+            board::list_notes(db, &f)?.view("notes", board::Note::view)
+        }
         "add_project" => {
-            let path = match s("path").filter(|p| !p.is_empty()) {
+            let path = match a.s("path")?.filter(|p| !p.is_empty()) {
                 Some(p) => std::path::absolute(p)?,
                 None => std::env::current_dir()?,
             };
-            crate::hooks::add_project(db, &need("slug")?, &path, a["hook"].as_bool() != Some(false), a["replace"].as_bool() == Some(true))?
+            crate::hooks::add_project(db, &a.need("slug")?, &path, a.flag("hook")?.unwrap_or(true), a.flag("replace")?.unwrap_or(false))?
         }
         "list_projects" => board::list_projects(db)?.into_iter().map(|(slug, path)| json!({ "slug": slug, "path": path })).collect(),
-        "facts" => board::facts(db, &need("period")?, n)?,
-        "report" => board::report(db, s("period").as_deref().unwrap_or("today"), n)?,
-        "add_sprint" => board::add_sprint(db, &need("name")?, project.as_deref(), s("start").as_deref(), s("end").as_deref(), s("goal").as_deref(), n)?,
-        "list_sprints" => board::list_sprints(db, flag("all"), n)?.into(),
+        "facts" => board::facts(db, &a.need("period")?, n)?,
+        "report" => board::report(db, a.s("period")?.as_deref().unwrap_or("today"), n)?,
+        "add_sprint" => board::add_sprint(db, &a.need("name")?, project.as_deref(), a.s("start")?.as_deref(), a.s("end")?.as_deref(), a.s("goal")?.as_deref(), n)?,
+        "list_sprints" => board::list_sprints(db, a.flag("all")?.unwrap_or(false), n)?.into(),
         "sprint" => board::sprint_detail(db, sprint.as_deref().unwrap_or("current"), n)?,
-        "close_sprint" => board::close_sprint(db, &need("sprint")?, n)?,
-        "start_timer" => board::start_timer(db, &need("id")?, n)?,
+        "close_sprint" => board::close_sprint(db, &a.need("sprint")?, n)?,
+        "start_timer" => board::start_timer(db, &a.need("id")?, n)?,
         "stop_timer" => board::stop_timer(db, n)?,
         _ => return err(format!("unknown tool {name}")),
     })
@@ -158,13 +358,15 @@ fn tools() -> Value {
     let priority = json!({ "type": "string", "enum": ["urgent", "high", "normal", "low"] });
     let id = text("Task id: #12, 12 or O-12");
     let read_only = json!({ "readOnlyHint": true });
-    let list_status = [STATUSES.as_slice(), &["open", "all"]].concat();
+    let list_status = [STATUSES.as_slice(), &["open", "all", "deleted"]].concat();
+    let limit = json!({ "type": ["integer", "string"], "description": "How many to return, 1-500; defaults to 50" });
+    let offset = json!({ "type": ["integer", "string"], "description": "How many to skip, for the next page; defaults to 0" });
     let sprint = text("A sprint id (#3) or \"current\" for the one running now");
     let points = json!({ "type": ["integer", "string"], "description": "Story points, a whole number; \"none\" clears" });
     let parent = text("The parent task's id, which makes this a subtask; \"none\" clears");
     let repeats =
         json!({ "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "none"], "description": "Finishing it makes the next copy, due at the next turn" });
-    let tags = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags, like [\"frontend\", \"bug\"]" });
+    let tags = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags, like [\"frontend\", \"bug\"]. A tag can't contain a comma" });
     json!([
         {
             "name": "add_task",
@@ -214,10 +416,12 @@ fn tools() -> Value {
         },
         {
             "name": "list_tasks",
-            "description": "Tasks on the board, most urgent first. Open tasks (everything not done) by default.",
+            "description": "Tasks on the board, most urgent first. Open tasks (everything not done) by default; \"all\" adds done ones, \"deleted\" lists the trash (restore with update_task). Returns {tasks, total, offset, has_more}: when has_more is true, ask again with offset to see the rest.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "properties": {
                 "status": { "type": "string", "enum": list_status },
+                "limit": limit,
+                "offset": offset,
                 "project": text("A registered project slug"),
                 "query": text("Words in the title or description, or a task id (#12, 12 or O-12)"),
                 "due_before": text(DATES),
@@ -227,6 +431,12 @@ fn tools() -> Value {
             }},
         },
         {
+            "name": "get_task",
+            "description": "One task in full, deleted or not: its details, subtasks, notes, time entries and latest changes.",
+            "annotations": read_only,
+            "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": id } },
+        },
+        {
             "name": "add_note",
             "description": "Save a note. Decisions show up in stand-ups; a report is an end-of-day or weekly summary that the next stand-up reads back.",
             "inputSchema": { "type": "object", "required": ["content"], "properties": {
@@ -234,6 +444,18 @@ fn tools() -> Value {
                 "kind": { "type": "string", "enum": ["note", "decision", "report"], "description": "Defaults to note" },
                 "task": id,
                 "project": text("A registered project slug"),
+            }},
+        },
+        {
+            "name": "list_notes",
+            "description": "Notes, decisions and reports, newest first. Returns {notes, total, offset, has_more}.",
+            "annotations": read_only,
+            "inputSchema": { "type": "object", "properties": {
+                "task": text("Only the notes on this task"),
+                "project": text("Only the notes in this project"),
+                "kind": { "type": "string", "enum": ["note", "decision", "report"] },
+                "limit": limit,
+                "offset": offset,
             }},
         },
         {
@@ -321,6 +543,10 @@ mod tests {
         let text = r["content"][0]["text"].as_str().unwrap().to_string();
         (r["isError"] != true, serde_json::from_str(&text).unwrap_or(Value::String(text)))
     }
+    fn code(reply: Option<Value>) -> (Value, Value) {
+        let r = reply.unwrap();
+        (r["id"].clone(), r["error"]["code"].clone())
+    }
 
     #[test]
     fn handshake_lists_tools_and_ignores_notifications() {
@@ -331,28 +557,39 @@ mod tests {
         assert_eq!(handle(&db, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
         let names: Vec<String> =
             rpc(&db, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(
-            names,
-            [
-                "add_task",
-                "move_task",
-                "update_task",
-                "list_tasks",
-                "add_note",
-                "add_project",
-                "list_projects",
-                "facts",
-                "report",
-                "add_sprint",
-                "list_sprints",
-                "sprint",
-                "close_sprint",
-                "start_timer",
-                "stop_timer"
-            ]
-        );
+        assert_eq!(names, TOOLS);
         assert_eq!(rpc(&db, "nope", json!({}))["error"]["code"], -32601);
         assert_eq!(handle(&db, "{not json").unwrap()["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn the_version_is_the_clients_when_supported_else_the_newest() {
+        let db = board::open_db(":memory:").unwrap();
+        for (asked, answer) in [("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"), ("2024-11-05", "2024-11-05"), ("1999-01-01", VERSIONS[0]), ("", VERSIONS[0])]
+        {
+            let init = rpc(&db, "initialize", json!({ "protocolVersion": asked, "capabilities": {} }));
+            assert_eq!(init["result"]["protocolVersion"], answer, "{asked}");
+            assert_eq!(init["result"]["capabilities"]["prompts"], json!({ "listChanged": false }));
+        }
+    }
+
+    #[test]
+    fn malformed_messages_get_the_json_rpc_error_codes() {
+        let db = board::open_db(":memory:").unwrap();
+        // batches and bare values: invalid request, id null
+        assert_eq!(code(handle(&db, r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#)), (Value::Null, json!(-32600)));
+        assert_eq!(code(handle(&db, "42")), (Value::Null, json!(-32600)));
+        // no method, or a null id
+        assert_eq!(code(handle(&db, r#"{"jsonrpc":"2.0","id":7}"#)), (json!(7), json!(-32600)));
+        assert_eq!(code(handle(&db, r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#)), (Value::Null, json!(-32600)));
+        assert_eq!(code(handle(&db, r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":[1]}"#)), (json!(2), json!(-32602)));
+        // a response from the client needs no answer
+        assert_eq!(handle(&db, r#"{"jsonrpc":"2.0","id":3,"result":{}}"#), None);
+        // an unknown tool and arguments that aren't an object are invalid params
+        assert_eq!(rpc(&db, "tools/call", json!({ "name": "fly", "arguments": {} }))["error"]["code"], -32602);
+        assert_eq!(rpc(&db, "tools/call", json!({ "name": "add_task", "arguments": "Write docs" }))["error"]["code"], -32602);
+        assert_eq!(rpc(&db, "tools/call", json!({ "arguments": {} }))["error"]["code"], -32602);
+        assert_eq!(handle(&db, r#"{"jsonrpc":"2.0","id":"a","method":"ping"}"#).unwrap()["result"], json!({}));
     }
 
     #[test]
@@ -360,15 +597,123 @@ mod tests {
         let db = board::open_db(":memory:").unwrap();
         let (ok, t) = tool(&db, "add_task", json!({ "title": "Write docs", "priority": "high", "due": "2026-11-02" }));
         assert!(ok);
-        assert_eq!((t["id"].as_str(), t["priority"].as_i64()), (Some("#1"), Some(1)));
+        assert_eq!((t["id"].as_str(), t["priority"].as_i64(), t["priority_name"].as_str()), (Some("#1"), Some(1), Some("high")));
+        assert!(t["due_iso"].as_str().unwrap().starts_with("2026-11-02T18:00:00.000"));
         let (ok, e) = tool(&db, "move_task", json!({ "id": 1, "status": "blocked" }));
         assert!(!ok && e.as_str().unwrap().contains("reason"));
         assert_eq!(tool(&db, "move_task", json!({ "id": "#1", "status": "blocked", "reason": "no keys" })).1["blocked_reason"], "no keys");
-        assert_eq!(tool(&db, "list_tasks", json!({ "status": "blocked" })).1.as_array().unwrap().len(), 1);
+        assert_eq!(tool(&db, "list_tasks", json!({ "status": "blocked" })).1["tasks"].as_array().unwrap().len(), 1);
         assert!(tool(&db, "add_note", json!({ "content": "Use Postgres", "kind": "decision" })).0);
         std::thread::sleep(std::time::Duration::from_millis(2)); // facts' window ends just before now
         assert_eq!(tool(&db, "facts", json!({ "period": "today" })).1["decisions"][0], "Use Postgres");
         assert!(!tool(&db, "add_task", json!({})).0);
-        assert!(!tool(&db, "fly", json!({})).0);
+        assert!(!tool(&db, "add_task", json!({ "title": true })).0);
+    }
+
+    #[test]
+    fn a_failing_board_is_an_internal_error_not_a_tool_error() {
+        let db = board::open_db(":memory:").unwrap();
+        db.execute_batch("DROP TABLE notes").unwrap();
+        let r = rpc(&db, "tools/call", json!({ "name": "list_notes", "arguments": {} }));
+        assert_eq!(r["error"]["code"], -32603);
+        assert!(r["error"]["message"].as_str().unwrap().contains("notes"));
+    }
+
+    #[test]
+    fn lists_page_and_say_how_many_there_are() {
+        let db = board::open_db(":memory:").unwrap();
+        for i in 0..60 {
+            tool(&db, "add_task", json!({ "title": format!("Task {i}") }));
+        }
+        let first = tool(&db, "list_tasks", json!({})).1;
+        assert_eq!((first["tasks"].as_array().unwrap().len(), first["total"].as_i64(), first["has_more"].as_bool()), (50, Some(60), Some(true)));
+        let rest = tool(&db, "list_tasks", json!({ "limit": "20", "offset": 50 })).1;
+        assert_eq!((rest["tasks"].as_array().unwrap().len(), rest["offset"].as_i64(), rest["has_more"].as_bool()), (10, Some(50), Some(false)));
+        assert!(!tool(&db, "list_tasks", json!({ "limit": 501 })).0);
+        assert!(!tool(&db, "list_tasks", json!({ "limit": 0 })).0);
+        assert_eq!(tool(&db, "list_tasks", json!({ "limit": 500 })).1["tasks"].as_array().unwrap().len(), 60);
+    }
+
+    #[test]
+    fn the_trash_lists_deleted_tasks_and_true_may_be_a_string() {
+        let db = board::open_db(":memory:").unwrap();
+        tool(&db, "add_task", json!({ "title": "Keep" }));
+        tool(&db, "add_task", json!({ "title": "Toss" }));
+        assert!(tool(&db, "update_task", json!({ "id": 2, "delete": "true" })).0);
+        let trash = tool(&db, "list_tasks", json!({ "status": "deleted" })).1;
+        assert_eq!((trash["total"].as_i64(), trash["tasks"][0]["title"].as_str()), (Some(1), Some("Toss")));
+        assert!(trash["tasks"][0]["deleted_iso"].is_string());
+        assert_eq!(tool(&db, "list_tasks", json!({})).1["total"], 1);
+        assert!(tool(&db, "update_task", json!({ "id": 2, "restore": "TRUE" })).0);
+        assert_eq!(tool(&db, "list_tasks", json!({ "status": "deleted" })).1["total"], 0);
+        assert!(!tool(&db, "update_task", json!({ "id": 2, "delete": "yes" })).0);
+        assert_eq!(tool(&db, "list_sprints", json!({ "all": "false" })).1, json!([]));
+    }
+
+    #[test]
+    fn tags_must_be_strings_without_commas() {
+        let db = board::open_db(":memory:").unwrap();
+        let (ok, e) = tool(&db, "add_task", json!({ "title": "x", "tags": ["ok", 3] }));
+        assert!(!ok && e.as_str().unwrap().contains("tags must be strings"), "{e}");
+        let (ok, e) = tool(&db, "add_task", json!({ "title": "x", "tags": ["a,b"] }));
+        assert!(!ok && e.as_str().unwrap().contains("comma"), "{e}");
+        assert_eq!(tool(&db, "add_task", json!({ "title": "x", "tags": "a, b" })).1["tags"], json!(["a", "b"]));
+    }
+
+    #[test]
+    fn get_task_and_list_notes_show_the_whole_task() {
+        let db = board::open_db(":memory:").unwrap();
+        tool(&db, "add_task", json!({ "title": "Checkout" }));
+        tool(&db, "add_task", json!({ "title": "Card form", "parent": 1 }));
+        tool(&db, "add_note", json!({ "content": "Stripe, not Adyen", "kind": "decision", "task": 1 }));
+        tool(&db, "add_note", json!({ "content": "Unrelated" }));
+        tool(&db, "start_timer", json!({ "id": 1 }));
+        let t = tool(&db, "get_task", json!({ "id": "#1" })).1;
+        assert_eq!(t["task"]["title"], "Checkout");
+        assert_eq!(t["subtasks"][0]["title"], "Card form");
+        assert_eq!(t["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(t["notes"][0]["content"], "Stripe, not Adyen");
+        assert_eq!(t["time_entries"][0]["running"], true);
+        assert!(t["history"].as_array().unwrap().iter().any(|e| e["type"] == "task.add"));
+        let notes = tool(&db, "list_notes", json!({})).1;
+        assert_eq!((notes["total"].as_i64(), notes["notes"][0]["content"].as_str()), (Some(2), Some("Unrelated")));
+        assert_eq!(tool(&db, "list_notes", json!({ "task": 1 })).1["total"], 1);
+        assert_eq!(tool(&db, "list_notes", json!({ "kind": "decision" })).1["notes"][0]["task"], "#1");
+        assert!(!tool(&db, "list_notes", json!({ "kind": "memo" })).0);
+        assert!(!tool(&db, "get_task", json!({ "id": 9 })).0);
+    }
+
+    #[test]
+    fn structured_content_comes_with_versions_that_have_it() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = Session::new(&db);
+        let call = |s: &mut Session, name: &str| {
+            s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": {} } }).to_string()).unwrap()["result"].clone()
+        };
+        s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#);
+        let r = call(&mut s, "list_tasks");
+        assert_eq!(r["structuredContent"], serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap());
+        assert!(call(&mut s, "list_projects").get("structuredContent").is_none()); // a list isn't an object
+        s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#);
+        assert!(call(&mut s, "list_tasks").get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn rituals_are_prompts_taken_from_the_skill() {
+        let db = board::open_db(":memory:").unwrap();
+        let list = rpc(&db, "prompts/list", json!({}))["result"]["prompts"].clone();
+        let names: Vec<&str> = list.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["standup", "plan_today", "end_of_day", "weekly_review", "report", "plan_sprint", "sprint_review"]);
+        for name in names {
+            let r = rpc(&db, "prompts/get", json!({ "name": name }));
+            let text = r["result"]["messages"][0]["content"]["text"].as_str().unwrap_or_else(|| panic!("{name}: {r}"));
+            assert_eq!(r["result"]["messages"][0]["role"], "user");
+            // one ritual each: its own heading and steps, and no other ritual's
+            assert!(text.contains("\n### ") && text.contains("1. ") && text.matches("### ").count() == 1, "{name}: {text}");
+        }
+        let standup = rpc(&db, "prompts/get", json!({ "name": "standup", "arguments": { "extra": "mention the outage" } }));
+        let text = standup["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("**Yesterday**") && text.ends_with("The user adds: mention the outage"));
+        assert_eq!(rpc(&db, "prompts/get", json!({ "name": "nope" }))["error"]["code"], -32602);
     }
 }
