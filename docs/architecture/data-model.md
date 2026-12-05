@@ -153,7 +153,7 @@ stateDiagram-v2
     done --> [*]: repeating task: next copy created in todo
 ```
 
-A repeat's copy keeps the task's details, tags, parent and sprint (the sprint running now if the task's sprint has closed, else none) and points back with `repeat_of`. A monthly copy falls on `recur_day`, the day of the due date last set by hand, so 31 Jan → 28 Feb → 31 Mar. Reopening a finished repeating task soft-deletes its copy while nobody has touched it; finishing the task again restores that copy rather than making another.
+A repeat's copy keeps the task's details, tags, parent and sprint (the sprint running now if the task's sprint has closed, else none) and points back with `repeat_of`. A monthly copy falls on `recur_day`, so 31 Jan → 28 Feb → 31 Mar. `recur_day` is the day of the due date when the repeat is set, or when a task that doesn't repeat yet gets a due date; moving one copy's due date (and moving it back, as an undo does) keeps it, and setting the repeat again with a new due date moves it. A task with no due date repeats from today at the configured end of day, as a wall-clock time. Reopening a finished repeating task soft-deletes its copy while nobody has touched it; finishing the task again restores that copy rather than making another, rebuilt from the task as it is then (title, rule, sprint, tags) with a due date from the next turn of its rule, never in the past.
 
 Any status can move to any other through `move` or `update`; the diagram shows the usual paths. The terminal board's `<` and `>` keys step along backlog → todo → doing → review → done, treating blocked as sitting beside doing. Deleting is separate from status: a deleted task keeps its status and comes back with it on restore.
 

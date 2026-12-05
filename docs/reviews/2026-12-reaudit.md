@@ -16,6 +16,8 @@ Each finding says whether it was **reproduced** (seen happen), or **traced** (fo
 
 ## Fix first
 
+DA-1 to DA-13 are fixed, each with a test. The TB and IC findings are open.
+
 | # | Finding | Where |
 |---|---|---|
 | 1 | Several sessions opening a **new or older board at once fail mid-migration** | `board.rs:173-176` |
@@ -29,19 +31,19 @@ Each finding says whether it was **reproduced** (seen happen), or **traced** (fo
 
 | ID | Finding | Where | Severity | Confidence |
 |---|---|---|---|---|
-| DA-1 | Several processes opening a new or older board at once fail mid-migration ("table projects already exists", "duplicate column name: repeat_of"): `open_db` reads `user_version` before `BEGIN IMMEDIATE`, and sets `busy_timeout` after `journal_mode=WAL` | `board.rs:173-176` | Medium | Reproduced |
-| DA-2 | Finishing a repeating task again restores the old withdrawn copy unchanged: old rule, due date, title and sprint, and its due date can already be past | `board.rs:700-705` | Medium | Reproduced |
-| DA-3 | `import --merge` can leave two open timers (breaking one timer at a time), and merging the same export twice duplicates every task silently | `board.rs:1973-2059` | Medium | Reproduced |
-| DA-4 | Config `db = "/c/hudtest/x.db"` (Git Bash style) is accepted on Windows but resolves to `<current drive>:\c\hudtest\x.db` | `config.rs:224-235` | Medium | Traced |
-| DA-5 | Changing a monthly copy's due date and back (what undo sends) loses `recur_day`, so a repeat on the 31st moves to the 28th for good | `board.rs:806-812` | Low-medium | Reproduced |
-| DA-6 | A repeat copy of a task with no due date gets 18:00 hard-coded as milliseconds after midnight: it ignores `end_of_day`, and is an hour off on a DST change day | `board.rs:715` | Low | Reproduced |
-| DA-7 | A relative `SCRUM_DB` is accepted and makes a new board in every folder, though a relative `db` in the config file is refused | `board.rs:85-86` | Low | Reproduced |
-| DA-8 | An older huddle opens and writes a board made by a newer one (`user_version` above what it knows) without a word | `board.rs:173-176` | Low | Reproduced |
-| DA-9 | `import` fails on a file that starts with a UTF-8 byte-order mark, and PowerShell 5.1's `>` writes UTF-16 | `cli.rs:379-383` | Low | Reproduced |
-| DA-10 | Two default backups in the same second fail with "already exists; give another --out", though the user gave no name | `board.rs:2065-2080` | Low | Reproduced |
-| DA-11 | Config errors suggest the wrong fix: `intro = True` says to quote it, and a focus_minutes that isn't a whole number does too | `config.rs:185` | Low | Reproduced |
-| DA-12 | The CSV tags cell joins tags with `;`, but a tag may contain `;`, so the cell can't be split back | `board.rs:1876` | Low | Reproduced |
-| DA-13 | The date range check uses the UTC year, not the local one, and `2026-12-31T09:30Z` (RFC 3339 without seconds) is refused | `time.rs:107-112`, `194-199` | Low | Traced |
+| DA-1 | **Fixed:** each migration runs in a `BEGIN IMMEDIATE` transaction that reads `user_version` again inside it, the busy timeout is set before WAL, and the switch to WAL retries while another process holds the file; a test opens a new and an older board from 8 threads at once, 10 rounds. Was: Several processes opening a new or older board at once fail mid-migration ("table projects already exists", "duplicate column name: repeat_of"): `open_db` reads `user_version` before `BEGIN IMMEDIATE`, and sets `busy_timeout` after `journal_mode=WAL` | `board.rs:173-176` | Medium | Reproduced |
+| DA-2 | **Fixed:** the copy that comes back is rebuilt from the task as it is now (title, rule, sprint, tags, parent) with its due date from the next turn of the rule, never in the past; it keeps its id. Was: Finishing a repeating task again restores the old withdrawn copy unchanged: old rule, due date, title and sprint, and its due date can already be past | `board.rs:700-705` | Medium | Reproduced |
+| DA-3 | **Fixed:** each import records the export's fingerprint; merging an export the board already has (directly, or through a board restored from it) is refused unless `--force`, and a merged timer that was running is stopped at the export's time. Was: `import --merge` can leave two open timers (breaking one timer at a time), and merging the same export twice duplicates every task silently | `board.rs:1973-2059` | Medium | Reproduced |
+| DA-4 | **Fixed:** on Windows a board path needs a drive letter or a network path; a Git Bash path like `/c/hudtest/x.db` is read as `C:\hudtest\x.db`, and any other path starting with `/` or `\` is refused. The config template and TR-DATA-1 say so. Was: Config `db = "/c/hudtest/x.db"` (Git Bash style) is accepted on Windows but resolves to `<current drive>:\c\hudtest\x.db` | `config.rs:224-235` | Medium | Traced |
+| DA-5 | **Fixed:** `recur_day` is set when the repeat is set (or a task that doesn't repeat gets a due date), and kept when one copy's due date moves, so the undo round trip keeps the 31st; setting the repeat again with a new due date moves the day. Was: Changing a monthly copy's due date and back (what undo sends) loses `recur_day`, so a repeat on the 31st moves to the 28th for good | `board.rs:806-812` | Low-medium | Reproduced |
+| DA-6 | **Fixed:** such a copy is due at the configured `end_of_day` as a wall-clock time. Was: A repeat copy of a task with no due date gets 18:00 hard-coded as milliseconds after midnight: it ignores `end_of_day`, and is an hour off on a DST change day | `board.rs:715` | Low | Reproduced |
+| DA-7 | **Fixed:** `SCRUM_DB` follows the config file's `db` rules (absolute or `~/`, a drive on Windows); `:memory:` still works. Was: A relative `SCRUM_DB` is accepted and makes a new board in every folder, though a relative `db` in the config file is refused | `board.rs:85-86` | Low | Reproduced |
+| DA-8 | **Fixed:** a board whose `user_version` is above what this huddle knows is refused with "this board was made by a newer huddle (schema N …); upgrade huddle", and left untouched. Was: An older huddle opens and writes a board made by a newer one (`user_version` above what it knows) without a word | `board.rs:173-176` | Low | Reproduced |
+| DA-9 | **Fixed:** import reads UTF-8 with or without a byte-order mark and UTF-16 with one; UTF-16 without one gets a message saying how to save it as UTF-8. Was: `import` fails on a file that starts with a UTF-8 byte-order mark, and PowerShell 5.1's `>` writes UTF-16 | `cli.rs:379-383` | Low | Reproduced |
+| DA-10 | **Fixed:** a default name already taken gets `-2`, `-3`…; a name given with `--out` is still never overwritten. Was: Two default backups in the same second fail with "already exists; give another --out", though the user gave no name | `board.rs:2065-2080` | Low | Reproduced |
+| DA-11 | **Fixed:** an unquoted value gets the hint for its key: quote it (`theme = "dark"`), write `true`/`false` in lower case, or give a whole number from 1 to 600. Was: Config errors suggest the wrong fix: `intro = True` says to quote it, and a focus_minutes that isn't a whole number does too | `config.rs:185` | Low | Reproduced |
+| DA-12 | **Fixed:** tags are joined with commas, which a tag can't contain (tags are split on commas when set, and now when imported too). Was: The CSV tags cell joins tags with `;`, but a tag may contain `;`, so the cell can't be split back | `board.rs:1876` | Low | Reproduced |
+| DA-13 | **Fixed:** the range is checked on the local calendar, a time past any calendar is refused rather than read as 1970, and RFC 3339 without seconds (`2026-12-31T09:30Z`, `…T09:30+01:00`) reads. Was: The date range check uses the UTC year, not the local one, and `2026-12-31T09:30Z` (RFC 3339 without seconds) is refused | `time.rs:107-112`, `194-199` | Low | Traced |
 
 ## Terminal board
 
@@ -85,7 +87,7 @@ Each finding says whether it was **reproduced** (seen happen), or **traced** (fo
 
 ## Suggested order
 
-1. **Data safety:** DA-1, DA-2, DA-3, DA-5, DA-8. These stop failed opens, stale copies and doubled boards.
-2. **Paths and files:** DA-4, DA-7, DA-9, DA-10, DA-12, DA-13, DA-6, DA-11. Small, each with a test.
+1. **Data safety:** DA-1, DA-2, DA-3, DA-5, DA-8. Done: these stop failed opens, stale copies and doubled boards.
+2. **Paths and files:** DA-4, DA-7, DA-9, DA-10, DA-12, DA-13, DA-6, DA-11. Done, each with a test.
 3. **Interfaces:** IC-1, IC-2, IC-5, IC-4, then IC-6 to IC-14. These stop silent failures Claude and the user can't see.
 4. **Terminal board:** TB-1, TB-2 (with DA-5), TB-3, TB-4, then TB-5 to TB-14.
