@@ -532,7 +532,7 @@ mod tests {
         fs::write(dir.join(".husky/post-commit"), "npx lint-staged\n").unwrap();
         git(&dir, &["config", "core.hooksPath", ".husky/_"]).unwrap();
         let said = install_commit_hook(&dir).unwrap();
-        assert!(said.starts_with("not installed") && said.contains(&format!("{}", dir.join(".husky").join("post-commit").display())), "{said}");
+        assert!(said.starts_with("not installed") && said.contains(&format!("{}", Path::new(".husky").join("post-commit").display())), "{said}");
         assert!(said.ends_with(SHARED_HOOK_LINE), "{said}");
         assert_eq!(fs::read_to_string(dir.join(".husky/post-commit")).unwrap(), "npx lint-staged\n");
         assert!(!dir.join(".husky/_/post-commit").exists());
