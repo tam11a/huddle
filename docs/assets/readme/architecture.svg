@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">How huddle fits together</title>
+  <desc id="arch-desc">You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls.</desc>
+  <defs>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#CBA6F7"/>
+      <stop offset="1" stop-color="#8839EF"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0 0L10 5L0 10z"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#1E1E2E" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <style>
+    .bg { fill: #F9F5FE; }
+    .box { fill: #FFFFFF; stroke: #DDDDE0; stroke-width: 1.5; }
+    .core { stroke: #8839EF; stroke-width: 2; }
+    .edge { fill: none; stroke: #80808A; stroke-width: 2; }
+    .arrowhead { fill: #80808A; }
+    .bound { fill: none; stroke: #80808A; stroke-width: 1.5; stroke-dasharray: 7 6; }
+    .mark { fill: #8839EF; }
+    .ink { fill: #1E1E2E; }
+    .csec { fill: #666671; }
+    .sans { font-family: -apple-system, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #1E1E2E; }
+      .box { fill: #313244; stroke: #45475A; }
+      .core { stroke: #CBA6F7; }
+      .edge { stroke: #9399B2; }
+      .arrowhead { fill: #9399B2; }
+      .bound { stroke: #9399B2; }
+      .mark { fill: #CBA6F7; }
+      .ink { fill: #CDD6F4; }
+      .csec { fill: #CDD6F4; }
+      .onbg { fill: #9399B2; }
+    }
+    .rise { animation: rise 800ms ease-in-out both; }
+    .d1 { animation-delay: 200ms; } .d2 { animation-delay: 400ms; } .d3 { animation-delay: 600ms; } .d4 { animation-delay: 800ms; }
+    .pulse { animation: pulse 5s ease-in-out 1500ms infinite; }
+    @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+    @keyframes pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="1280" height="440" rx="24"/>
+
+  <!-- boundaries -->
+  <rect class="bound" x="20" y="14" width="1240" height="412" rx="20"/>
+  <text class="csec onbg mono" x="44" y="42" font-size="14">your machine · huddle makes no network calls</text>
+  <rect class="bound" x="300" y="58" width="600" height="344" rx="16"/>
+  <text class="csec onbg mono" x="324" y="84" font-size="14">huddle binary · one process per command or session</text>
+
+  <!-- edges -->
+  <g class="rise d4">
+    <path class="edge" d="M248 134H318" marker-end="url(#arrow)"/>
+    <path class="edge" d="M248 206H318" marker-end="url(#arrow)"/>
+    <path class="edge" d="M248 278H318" marker-end="url(#arrow)"/>
+    <path class="edge" d="M248 350H318" marker-end="url(#arrow)"/>
+    <path class="edge" d="M564 134H630" marker-end="url(#arrow)"/>
+    <path class="edge" d="M564 206H630" marker-end="url(#arrow)"/>
+    <path class="edge" d="M564 278H630" marker-end="url(#arrow)"/>
+    <path class="edge" d="M564 350H630" marker-end="url(#arrow)"/>
+    <path class="edge" d="M882 162H954" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path class="edge" d="M876 322H954" marker-end="url(#arrow)"/>
+    <path class="edge" d="M1096 380V412H444V386" marker-end="url(#arrow)"/>
+  </g>
+  <text class="csec onbg mono" x="930" y="150" font-size="14" text-anchor="middle">r/w</text>
+  <text class="csec onbg mono" x="930" y="310" font-size="14" text-anchor="middle">reads</text>
+
+  <!-- tier 1: who drives it -->
+  <g class="rise">
+    <rect class="box" x="48" y="104" width="200" height="132" rx="12" filter="url(#shadow)"/>
+    <text class="ink sans" x="72" y="148" font-size="18" font-weight="600">You</text>
+    <text class="csec sans" x="72" y="176" font-size="15">in a terminal,</text>
+    <text class="csec sans" x="72" y="198" font-size="15">and in git</text>
+    <rect class="box" x="48" y="248" width="200" height="132" rx="12" filter="url(#shadow)"/>
+    <text class="ink sans" x="72" y="292" font-size="18" font-weight="600">Claude Code</text>
+    <text class="csec sans" x="72" y="320" font-size="15">scrum skill,</text>
+    <text class="csec sans" x="72" y="342" font-size="15">MCP client, hooks</text>
+  </g>
+
+  <!-- tier 2: entry points -->
+  <g class="rise d1">
+    <rect class="box" x="324" y="104" width="240" height="60" rx="12"/>
+    <text class="ink sans" x="344" y="129" font-size="16" font-weight="600">Terminal board</text>
+    <text class="csec mono" x="344" y="151" font-size="14">huddle</text>
+    <rect class="box" x="324" y="176" width="240" height="60" rx="12"/>
+    <text class="ink sans" x="344" y="201" font-size="16" font-weight="600">CLI, JSON out</text>
+    <text class="csec mono" x="344" y="223" font-size="14">huddle add · move · facts</text>
+    <rect class="box" x="324" y="248" width="240" height="60" rx="12"/>
+    <text class="ink sans" x="344" y="273" font-size="16" font-weight="600">MCP server</text>
+    <text class="csec mono" x="344" y="295" font-size="14">huddle mcp · 15 tools</text>
+    <rect class="box" x="324" y="320" width="240" height="60" rx="12"/>
+    <text class="ink sans" x="344" y="345" font-size="16" font-weight="600">Hooks</text>
+    <text class="csec mono" x="344" y="367" font-size="14">hook commit · hook session</text>
+  </g>
+
+  <!-- tier 3: the core -->
+  <g class="rise d2">
+    <rect class="box core pulse" x="636" y="104" width="240" height="276" rx="12" filter="url(#shadow)"/>
+    <rect x="660" y="118" width="96" height="6" rx="3" fill="url(#brand)"/>
+    <text class="mark mono" x="660" y="150" font-size="18" font-weight="700">board.rs</text>
+    <text class="ink sans" x="660" y="184" font-size="15">every rule and check</text>
+    <text class="ink sans" x="660" y="212" font-size="15">tasks, sprints, timers</text>
+    <text class="ink sans" x="660" y="240" font-size="15">append-only event log</text>
+    <text class="ink sans" x="660" y="268" font-size="15">facts and reports</text>
+    <text class="csec sans" x="660" y="352" font-size="15">one place for the rules</text>
+  </g>
+
+  <!-- tier 4: data -->
+  <g class="rise d3">
+    <rect class="box" x="960" y="104" width="272" height="116" rx="12" filter="url(#shadow)"/>
+    <text class="ink sans" x="984" y="144" font-size="18" font-weight="600">scrum.db</text>
+    <text class="csec sans" x="984" y="172" font-size="15">one SQLite file, WAL mode</text>
+    <text class="csec mono" x="984" y="198" font-size="14">~/.local/share/huddle</text>
+    <rect class="box" x="960" y="264" width="272" height="116" rx="12" filter="url(#shadow)"/>
+    <text class="ink sans" x="984" y="304" font-size="18" font-weight="600">Your git repos</text>
+    <text class="csec sans" x="984" y="332" font-size="15">your commits feed stand-ups</text>
+    <text class="csec sans" x="984" y="358" font-size="15">post-commit hook moves tasks</text>
+  </g>
+</svg>

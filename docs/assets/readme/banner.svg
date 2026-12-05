@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">huddle: a personal scrum board and stand-up assistant for Claude Code</title>
+  <desc id="banner-desc">The huddle logo and tagline on the left; on the right, a small terminal board with doing, review and done columns, where a task card slides from review into done above a chart of tasks done over the last 14 days.</desc>
+  <defs>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#CBA6F7"/>
+      <stop offset="1" stop-color="#8839EF"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="bar-clip"><rect x="72" y="306" width="200" height="8" rx="4"/></clipPath>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#1E1E2E" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <style>
+    .bg { fill: #F9F5FE; }
+    .card { fill: #FFFFFF; stroke: #DDDDE0; }
+    .tile { fill: #F9F5FE; stroke: #DDDDE0; }
+    .rule { stroke: #DDDDE0; }
+    .hot { stroke: #8839EF; stroke-width: 2; }
+    .mark { fill: #8839EF; }
+    .ink { fill: #1E1E2E; }
+    .sec { fill: #666671; }
+    .csec { fill: #666671; }
+    .dot-doing { fill: #968A75; } .dot-review { fill: #7D699D; } .dot-done { fill: #698A6D; } .dot-live { fill: #698A6D; }
+    .sans { font-family: -apple-system, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #1E1E2E; }
+      .card { fill: #313244; stroke: #45475A; }
+      .tile { fill: #1E1E2E; stroke: #45475A; }
+      .rule { stroke: #45475A; }
+      .hot { stroke: #CBA6F7; }
+      .mark { fill: #CBA6F7; }
+      .ink { fill: #CDD6F4; }
+      .sec { fill: #9399B2; }
+      .csec { fill: #CDD6F4; }
+      .dot-doing { fill: #F9E2AF; } .dot-review { fill: #CBA6F7; } .dot-done { fill: #A6E3A1; } .dot-live { fill: #A6E3A1; }
+    }
+    .rise { animation: rise 900ms ease-in-out both; }
+    .slide { animation: slide 1800ms ease-in-out 1200ms both; }
+    .draw { stroke-dasharray: 640; animation: draw 3200ms ease-in-out 600ms both; }
+    .sweep { animation: sweep 6s ease-in-out infinite; }
+    .live { animation: pulse 4s ease-in-out infinite; }
+    @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+    @keyframes slide { from { transform: translateX(-168px); } to { transform: none; } }
+    @keyframes draw { from { stroke-dashoffset: 640; } to { stroke-dashoffset: 0; } }
+    @keyframes sweep { 0% { transform: translateX(-220px); } 60%, 100% { transform: translateX(220px); } }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="1280" height="380" rx="24"/>
+
+  <!-- the logo: brand/logo/huddle-horizontal.svg, paths unchanged -->
+  <g transform="translate(64 50) scale(0.62)">
+    <path class="mark" fill-rule="evenodd" transform="translate(-22.44 11.92) scale(0.86)" d="M66 28H90A12 12 0 0 1 102 40V92H186A16 16 0 0 1 202 108V118A6 6 0 0 1 196 124H102V216A12 12 0 0 1 90 228H66A12 12 0 0 1 54 216V40A12 12 0 0 1 66 28ZM166 138H190A12 12 0 0 1 202 150V216A12 12 0 0 1 190 228H166A12 12 0 0 1 154 216V150A12 12 0 0 1 166 138Z"/>
+    <path class="ink" fill-rule="evenodd" transform="translate(208.28 0)" d="M6 44H18A6 6 0 0 1 24 50V96H50A30 30 0 0 1 80 126V194A6 6 0 0 1 74 200H62A6 6 0 0 1 56 194V126A6 6 0 0 0 50 120H24V194A6 6 0 0 1 18 200H6A6 6 0 0 1 0 194V50A6 6 0 0 1 6 44ZM108 96H120A6 6 0 0 1 126 102V170A6 6 0 0 0 132 176H158V102A6 6 0 0 1 164 96H176A6 6 0 0 1 182 102V194A6 6 0 0 1 176 200H132A30 30 0 0 1 102 170V102A6 6 0 0 1 108 96ZM262 44H274A6 6 0 0 1 280 50V194A6 6 0 0 1 274 200H230A30 30 0 0 1 200 170V126A30 30 0 0 1 230 96H256V50A6 6 0 0 1 262 44ZM230 120H256V176H230A6 6 0 0 1 224 170V126A6 6 0 0 1 230 120ZM360 44H372A6 6 0 0 1 378 50V194A6 6 0 0 1 372 200H328A30 30 0 0 1 298 170V126A30 30 0 0 1 328 96H354V50A6 6 0 0 1 360 44ZM328 120H354V176H328A6 6 0 0 1 322 170V126A6 6 0 0 1 328 120ZM406 44H418A6 6 0 0 1 424 50V194A6 6 0 0 1 418 200H406A6 6 0 0 1 400 194V50A6 6 0 0 1 406 44ZM472 96H492A30 30 0 0 1 522 126V160H466V174A6 6 0 0 0 472 180H516A6 6 0 0 1 522 186V194A6 6 0 0 1 516 200H472A30 30 0 0 1 442 170V126A30 30 0 0 1 472 96ZM472 120H492A6 6 0 0 1 498 126V140H466V126A6 6 0 0 1 472 120Z"/>
+  </g>
+
+  <text class="ink sans" x="72" y="252" font-size="27">A personal scrum board and stand-up</text>
+  <text class="ink sans" x="72" y="286" font-size="27">assistant for Claude Code.</text>
+  <rect x="72" y="306" width="200" height="8" rx="4" fill="url(#brand)"/>
+  <g clip-path="url(#bar-clip)"><rect class="sweep" x="72" y="306" width="120" height="8" fill="url(#sheen)"/></g>
+  <text class="sec mono" x="72" y="346" font-size="16">local-first · one Rust binary · one SQLite file</text>
+
+  <!-- motif: the terminal board, with a card sliding from review into done -->
+  <g class="rise">
+    <rect class="card" x="700" y="40" width="524" height="300" rx="16" stroke-width="1.5" filter="url(#shadow)"/>
+    <text class="mark mono" x="724" y="72" font-size="16" font-weight="700">◆ huddle</text>
+    <circle class="dot-live live" cx="1128" cy="67" r="5"/>
+    <text class="csec mono" x="1140" y="72" font-size="14">live</text>
+    <line class="rule" x1="700" y1="88" x2="1224" y2="88" stroke-width="1.5"/>
+
+    <circle class="dot-doing" cx="730" cy="113" r="5"/>
+    <text class="ink mono" x="742" y="118" font-size="15">doing</text>
+    <circle class="dot-review" cx="898" cy="113" r="5"/>
+    <text class="ink mono" x="910" y="118" font-size="15">review</text>
+    <circle class="dot-done" cx="1066" cy="113" r="5"/>
+    <text class="ink mono" x="1078" y="118" font-size="15">done</text>
+
+    <rect class="tile" x="724" y="132" width="148" height="56" rx="8"/>
+    <text class="csec mono" x="736" y="154" font-size="14">#12</text>
+    <text class="ink sans" x="736" y="176" font-size="15">Payment webhook</text>
+
+    <rect class="tile" x="892" y="132" width="148" height="56" rx="8"/>
+    <text class="csec mono" x="904" y="154" font-size="14">#15</text>
+    <text class="ink sans" x="904" y="176" font-size="15">Write API docs</text>
+
+    <rect class="tile" x="1060" y="132" width="148" height="56" rx="8"/>
+    <text class="csec mono" x="1072" y="154" font-size="14">#4</text>
+    <text class="ink sans" x="1072" y="176" font-size="15">Login page</text>
+
+    <!-- sits in done; the animation starts it one column to the left -->
+    <g class="slide">
+      <rect class="tile hot" x="1060" y="196" width="148" height="56" rx="8"/>
+      <text class="csec mono" x="1072" y="218" font-size="14">#7</text>
+      <text class="ink sans" x="1072" y="240" font-size="15">Session timeout</text>
+    </g>
+
+    <text class="csec mono" x="724" y="282" font-size="14">done · last 14 days</text>
+    <polyline class="draw" points="724,326 760,318 796,322 832,308 868,312 904,300 940,304 976,292 1012,296 1048,286 1084,290 1120,280 1156,284 1200,272" fill="none" stroke="url(#brand)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

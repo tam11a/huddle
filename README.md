@@ -1,115 +1,149 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/huddle-horizontal-on-dark.svg">
-    <img alt="huddle" src="brand/logo/huddle-horizontal.svg" width="320">
-  </picture>
-</h1>
+<p align="center"><img src="docs/assets/readme/banner.svg" alt="huddle: a personal scrum board and stand-up assistant for Claude Code. The huddle logo and tagline on the left; on the right, a small terminal board with doing, review and done columns, where a task card slides from review into done above a chart of tasks done over the last 14 days." width="100%"></p>
 
-A personal scrum board and stand-up assistant for [Claude Code](https://claude.com/claude-code), taken from Charlie, my AI co-worker.
+<p align="center">
+  <img alt="version 0.7.0" src="https://img.shields.io/badge/version-0.7.0-8839EF?style=flat-square">
+  <img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-edition%202024-8839EF?style=flat-square&logo=rust&logoColor=white">
+  <img alt="ratatui 0.30" src="https://img.shields.io/badge/ratatui-0.30-8839EF?style=flat-square">
+  <img alt="SQLite, bundled with rusqlite 0.41" src="https://img.shields.io/badge/SQLite-rusqlite%200.41%2C%20bundled-8839EF?style=flat-square&logo=sqlite&logoColor=white">
+  <img alt="MCP server over stdio" src="https://img.shields.io/badge/MCP-stdio%20server-8839EF?style=flat-square">
+  <img alt="runs locally, no server" src="https://img.shields.io/badge/runs-locally%2C%20no%20server-8839EF?style=flat-square">
+</p>
 
-Tell Claude what you're working on, and it keeps the board for you. Each morning it writes your stand-up from what actually happened: tasks you finished or moved, and your git commits.
+<p align="center">
+  <b><a href="docs/README.md">Docs</a></b> ·
+  <b><a href="docs/requirements/functional-requirements.md">Status</a></b> ·
+  <b><a href="docs/requirements/product-requirements.md">Requirements</a></b> ·
+  <b><a href="docs/architecture/decisions.md">Decisions</a></b> ·
+  <b><a href="docs/roadmap.md">Roadmap</a></b> ·
+  <b><a href="docs/reviews/2026-12-review.md">Open issues</a></b>
+</p>
 
+---
+
+huddle is a personal scrum board and stand-up assistant for [Claude Code](https://claude.com/claude-code). It's for a developer who works with Claude and doesn't want to rebuild yesterday from memory every morning, or run a team tracker for a personal list. You tell Claude what you're working on and it keeps the board; each morning it writes your stand-up from what actually happened.
+
+- **A board** with backlog, todo, doing, review, blocked and done, plus priorities, due dates, projects, tags, subtasks and repeating tasks.
+- **Rituals:** stand-up, plan today, end of day, weekly review, reports, sprint planning and review, and turning a document into tasks.
+- **Sprints and time:** sprints with a burndown, and timers that show up on cards, stand-ups and reports.
+- **Git-aware:** your commits feed the stand-up, and a commit naming `#12` starts that task, `fixes #12` finishes it.
+- **A terminal board** in the style of btop, for seeing and fixing everything by hand.
+
+Facts come from the board, words come from Claude: it can't invent a task, commit or blocker.
+
+> **New here?** Read the [product requirements](docs/requirements/product-requirements.md). They walk through every ritual, what you say and what changes on the board.
+
+## The rules every feature follows
+
+| | Rule | Source |
+|---|---|---|
+| 🧾 | **Facts from the board, words from Claude.** No task, commit or blocker appears that isn't recorded. | PR-1 |
+| 🔄 | **Keep the board true while working.** Claude moves a task when it starts, finishes, hands off or gets blocked, and says so in one line. | PR-2 |
+| ✋ | **Ask before bulk changes.** Creating or changing more than one task, starting a sprint or planning the day needs your yes. | PR-3 |
+| 🗂️ | **One file, one binary.** Every surface reads and writes the same SQLite file through the same rules. | PR-4 |
+| ⌨️ | **Usable without Claude.** The terminal board and the CLI cover daily work on their own. | PR-5 |
+| 🔒 | **Nothing leaves your machine.** All data is one local file, and huddle makes no network calls. | NFR-PRIV-1 |
+
+<p align="center"><img src="docs/assets/readme/flow.svg" alt="Five steps from left to right: you tell Claude what happened, Claude moves the task over MCP, your commits move tasks too, every change is logged to one local SQLite file, and the stand-up is written from those facts only." width="100%"></p>
+
+## How it fits together
+
+<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls." width="100%"></p>
+
+- **Every rule lives in `src/board.rs`.** The CLI, MCP server, terminal board and hooks only call it, so a task moved by Claude, a key or a commit leaves the same trail (ADR-3).
+- **One SQLite file, in WAL mode,** so Claude's MCP server and the terminal board can write at the same time (ADR-2).
+- **An append-only event log** is the source for stand-ups, cycle time and hours blocked (ADR-7).
+- **A commit moves only its own project's tasks,** so `#12` meaning a GitHub issue elsewhere is left alone (ADR-8).
+
+The reasoning and trade-offs behind each one are in [design decisions](docs/architecture/decisions.md); the parts and flows are in [system architecture](docs/architecture/system-architecture.md).
+
+## What's in the repo
+
+```text
+.claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
+brand/            logo masters, exports, presentation board and usage guidelines
+docs/             requirements, architecture, roadmap and reviews
+hooks/            SessionStart hook that shows Claude what's in flight
+skills/scrum/     the skill: the tools, rules and rituals Claude follows
+src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks
+tests/            end-to-end tests of the built binary
+Cargo.toml        crate manifest: version, four dependencies, release profile
 ```
-> scrum
-**Yesterday**
-- Shipped the login page and fixed the session timeout bug
-**Today**
-- Payment webhook (due today)
-**Blockers**
-- Staging deploy: waiting on AWS keys from ops
-```
 
-## What it does
+## Quick start
 
-- **Board:** add, move, block (with a reason), reprioritise and finish tasks: `backlog → todo → doing → review → done`, plus `blocked`.
-- **Stand-up:** Yesterday / Today / Blockers, ready to paste into Teams or Slack. "Yesterday" is the last day you actually worked, so Monday's stand-up covers Friday.
-- **Plan today:** proposes up to 5 tasks (overdue and due first), and moves them to doing only after you say OK.
-- **End of day:** an 8-line summary saved as a report; the next stand-up reads it.
-- **Weekly review:** what got done, what slipped, and the top 5 for next week.
-- **Reports with charts:** "daily report" or "how did my week go" gets you tasks done per day, your workday streak, cycle time (doing → done), hours blocked, per-project counts, what's sitting still and what carries over. In the Claude app it's a page with real charts; in the terminal, press `r` on the board.
-- **Sprints:** "plan a sprint" proposes a goal, dates and tasks with story points, and starts it on your yes. Track progress and a burndown chart (`S` on the board), and close it with what's unfinished listed.
-- **Subtasks, tags, repeating tasks:** break a task into subtasks (the card shows ☐ 2/5), tag tasks, and mark one `weekly` (or daily, weekdays, monthly): finishing it makes the next one, due at the next turn.
-- **Time tracking:** `huddle start #12` and `huddle stop`, or the focus timer on the board (`f`). Time shows on cards, in stand-ups and in reports.
-- **Plan from a document:** turns a spec or brief into proposed tasks, and creates them only after you say yes.
-- **Git-aware:** register a repo once (`huddle project add <slug>`), and your commits there show up in stand-ups. It also adds a post-commit hook: a commit that names `#12` starts that task, and `fixes #12` finishes it. Only tasks of that repo's project move, so GitHub issue numbers elsewhere are safe.
-- **Keeps Claude up to date:** when a Claude Code session starts, Claude sees what's in doing, blocked, in review and overdue, and whether the folder is a huddle project.
-
-Claude writes the words, but every fact comes from the board, so it can't invent tasks.
-
-## Install
-
-First install the `huddle` command, one small binary with SQLite built in. You need [Rust](https://rustup.rs) to build it:
+You need Rust (edition 2024, so rustc 1.85 or newer), git, and Claude Code.
 
 ```bash
 cargo install --git https://github.com/tam11a/huddle
 ```
 
-While the repo is private, cargo needs your git login: run it with `CARGO_NET_GIT_FETCH_WITH_CLI=true` in front.
+This builds the `huddle` binary with SQLite inside it. Then, in Claude Code:
 
-Then add the plugin inside Claude Code. It brings the `scrum` skill and connects Claude to the board through `huddle mcp`, an MCP server with tools like `add_task`, `move_task`, `list_tasks` and `facts`:
-
-```
+```text
 /plugin marketplace add tam11a/huddle
+```
+
+```text
 /plugin install huddle@huddle
 ```
 
-Claude then keeps the board true as it works: when it starts, finishes or gets blocked on a task that's on the board, it moves the task and says so.
+The plugin brings the `scrum` skill, the MCP server and the session-start summary. In each repo you work in, register it so its commits show up in stand-ups:
 
-To use the board from another MCP client (Claude Desktop, or Claude Code without the plugin), point it at `huddle mcp`:
+```bash
+huddle project add myapp
+```
+
+This also adds the post-commit hook. Then ask Claude things like "add a task to fix the checkout bug, due fri", "scrum" or "plan my day", and open the board:
+
+```bash
+huddle
+```
+
+| To | Do this |
+|---|---|
+| See the board | Run `huddle` in a terminal (it refreshes every 2 s, so you can watch Claude change it) |
+| Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
+| Find your data | `~/.local/share/huddle/scrum.db`, or the file in `SCRUM_DB` ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
+| Stop the board | Press `q` or `ctrl-c` |
+| Stop the MCP server | Nothing to do: it ends with the Claude Code session |
+
+To use the board from another MCP client, such as Claude Desktop or Claude Code without the plugin:
 
 ```bash
 claude mcp add -s user huddle -- huddle mcp
 ```
 
-```json
-{ "mcpServers": { "huddle": { "command": "huddle", "args": ["mcp"] } } }
-```
+## Commands
 
-Or add just the skill, which runs `huddle` commands instead of the tools:
+| Command | What it does |
+|---|---|
+| `huddle` | Opens the terminal board (`?` lists every key) |
+| `huddle --help` | Prints every command, option and accepted date form |
+| `huddle add "Write the API docs" --due fri --priority high` | Adds a task and prints it with its id |
+| `huddle move 4 blocked --reason "waiting for design"` | Moves a task; blocked needs a reason |
+| `huddle list` | Lists open tasks, most urgent first (at most 50) |
+| `huddle facts today` | Prints what a stand-up needs: doing, due, overdue, blocked, commits |
+| `huddle report week` | Prints the week in numbers: done per day, streak, cycle time, hours blocked |
+| `huddle sprint show current` | Prints sprint progress and the burndown |
+| `huddle start 12` / `huddle stop` | Starts and stops the timer on a task |
+| `huddle project add <slug>` | Registers the current repo and installs its post-commit hook |
+| `cargo build --release` | Builds the release binary |
+| `cargo test` | Runs the unit tests and the end-to-end tests |
 
-```bash
-git clone https://github.com/tam11a/huddle && cp -r huddle/skills/scrum ~/.claude/skills/
-```
+The commands print JSON, which is what Claude reads; only `--help` and the hooks print plain text. Three things to know:
 
-Then ask Claude things like "add a task to fix the checkout bug, due fri", "I'm blocked on #4, waiting for design", "scrum", "plan my day", "wrap up the day" or "weekly review". As a plugin, it is also `/huddle:scrum`.
+- **`SCRUM_DB` set only in Claude Code's settings** isn't seen by the git hook or the terminal board, so they use the default file. Set it in your shell as well ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)).
+- **The board's overlays don't scroll yet:** a long stand-up, report or sprint screen is cut off on small terminals ([FR-TUI-5](docs/requirements/functional-requirements.md#terminal-board)).
+- **To change the logo,** edit `brand/tools/build_logo.py` and run it; don't edit the SVGs in `brand/logo/` ([brand guide](brand/README.md)).
 
-## Where the data lives
+## How we work
 
-Everything is in one SQLite file: `~/.local/share/huddle/scrum.db` (or under `$XDG_DATA_HOME`). Nothing leaves your machine.
+- **Docs move with the code:** change a requirement's status in the same commit that ships or removes the behaviour ([docs guide](docs/README.md#keeping-these-documents-current)).
+- **IDs are never reused:** new requirements go at the end of their area.
+- **New tables, tools, commands or hooks** update the technical requirements, data model or architecture in the same commit.
+- **Design choices get an ADR** at the end of [decisions.md](docs/architecture/decisions.md).
+- **Name tasks in commits** in registered repos: `#12` starts a task, `fixes #12` finishes it.
 
-Set `SCRUM_DB` to use another file, for example one board per job. To set it for Claude Code, add it to `~/.claude/settings.json`:
+**More reading:** [docs index](docs/README.md) · [business requirements](docs/requirements/business-requirements.md) · [technical requirements](docs/requirements/technical-requirements.md) · [data model](docs/architecture/data-model.md) · [key flows](docs/architecture/flows.md) · [roadmap](docs/roadmap.md) · [brand guide](brand/README.md)
 
-```json
-{ "env": { "SCRUM_DB": "/home/you/.local/share/huddle/work.db" } }
-```
-
-Huddle began with Charlie Lite's schema (migration 1 is still identical) and extends it with sprints, points, subtasks, tags, repeating tasks and time tracking (migration 2). It opens older boards and upgrades them in place, so keep it on its own board rather than one Charlie also writes to.
-
-## The board in your terminal
-
-To see the board, or fix it by hand, run `huddle` with no arguments. It's a dashboard in the style of btop:
-
-- a header with today's counts and a progress bar for what you've finished today
-- one coloured column per status, with a card for each task: priority dot, due date (red when overdue, yellow when due today), project and blocker
-- the selected task's details, a chart of tasks done over the last 14 days, and open and done counts per project (when the terminal is at least 90×24)
-- a stand-up view (`s`) with Yesterday, Today and Blockers, and a help screen (`?`)
-
-It moves a little: a short intro, a flash on a card when it changes, notifications that slide in and fade, and a progress bar and chart that fill up. It only redraws while something is moving, so it uses almost no CPU when idle. It uses the same file and rules as Claude and refreshes every 2 seconds, so you can watch Claude change the board. It uses 24-bit colour; set `NO_COLOR=1` to turn colours off.
-
-Keys: arrows or `hjkl` to pick a task, `<` `>` to move it along backlog → todo → doing → review → done, `d` done, `b` block (asks for the reason; on a blocked task, unblocks it), `a` add, `e` edit the title, `E` the description, `o` the project, `t` set the due date, `p` raise the priority, `x` delete, `u` undo the last change, `/` search (filters as you type), `P` show one project at a time, `tab` switch between columns and a list, `esc` clear the filters, `f` focus: a 25-minute countdown on the selected task (it moves to doing; `f` again stops it), `n` story points, `g` tags, `s` stand-up, `r` report, `S` sprint and burndown, `?` help, `q` quit.
-
-## The commands
-
-Claude drives `huddle` through commands that print JSON, and you can run them yourself too:
-
-```bash
-huddle --help
-huddle add "Write the API docs" --due fri --priority high
-huddle facts today
-```
-
-Build and test from a clone: `cargo build --release`, `cargo test`.
-
-## License
-
-MIT
+<p align="center"><sub>Built by tam11a · MIT licence</sub></p>

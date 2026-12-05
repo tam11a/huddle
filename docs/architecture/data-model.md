@@ -1,6 +1,6 @@
 # Data model
 
-The board is one SQLite file with eight tables at schema version 2. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is Charlie Lite's schema, unchanged; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking.
+The board is one SQLite file with eight tables at schema version 2. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking.
 
 Part of the [huddle documentation](../README.md). Schema source: `src/board.rs:59`.
 
@@ -98,7 +98,7 @@ All times are INTEGER epoch milliseconds (UTC). All tables are `STRICT`.
 | `projects` | v1 | A registered git repo | `slug` unique, a–z 0–9 `. _ -`; re-registering updates `path`; `test_cmd` unused |
 | `tasks` | v1, extended v2 | A task | `status` and `priority` checked; `deleted_at` hides it; `done_at` set only while done; `blocked_reason` kept only while blocked |
 | `notes` | v1 | A note, decision or saved report | `decision` notes feed facts; the latest `report` note is read by the next stand-up; plain `note` is never read back |
-| `reminders` | v1 | — | From Charlie Lite; nothing reads or writes it |
+| `reminders` | v1 | — | Reserved for reminders; nothing reads or writes it yet |
 | `events` | v1 | One change | Append-only; indexed on `created_at` |
 | `sprints` | v2 | A time-boxed set of tasks | `starts_at` is local midnight of the first day; `ends_at` is midnight after the last day; `closed_at` set on close |
 | `tags` | v2 | One tag on one task | Primary key (task_id, tag); cascades on task delete |
@@ -153,7 +153,7 @@ Any status can move to any other through `move` or `update`; the diagram shows t
 
 ## The event log
 
-Every write appends one row. `source` is always `scrum`, kept from Charlie's schema.
+Every write appends one row. `source` is always `scrum`.
 
 | `type` | Written when | `payload` |
 |---|---|---|
@@ -183,10 +183,10 @@ Timer starts and stops are recorded in `time_entries`, not in `events`.
 
 | Version | Adds | Rule |
 |---|---|---|
-| 1 | `projects`, `tasks`, `notes`, `reminders`, `events` | Charlie Lite's schema, never to be edited |
+| 1 | `projects`, `tasks`, `notes`, `reminders`, `events` | The original schema, never to be edited |
 | 2 | `sprints`, `tags`, `time_entries`; `tasks.sprint_id`, `points`, `parent_id`, `recur`; three indexes | huddle only |
 
-`open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. A board at version 1 (for example, from Charlie) upgrades to 2 the first time huddle opens it. New schema changes are added as migration 3 and onward; a shipped migration is never edited.
+`open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. A board at version 1 (made before 0.7.0) upgrades to 2 the first time huddle opens it. New schema changes are added as migration 3 and onward; a shipped migration is never edited.
 
 ## Sizes and limits
 

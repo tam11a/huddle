@@ -1,5 +1,5 @@
 // The board: tasks, notes, projects and stand-up facts in one SQLite file.
-// The schema is Charlie Lite's, unchanged, so SCRUM_DB can point at a Charlie database.
+// Migrations are append-only, so boards made by older versions open and upgrade in place.
 use crate::time::{DAY, fmt_day, fmt_when, iso, next_day, parse_when, start_of_day};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -54,8 +54,8 @@ pub fn db_file() -> String {
 }
 
 // Append-only: never edit a shipped migration, add a new one.
-// Migration 1 is Charlie Lite's, unchanged (reminders included); migration 2 adds sprints, points, subtasks,
-// recurring tasks, tags and time tracking, which only Huddle knows about.
+// Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
+// adds sprints, points, subtasks, recurring tasks, tags and time tracking.
 const MIGRATIONS: [&str; 2] = ["
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -242,7 +242,7 @@ pub fn fmt_id(id: i64) -> String {
     format!("#{id}")
 }
 
-/// "#42", "42", or a Charlie id like "O-42" → 42.
+/// "#42", "42", or an id with a letter prefix like "O-42" → 42.
 pub fn parse_id(r: &str) -> Result<i64> {
     let s = r.trim();
     let s = match s.as_bytes() {
@@ -1106,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_id_accepts_hash_bare_and_charlie_ids() {
+    fn parse_id_accepts_hash_bare_and_prefixed_ids() {
         assert_eq!(parse_id("#12").unwrap(), 12);
         assert_eq!(parse_id("12").unwrap(), 12);
         assert_eq!(parse_id("O-12").unwrap(), 12);
@@ -1132,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn events_keep_charlies_payload_shape() {
+    fn events_keep_their_payload_shape() {
         let db = db();
         add(&db, "Ship it", None, None, 1);
         update_task(&db, "#1", &Patch { status: Some("doing"), ..Default::default() }, 2).unwrap();

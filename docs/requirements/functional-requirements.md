@@ -26,7 +26,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TASK-1 | Create a task with a required title and optional project, due date, priority, status (default todo), description, sprint, points, parent, repeat rule and tags; return it with its id (`#12`) | Done | `board.rs:461` |
 | FR-TASK-2 | Change any field of a task; `none` clears due, sprint, points, parent and repeat; an empty tag list clears tags | Done | `board.rs:523` |
 | FR-TASK-3 | Soft-delete and restore a task; deleted tasks never appear in lists. **Gap:** no way to list deleted tasks to find an id | Partial | `board.rs:588` |
-| FR-TASK-4 | Accept task ids as `#12`, `12` or Charlie's `O-12` | Done | `board.rs:246` |
+| FR-TASK-4 | Accept task ids as `#12`, `12` or with a letter prefix, `O-12` | Done | `board.rs:246` |
 | FR-TASK-5 | Support four priorities: urgent, high, normal (default), low. **Gap:** output gives 0–3, not the name | Partial | `board.rs:260` |
 | FR-TASK-6 | Store tags lowercased, without `#`, deduplicated and sorted; filter lists by one tag | Done | `board.rs:370` |
 | FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. **Gap:** only self-parenting is refused, so A→B→A loops are accepted | Partial | `board.rs:566` |

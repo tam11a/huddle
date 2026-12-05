@@ -38,7 +38,7 @@ Adding a dependency needs a reason that the standard library and these four can'
 | TR-DATA-3 | The schema version is `PRAGMA user_version`; migrations are an append-only array, each applied in its own transaction | Done |
 | TR-DATA-4 | Tables are `STRICT`; times are INTEGER epoch milliseconds (UTC); booleans and enums are checked by `CHECK` constraints | Done |
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
-| TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload in Charlie's shape (`{"from","to","fields"}` for status changes) | Done |
+| TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes) | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
 | TR-DATA-8 | A config file, read by every entry point, can set the board path | Planned |
 

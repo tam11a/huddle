@@ -90,6 +90,6 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
-| NFR-COMP-1 | Stay compatible with Charlie Lite: identical migration 1, `O-12` ids, the same event payload shape | Done | Test `events_keep_charlies_payload_shape` |
+| NFR-COMP-1 | Open boards made by older versions: migration 1 unchanged, letter-prefixed ids, one event payload shape | Done | Tests `migration_2_upgrades_an_existing_board_in_place`, `events_keep_their_payload_shape` |
 | NFR-COMP-2 | Negotiate the MCP protocol version. **Gap:** the server echoes whatever version the client asks for | Partial | `mcp.rs:40` |
 | NFR-COMP-3 | Follow the Claude Code plugin, marketplace and hooks formats | Done | `.claude-plugin/`, `hooks/hooks.json` |

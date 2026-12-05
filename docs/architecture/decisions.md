@@ -11,7 +11,7 @@ Part of the [huddle documentation](../README.md).
 | [ADR-3](#adr-3-every-rule-lives-in-boardrs) | Every rule lives in `board.rs` | Accepted |
 | [ADR-4](#adr-4-a-hand-written-mcp-server) | A hand-written MCP server | Accepted |
 | [ADR-5](#adr-5-facts-from-the-board-words-from-claude) | Facts from the board, words from Claude | Accepted |
-| [ADR-6](#adr-6-keep-charlie-lites-schema) | Keep Charlie Lite's schema | Accepted |
+| [ADR-6](#adr-6-freeze-the-first-schema) | Freeze the first schema | Accepted |
 | [ADR-7](#adr-7-an-append-only-event-log) | An append-only event log | Accepted |
 | [ADR-8](#adr-8-commit-references-scoped-to-the-repos-project) | Commit references scoped to the repo's project | Accepted |
 | [ADR-9](#adr-9-the-terminal-board-polls-the-database) | The terminal board polls the database | Accepted |
@@ -58,13 +58,13 @@ Part of the [huddle documentation](../README.md).
 
 **Cost.** The rules are instructions to the model, not checks in code. A misbehaving client could still make bulk changes.
 
-## ADR-6: Keep Charlie Lite's schema
+## ADR-6: Freeze the first schema
 
-**Decision.** Migration 1 is Charlie Lite's schema, unchanged, including its unused `reminders` table and `test_cmd` column; Charlie-style ids (`O-12`) and event payloads are accepted.
+**Decision.** Migration 1 never changes, including its `reminders` table and `test_cmd` column, which nothing uses yet. Ids with a letter prefix (`O-12`) are accepted, and event payloads keep one shape.
 
-**Why.** huddle came from Charlie; existing boards open and upgrade in place.
+**Why.** Boards made by any earlier version open and upgrade in place.
 
-**Cost.** Some dead schema. Once huddle extends the schema (migration 2), Charlie and huddle should not both write the same board.
+**Cost.** Some unused schema stays until a feature (reminders, a per-project test command) puts it to work.
 
 ## ADR-7: An append-only event log
 

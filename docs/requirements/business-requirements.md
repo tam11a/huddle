@@ -1,6 +1,6 @@
 # Business requirements (BRD)
 
-huddle exists so a developer spends under a minute on status reporting while Claude keeps their task board accurate. It grew out of Charlie, the author's AI co-worker, and keeps Charlie Lite's schema so the two stay compatible.
+huddle exists so a developer spends under a minute on status reporting while Claude keeps their task board accurate.
 
 Part of the [huddle documentation](../README.md). Version covered: 0.7.0.
 
@@ -61,7 +61,7 @@ These targets are proposals for the maintainer to confirm. huddle collects no te
 
 - One maintainer, so features must stay small and well tested.
 - No server, no account, no telemetry.
-- Migration 1 must stay identical to Charlie Lite's schema.
+- Shipped schema migrations never change, so boards from older versions keep opening.
 - Claude Code plugin, MCP and hook formats are set by Anthropic and can change.
 - MIT licence.
 

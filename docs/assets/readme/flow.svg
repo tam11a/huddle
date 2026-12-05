@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-labelledby="flow-title flow-desc">
+  <title id="flow-title">How huddle keeps the board true</title>
+  <desc id="flow-desc">Five steps from left to right: you tell Claude what happened, Claude moves the task over MCP, your commits move tasks too, every change is logged to one local SQLite file, and the stand-up is written from those facts only.</desc>
+  <defs>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#CBA6F7"/>
+      <stop offset="1" stop-color="#8839EF"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="arrowhead" d="M0 0L10 5L0 10z"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#1E1E2E" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <style>
+    .bg { fill: #F9F5FE; }
+    .card { fill: #FFFFFF; stroke: #DDDDE0; stroke-width: 1.5; }
+    .key { stroke: #8839EF; stroke-width: 2; }
+    .strip { fill: #FFFFFF; stroke: #DDDDE0; stroke-width: 1.5; }
+    .line { stroke: #80808A; }
+    .arrowhead { fill: #80808A; }
+    .icon { fill: none; stroke: #8839EF; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    .mark { fill: #8839EF; }
+    .ink { fill: #1E1E2E; }
+    .csec { fill: #666671; }
+    .sans { font-family: -apple-system, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #1E1E2E; }
+      .card, .strip { fill: #313244; stroke: #45475A; }
+      .key { stroke: #CBA6F7; }
+      .line { stroke: #9399B2; }
+      .arrowhead { fill: #9399B2; }
+      .icon { stroke: #CBA6F7; }
+      .mark { fill: #CBA6F7; }
+      .ink { fill: #CDD6F4; }
+      .csec { fill: #CDD6F4; }
+    }
+    .rise { animation: rise 800ms ease-in-out both; }
+    .d1 { animation-delay: 150ms; } .d2 { animation-delay: 300ms; } .d3 { animation-delay: 450ms; } .d4 { animation-delay: 600ms; } .d5 { animation-delay: 900ms; }
+    .travel { animation: travel 7s ease-in-out 1200ms infinite both; }
+    .pulse { animation: pulse 4s ease-in-out 1500ms infinite; }
+    @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+    @keyframes travel { 0% { transform: translateX(-14px); opacity: 0; } 6% { opacity: 1; } 94% { opacity: 1; } 100% { transform: translateX(758px); opacity: 0; } }
+    @keyframes pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="1280" height="320" rx="24"/>
+
+  <!-- arrows between the cards; the dot runs underneath the cards and shows on the arrows -->
+  <g class="line" stroke-width="2" fill="none">
+    <path d="M254 124H282" marker-end="url(#arrow)"/>
+    <path d="M502 124H530" marker-end="url(#arrow)"/>
+    <path d="M750 124H778" marker-end="url(#arrow)"/>
+    <path d="M998 124H1026" marker-end="url(#arrow)"/>
+  </g>
+  <circle class="mark travel" cx="268" cy="124" r="6"/>
+
+  <g class="rise d1">
+    <rect class="card" x="40" y="32" width="208" height="184" rx="12" filter="url(#shadow)"/>
+    <g class="icon"><rect x="64" y="56" width="34" height="28" rx="6"/><path d="M72 65l6 5-6 5M82 77h8"/></g>
+    <text class="csec mono" x="224" y="72" font-size="14" text-anchor="end">01</text>
+    <text class="ink sans" x="64" y="124" font-size="18" font-weight="600">Tell Claude</text>
+    <text class="csec sans" x="64" y="152" font-size="15">"I'm blocked on #4,</text>
+    <text class="csec sans" x="64" y="174" font-size="15">waiting for design"</text>
+  </g>
+
+  <g class="rise d2">
+    <rect class="card" x="288" y="32" width="208" height="184" rx="12" filter="url(#shadow)"/>
+    <g class="icon"><rect x="312" y="60" width="20" height="22" rx="4"/><path d="M338 71h14M346 65l6 6-6 6"/></g>
+    <text class="csec mono" x="472" y="72" font-size="14" text-anchor="end">02</text>
+    <text class="ink sans" x="312" y="124" font-size="18" font-weight="600">Claude moves it</text>
+    <text class="csec sans" x="312" y="152" font-size="15">move_task over MCP,</text>
+    <text class="csec sans" x="312" y="174" font-size="15">one task at a time</text>
+  </g>
+
+  <g class="rise d3">
+    <rect class="card" x="536" y="32" width="208" height="184" rx="12" filter="url(#shadow)"/>
+    <g class="icon"><path d="M560 71h8M584 71h10"/><circle cx="576" cy="71" r="8"/></g>
+    <text class="csec mono" x="720" y="72" font-size="14" text-anchor="end">03</text>
+    <text class="ink sans" x="560" y="124" font-size="18" font-weight="600">Commits count</text>
+    <text class="csec sans" x="560" y="152" font-size="15">#12 starts a task,</text>
+    <text class="csec sans" x="560" y="174" font-size="15">fixes #12 finishes it</text>
+  </g>
+
+  <g class="rise d4">
+    <rect class="card" x="784" y="32" width="208" height="184" rx="12" filter="url(#shadow)"/>
+    <g class="icon"><ellipse cx="824" cy="60" rx="16" ry="6"/><path d="M808 60v22c0 3.3 7.2 6 16 6s16-2.7 16-6V60M808 71c0 3.3 7.2 6 16 6s16-2.7 16-6"/></g>
+    <text class="csec mono" x="968" y="72" font-size="14" text-anchor="end">04</text>
+    <text class="ink sans" x="808" y="124" font-size="18" font-weight="600">Logged as events</text>
+    <text class="csec sans" x="808" y="152" font-size="15">one local SQLite file,</text>
+    <text class="csec sans" x="808" y="174" font-size="15">append-only log</text>
+  </g>
+
+  <g class="rise d5">
+    <rect class="card key pulse" x="1032" y="32" width="208" height="184" rx="12" filter="url(#shadow)"/>
+    <g class="icon"><path d="M1056 60h26M1056 71h20M1056 82h26"/><circle cx="1092" cy="71" r="4"/></g>
+    <text class="mark mono" x="1216" y="72" font-size="14" text-anchor="end">05</text>
+    <text class="ink sans" x="1056" y="124" font-size="18" font-weight="600">Stand-up, written</text>
+    <text class="csec sans" x="1056" y="152" font-size="15">Yesterday · Today ·</text>
+    <text class="csec sans" x="1056" y="174" font-size="15">Blockers, facts only</text>
+  </g>
+
+  <g class="rise d5">
+    <rect class="strip" x="40" y="240" width="1200" height="52" rx="12"/>
+    <rect x="40" y="240" width="8" height="52" rx="4" fill="url(#brand)"/>
+    <text class="ink sans" x="640" y="272" font-size="16" text-anchor="middle">Every change writes a row to the event log. The stand-up is built from those facts, and nothing else.</text>
+  </g>
+</svg>
