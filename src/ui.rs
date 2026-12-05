@@ -349,7 +349,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     footer(f, foot, s, v.t);
     let sc = &mut s.scroll;
     if s.help {
-        help(f, area, &s.errors, sc);
+        help(f, area, &s.errors, s.focus_length, sc);
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -851,9 +851,10 @@ fn overlay(f: &mut Frame, area: Rect, title: &str, hint: &str, color: Rgb) -> (R
 }
 
 /// The prompt's text as lines, with a block cursor on the character it sits before (a space at the end), and
-/// how many of the lines lead up to the cursor, so a long value can scroll to keep it in view.
+/// how many of the lines lead up to the cursor, so a long value can scroll to keep it in view. The cursor covers a
+/// whole grapheme cluster, so an accent or an emoji sequence is never drawn split in two (TB-10).
 fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
-    let chars: Vec<char> = p.value.chars().collect();
+    let chars: Vec<&str> = p.value.graphemes(true).collect();
     let at = p.cursor.min(chars.len());
     let mut lines: Vec<Vec<Span<'static>>> = vec![vec![Span::styled("❯ ", bold(color))]];
     let push = |lines: &mut Vec<Vec<Span<'static>>>, text: String, style: Style| {
@@ -866,9 +867,9 @@ fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec
             }
         }
     };
-    push(&mut lines, chars[..at].iter().collect(), fg(TEXT));
+    push(&mut lines, chars[..at].concat(), fg(TEXT));
     let (under, rest) = match chars.get(at) {
-        Some(&ch) if ch != '\n' => (ch.to_string(), at + 1),
+        Some(&ch) if ch != "\n" => (ch.to_string(), at + 1),
         _ => (" ".to_string(), at),
     };
     let cursor = if !blink {
@@ -880,7 +881,7 @@ fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec
     };
     lines.last_mut().unwrap().push(Span::styled(under, cursor));
     let upto: Vec<Line> = lines.iter().cloned().map(Line::from).collect();
-    push(&mut lines, chars[rest..].iter().collect(), fg(TEXT));
+    push(&mut lines, chars[rest..].concat(), fg(TEXT));
     (lines.into_iter().map(Line::from).collect(), upto)
 }
 
@@ -888,7 +889,7 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
     let ease = 1.0 - (1.0 - progress(t, p.opened, POP)).powi(3); // pops open from 60% width
     let w = (72.0 * (0.6 + 0.4 * ease)) as u16;
     let (color, hint) = match p.action {
-        _ if p.confirm => (RED, "y delete · any other key keeps it"),
+        _ if p.confirm => (RED, "y delete · n or esc keeps it"),
         Action::Search => (PINK, "type to filter · enter keeps it · esc clears"),
         Action::Description(_) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
         _ => (PINK, "enter save · esc cancel · ctrl-u clears"),
@@ -912,7 +913,9 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
     f.render_widget(text.scroll((top as u16, 0)).block(block), r);
 }
 
-fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
+fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc: &mut Scroll) {
+    // the focus length is the one in the config file (TB-12)
+    let focus = format!("focus: {} on it, or stop", plural((focus.as_secs() / 60) as i64, "minute"));
     let keys = [
         ("← → ↑ ↓   h j k l", "pick a task"),
         ("enter", "open the task: everything about it"),
@@ -927,7 +930,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
         ("p +   -", "raise or lower the priority"),
         ("x", "delete it"),
         ("u", "undo the last change"),
-        ("f", "focus: 25 minutes on it, or stop"),
+        ("f", focus.as_str()),
         ("/", "search titles and descriptions"),
         ("P", "show one project at a time"),
         ("tab", "switch between columns and a list"),
@@ -943,6 +946,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
         ("PgUp PgDn", "scroll a page"),
         ("g G  Home End", "go to the top or the end"),
         ("q  esc", "close it"),
+        ("E  f", "on a task page: write the description, focus"),
         ("", ""),
         ("in a prompt", ""),
         ("← →  Home End", "move the cursor"),
@@ -1304,7 +1308,7 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         lines.push(Line::styled("nothing recorded", fg(DIM)));
     }
 
-    let (r, block) = overlay(f, area, &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)), "j k scroll · esc closes", COLUMN[i]);
+    let (r, block) = overlay(f, area, &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)), "E description · f focus · j k scroll · esc closes", COLUMN[i]);
     scrolling(f, r, block, lines, sc);
 }
 

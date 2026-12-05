@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::io::stdout;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 const FLOW: [&str; 5] = ["backlog", "todo", "doing", "review", "done"]; // < and > step along this; blocked sits beside doing
 pub const PRIORITY: [&str; 4] = ["urgent", "high", "normal", "low"];
@@ -117,7 +118,8 @@ pub struct Focus {
 pub struct Prompt {
     pub label: String,
     pub value: String,
-    /// where typing goes, in characters from the start
+    /// where typing goes, in grapheme clusters (what reads as one character: é as e and an accent, 👍🏽) from the
+    /// start, so the cursor never lands inside one (TB-10)
     pub cursor: usize,
     pub confirm: bool,
     pub opened: Instant,
@@ -126,17 +128,18 @@ pub struct Prompt {
 
 impl Prompt {
     fn byte(&self, at: usize) -> usize {
-        self.value.char_indices().nth(at).map_or(self.value.len(), |(b, _)| b)
+        self.value.grapheme_indices(true).nth(at).map_or(self.value.len(), |(b, _)| b)
     }
 
-    /// Puts text in at the cursor and moves the cursor past it.
+    /// Puts text in at the cursor and moves the cursor past it. A combining mark or an emoji modifier joins the
+    /// character before it, so the cursor is counted again rather than moved on by what was typed.
     pub fn insert(&mut self, text: &str) {
         let b = self.byte(self.cursor);
         self.value.insert_str(b, text);
-        self.cursor += text.chars().count();
+        self.cursor = self.value[..b + text.len()].graphemes(true).count();
     }
 
-    /// Cuts the characters in [from, to).
+    /// Cuts the grapheme clusters in [from, to).
     fn cut(&mut self, from: usize, to: usize) {
         let (a, b) = (self.byte(from), self.byte(to));
         self.value.replace_range(a..b, "");
@@ -145,7 +148,7 @@ impl Prompt {
 
     /// Cursor movement and deletion; false when the key isn't one of them.
     fn edit(&mut self, k: &str) -> bool {
-        let n = self.value.chars().count();
+        let n = self.value.graphemes(true).count();
         let c = self.cursor.min(n);
         match k {
             "left" => self.cursor = c.saturating_sub(1),
@@ -156,12 +159,12 @@ impl Prompt {
             "delete" if c < n => self.cut(c, c + 1),
             "ctrl-w" => {
                 // the word before the cursor, and the spaces after it
-                let chars: Vec<char> = self.value.chars().collect();
+                let space: Vec<bool> = self.value.graphemes(true).map(|g| g.chars().all(char::is_whitespace)).collect();
                 let mut from = c;
-                while from > 0 && chars[from - 1].is_whitespace() {
+                while from > 0 && space[from - 1] {
                     from -= 1;
                 }
-                while from > 0 && !chars[from - 1].is_whitespace() {
+                while from > 0 && !space[from - 1] {
                     from -= 1;
                 }
                 self.cut(from, c);
@@ -475,7 +478,7 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
 }
 
 fn ask(s: &mut State, label: &str, value: &str, action: Action) {
-    s.prompt = Some(Prompt { label: label.into(), value: value.into(), cursor: value.chars().count(), confirm: false, opened: Instant::now(), action });
+    s.prompt = Some(Prompt { label: label.into(), value: value.into(), cursor: value.graphemes(true).count(), confirm: false, opened: Instant::now(), action });
 }
 
 /// True while a screen (help, stand-up, report, sprint or a task page) covers the board.
@@ -484,8 +487,17 @@ pub fn screen_open(s: &State) -> bool {
 }
 
 /// Keys on an open screen: scroll it, or close it with q or esc. Anything else does nothing, so a stray key
-/// can't close a long report you're reading.
-fn screen_key(s: &mut State, k: &str) {
+/// can't close a long report you're reading. A task page also takes E (write the description) and f (focus on the
+/// task, or stop), the two keys its hints name (TB-11).
+fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
+    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "E" | "f")) {
+        return if k == "E" {
+            ask(s, "Description", &t.description, Action::Description(t.id));
+            Ok(())
+        } else {
+            toggle_focus(s, db, Some(&t), now)
+        };
+    }
     let sc = &mut s.scroll;
     let page = sc.height.saturating_sub(1).max(1);
     match k {
@@ -507,6 +519,23 @@ fn screen_key(s: &mut State, k: &str) {
         "end" | "G" => sc.top = usize::MAX / 2, // drawing clamps it to the last screenful
         _ => {}
     }
+    Ok(())
+}
+
+/// f: stops the focus session if one runs, or starts one on the task.
+fn toggle_focus(s: &mut State, db: &Connection, t: Option<&Task>, now: i64) -> Result<()> {
+    if let Some(f) = s.focus.take() {
+        board::stop_timer_on(db, f.id, now)?;
+        let spent = board::get_task(db, f.id).map(|t| board::fmt_minutes(t.spent)).unwrap_or_default();
+        s.msg = format!("focus stopped after {} min on {} ({spent} in all)", f.started.elapsed().as_secs() / 60, fmt_id(f.id));
+        return Ok(());
+    }
+    let Some(t) = t else { return Ok(()) };
+    board::start_timer(db, &t.id.to_string(), now)?; // also moves backlog/todo to doing
+    s.flash = Some((t.id, Instant::now()));
+    s.focus = Some(Focus { id: t.id, title: t.title.clone(), started: Instant::now(), length: s.focus_length });
+    s.msg = format!("focus: {} min on {} {}", s.focus_length.as_secs() / 60, fmt_id(t.id), t.title);
+    Ok(())
 }
 
 /// Pasted text goes into the open prompt at the cursor; it never submits. Only the description keeps line breaks.
@@ -571,8 +600,7 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
     let r = if s.prompt.is_some() {
         type_into(s, k, db, now)
     } else if screen_open(s) {
-        screen_key(s, k);
-        Ok(())
+        screen_key(s, k, db, now)
     } else {
         board_key(s, k, db, now)
     };
@@ -751,12 +779,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             s.project = None;
             s.msg = "filters cleared".into();
         }
-        "f" if s.focus.is_some() => {
-            let f = s.focus.take().unwrap();
-            board::stop_timer_on(db, f.id, now)?;
-            let spent = board::get_task(db, f.id).map(|t| board::fmt_minutes(t.spent)).unwrap_or_default();
-            s.msg = format!("focus stopped after {} min on {} ({spent} in all)", f.started.elapsed().as_secs() / 60, fmt_id(f.id));
-        }
+        "f" => toggle_focus(s, db, t.as_ref(), now)?,
         _ => {
             let Some(t) = t else { return Ok(()) }; // the rest act on the selected task
             let mut stay = false; // done, block and unblock move the task away: keep the cursor in this column
@@ -786,12 +809,6 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                     ask(s, &format!("Points (now {now_pts}; a number; enter keeps it, none clears)"), "", Action::Points(t.id));
                 }
                 "g" => ask(s, "Tags (comma-separated; empty clears)", &t.tags.join(", "), Action::Tags(t.id)),
-                "f" => {
-                    board::start_timer(db, &t.id.to_string(), now)?; // also moves backlog/todo to doing
-                    s.flash = Some((t.id, Instant::now()));
-                    s.focus = Some(Focus { id: t.id, title: t.title.clone(), started: Instant::now(), length: s.focus_length });
-                    s.msg = format!("focus: {} min on {} {}", s.focus_length.as_secs() / 60, fmt_id(t.id), t.title);
-                }
                 "t" => ask(s, "Due (fri, tomorrow 9:30, none)", "", Action::Due(t.id)),
                 // p and + raise, - lowers; they stop at urgent and low instead of wrapping round
                 "p" | "+" | "-" => {
@@ -1922,5 +1939,54 @@ then the receipt",
             assert!(!head.contains('✔') || head.contains("done today"), "{w}: {head}");
             assert!(!head.contains("   ● ") || head.contains("overdue"), "{w}: {head}");
         }
+    }
+
+    #[test]
+    fn the_prompt_cursor_steps_over_accents_and_emoji_whole() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        let value = |s: &State| s.prompt.as_ref().map(|p| p.value.clone()).unwrap_or_default();
+        keys(&mut s, &db, &["a", "a", "b", "e", "\u{301}"]); // é typed as e and a combining accent
+        assert_eq!(s.prompt.as_ref().map(|p| p.cursor), Some(3));
+        keys(&mut s, &db, &["backspace"]); // takes the whole é
+        assert_eq!(value(&s), "ab");
+        keys(&mut s, &db, &["👍", "🏽", "left", "x"]); // thumbs up and its skin tone are one character
+        assert_eq!(value(&s), "abx👍🏽");
+        keys(&mut s, &db, &["right", "left"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        let line = lines.iter().find(|l| l.contains("❯")).cloned().unwrap_or_default();
+        assert!(line.contains("❯ abx👍🏽"), "{line}");
+        keys(&mut s, &db, &["delete", "end", "ctrl-w"]);
+        assert_eq!(value(&s), "");
+    }
+
+    #[test]
+    fn the_task_page_hints_name_keys_that_work_there() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Ship it", "todo");
+        let mut s = State::new();
+        keys(&mut s, &db, &["left", "return"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "E writes one") && has(&lines, "f starts a focus") && has(&lines, "E description · f focus"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["E"]);
+        type_text(&mut s, &db, "Card first");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().description, "Card first");
+        keys(&mut s, &db, &["f"]);
+        assert_eq!(s.focus.as_ref().map(|f| f.id), Some(1));
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(s.task_page.is_some() && has(&lines, "Card first") && has(&lines, "timer running"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["f"]); // and stops it
+        assert!(s.focus.is_none() && board::running_timer(&db).unwrap().is_none());
+    }
+
+    #[test]
+    fn help_says_how_long_focus_lasts() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        s.focus_length = Duration::from_secs(50 * 60); // focus_minutes = 50
+        keys(&mut s, &db, &["?"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "focus: 50 minutes on it") && !has(&lines, "25 minutes"), "{}", lines.join("\n"));
     }
 }
