@@ -2,6 +2,7 @@
 // and no command opens the board.
 mod board;
 mod cli;
+mod config;
 mod hooks;
 mod mcp;
 mod time;
@@ -13,7 +14,12 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let out = if args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+    // `huddle config` must work even when the config file has a mistake in it; everything else reads it first
+    let out = if args.first().is_some_and(|a| a == "config") {
+        cli::config(&args).map(Some)
+    } else if let Err(e) = config::init() {
+        Err(e)
+    } else if args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         tui::main().map(|_| None)
     } else if args == ["mcp"] {
         board::db_file().and_then(|f| board::open_db(&f)).and_then(|db| mcp::serve(&db)).map(|_| None)

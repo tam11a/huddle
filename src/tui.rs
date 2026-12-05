@@ -112,8 +112,6 @@ pub struct Focus {
     pub length: Duration,
 }
 
-const FOCUS: Duration = Duration::from_secs(25 * 60);
-
 pub struct Prompt {
     pub label: String,
     pub value: String,
@@ -237,6 +235,8 @@ pub struct State {
     pub list: bool,
     pub list_row: i64,
     pub focus: Option<Focus>,
+    /// how long a focus session lasts: focus_minutes in the config file, 25 by default
+    pub focus_length: Duration,
     /// done shows the last 7 days instead of today
     pub done_week: bool,
     /// the last errors, oldest first, with when they happened: the toast fades, this stays (T-10)
@@ -278,6 +278,7 @@ impl State {
             list: false,
             list_row: 0,
             focus: None,
+            focus_length: Duration::from_secs(crate::config::get().focus_minutes * 60),
             done_week: false,
             errors: vec![],
             farewell: None,
@@ -753,8 +754,8 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                 "f" => {
                     board::start_timer(db, &t.id.to_string(), now)?; // also moves backlog/todo to doing
                     s.flash = Some((t.id, Instant::now()));
-                    s.focus = Some(Focus { id: t.id, title: t.title.clone(), started: Instant::now(), length: FOCUS });
-                    s.msg = format!("focus: {} min on {} {}", FOCUS.as_secs() / 60, fmt_id(t.id), t.title);
+                    s.focus = Some(Focus { id: t.id, title: t.title.clone(), started: Instant::now(), length: s.focus_length });
+                    s.msg = format!("focus: {} min on {} {}", s.focus_length.as_secs() / 60, fmt_id(t.id), t.title);
                 }
                 "t" => ask(s, "Due (fri, tomorrow 9:30, none)", "", Action::Due(t.id)),
                 // p and + raise, - lowers; they stop at urgent and low instead of wrapping round
@@ -871,7 +872,7 @@ pub fn main() -> Result<()> {
     let file = board::db_file()?;
     let db = board::open_db(&file)?;
     let mut s = State::new();
-    s.intro = Some(Instant::now());
+    s.intro = crate::config::get().intro.then(Instant::now);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // put the terminal back before the message prints, or it lands on the alternate screen in raw mode
@@ -1181,6 +1182,23 @@ mod tests {
         keys(&mut s, &db, &["left", "tab", "d"]); // select the todo task, switch to the list, mark done
         assert_eq!(board::get_task(&db, 2).unwrap().status, "done");
         assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
+    }
+
+    #[test]
+    fn focus_lasts_the_configured_length() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Deep work", status: Some("doing"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        assert_eq!(s.focus_length, Duration::from_secs(25 * 60)); // the default
+        s.focus_length = Duration::from_secs(50 * 60); // focus_minutes = 50
+        keys(&mut s, &db, &["f"]);
+        assert!(s.msg.starts_with("focus: 50 min on #1"), "{}", s.msg);
+        s.focus.as_mut().unwrap().started -= Duration::from_secs(30 * 60);
+        tick(&mut s, &db, Instant::now(), now());
+        assert!(s.focus.is_some()); // 30 minutes in: still going
+        s.focus.as_mut().unwrap().started -= Duration::from_secs(21 * 60);
+        tick(&mut s, &db, Instant::now(), now());
+        assert!(s.focus.is_none() && s.msg.starts_with("focus done: 50 min on #1"), "{}", s.msg);
     }
 
     #[test]

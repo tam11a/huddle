@@ -1,8 +1,11 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+/// A config file that isn't there, so a developer's own settings never change what the tests see.
+const NO_CONFIG: &str = "huddle-tests-no-such-config.toml";
+
 fn huddle(args: &[&str]) -> (bool, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", ":memory:").output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", ":memory:").env("HUDDLE_CONFIG", NO_CONFIG).output().unwrap();
     (o.status.success(), String::from_utf8_lossy(if o.status.success() { &o.stdout } else { &o.stderr }).into_owned())
 }
 
@@ -21,7 +24,14 @@ fn the_binary_prints_json_and_errors_to_stderr() {
 
 #[test]
 fn mcp_speaks_json_rpc_over_stdio() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle")).arg("mcp").env("SCRUM_DB", ":memory:").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle"))
+        .arg("mcp")
+        .env("SCRUM_DB", ":memory:")
+        .env("HUDDLE_CONFIG", NO_CONFIG)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for line in [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
@@ -50,7 +60,7 @@ fn mcp_speaks_json_rpc_over_stdio() {
 #[test]
 fn a_cut_off_list_says_so_on_stderr_and_stray_words_fail() {
     let db = std::env::temp_dir().join(format!("huddle-cli-page-{}.db", std::process::id()));
-    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", &db).output().unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", &db).env("HUDDLE_CONFIG", NO_CONFIG).output().unwrap();
     for i in 0..3 {
         assert!(run(&["add", &format!("Task {i}")]).status.success());
     }
@@ -63,4 +73,45 @@ fn a_cut_off_list_says_so_on_stderr_and_stray_words_fail() {
     for ext in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{ext}", db.to_string_lossy()));
     }
+}
+
+#[test]
+fn every_entry_point_reads_one_config_file() {
+    let dir = std::env::temp_dir().join(format!("huddle-cli-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, db) = (dir.join("config.toml"), dir.join("board.db"));
+    std::fs::write(&file, format!("db = '{}'\nend_of_day = \"09:15\"\n", db.display())).unwrap();
+    // no SCRUM_DB: the board comes from the config file, as it does for the hooks and the terminal board
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env_remove("SCRUM_DB").env("HUDDLE_CONFIG", &file).current_dir(&dir).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (ok, out, _) = run(&["add", "Ship it", "--status", "doing", "--due", "2026-11-02"]);
+    assert!(ok, "{out}");
+    let t: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(t["due"], "Mon 2 Nov, 09:15"); // end_of_day from the config
+    assert!(db.exists());
+    assert!(run(&["hook", "session"]).1.contains("Ship it")); // the session hook sees the same board
+    let (_, out, _) = run(&["config"]);
+    let c: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((c["file_exists"].as_bool(), c["file_from"].as_str()), (Some(true), Some("HUDDLE_CONFIG")));
+    assert_eq!((c["settings"]["db"]["value"].as_str(), c["settings"]["db"]["from"].as_str()), (Some(db.to_str().unwrap()), Some("config")));
+    assert_eq!(c["settings"]["end_of_day"], serde_json::json!({ "value": "09:15", "from": "config" }));
+    assert_eq!(c["settings"]["focus_minutes"], serde_json::json!({ "value": 25, "from": "default" }));
+    assert_eq!(run(&["config", "path"]).1.trim(), file.to_str().unwrap());
+    // a mistake stops every command with the file and line, but `config path` still answers
+    std::fs::write(&file, "theme = \"blue\"\n").unwrap();
+    let (ok, _, err) = run(&["list"]);
+    assert!(!ok && err.contains("config.toml: line 1: theme must be one of dark, light, mono"), "{err}");
+    assert!(run(&["config", "path"]).0);
+    // init writes a commented file once, and leaves an existing one alone
+    std::fs::remove_file(&file).unwrap();
+    let (ok, out, _) = run(&["config", "init"]);
+    assert!(ok && out.contains("\"created\":true"), "{out}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("# focus_minutes = 25"));
+    let (ok, out, err) = run(&["config", "init"]);
+    assert!(ok && out.contains("\"created\":false") && err.contains("already exists"), "{out}{err}");
+    assert!(!run(&["config", "bogus"]).0);
+    let _ = std::fs::remove_dir_all(&dir);
 }

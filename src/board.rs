@@ -70,25 +70,33 @@ pub fn err<T>(msg: impl Into<String>) -> Result<T> {
 // ---------- db ----------
 
 pub fn db_file() -> Result<String> {
-    db_file_from(|k| env::var_os(k))
+    db_source().map(|(f, _)| f)
 }
 
-/// The board file from SCRUM_DB, XDG_DATA_HOME, HOME or USERPROFILE. With none of them it fails rather than
-/// fall back to a path relative to the current folder, which would quietly start a second board.
-fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<String> {
+/// The board file and what chose it: "SCRUM_DB", "config" or "default".
+pub fn db_source() -> Result<(String, &'static str)> {
+    db_file_from(|k| env::var_os(k), crate::config::get().db.as_deref())
+}
+
+/// The board file from SCRUM_DB, the config file's `db`, XDG_DATA_HOME, HOME or USERPROFILE. With none of them it
+/// fails rather than fall back to a path relative to the current folder, which would quietly start a second board.
+fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option<&str>) -> Result<(String, &'static str)> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     if let Some(f) = var("SCRUM_DB") {
-        return Ok(f.to_string_lossy().into());
+        return Ok((f.to_string_lossy().into(), "SCRUM_DB"));
+    }
+    if let Some(f) = config {
+        return Ok((f.into(), "config"));
     }
     // XDG_DATA_HOME must be absolute to count, as the XDG spec says
     let data = match var("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         Some(d) => d,
         None => match var("HOME").or_else(|| var("USERPROFILE")) {
             Some(home) => PathBuf::from(home).join(".local/share"),
-            None => return err("can't find the board: set HOME (or USERPROFILE on Windows), or SCRUM_DB to the board file"),
+            None => return err("can't find the board: set HOME (or USERPROFILE on Windows), db in the config file, or SCRUM_DB"),
         },
     };
-    Ok(data.join("huddle/scrum.db").to_string_lossy().into())
+    Ok((data.join("huddle/scrum.db").to_string_lossy().into(), "default"))
 }
 
 // Append-only: never edit a shipped migration, add a new one.
@@ -568,8 +576,14 @@ fn parent_ref(db: &Connection, r: &str, child: Option<i64>) -> Result<Option<i64
 }
 
 /// When a repeating task is due next, after `from`: keeps the time of day, and never lands in the past. A monthly
-/// repeat falls on `day` of the month (the 31st stays the 31st, or the month's last day when it is shorter).
+/// repeat falls on `day` of the month (the 31st stays the 31st, or the month's last day when it is shorter). A
+/// "weekdays" repeat lands on the configured workdays.
 pub fn next_due(rule: &str, from: i64, now: i64, day: Option<u32>) -> i64 {
+    next_due_in(rule, from, now, day, &crate::config::get().workdays)
+}
+
+/// next_due, with "weekdays" meaning the days in `workdays` (Monday first).
+pub fn next_due_in(rule: &str, from: i64, now: i64, day: Option<u32>, workdays: &[bool; 7]) -> i64 {
     use chrono::{DateTime, Datelike, Duration as D, NaiveDate};
     let mut t = DateTime::from_timestamp_millis(from).unwrap_or_default().with_timezone(&chrono::Local).naive_local();
     let day = day.unwrap_or(t.day());
@@ -578,7 +592,11 @@ pub fn next_due(rule: &str, from: i64, now: i64, day: Option<u32>) -> i64 {
             "daily" => t + D::days(1),
             "weekdays" => {
                 let mut n = t + D::days(1);
-                while n.weekday().num_days_from_monday() >= 5 {
+                // at most a week ahead: the config always has at least one workday
+                for _ in 0..7 {
+                    if workdays[n.weekday().num_days_from_monday() as usize] {
+                        break;
+                    }
                     n += D::days(1);
                 }
                 n
@@ -1366,9 +1384,14 @@ pub fn project_stats(db: &Connection, since: i64) -> Result<Vec<ProjectStat>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Workdays in a row, back from today, with at least one task done. Weekends neither count nor break it, a quiet
-/// today doesn't break it, and there is no cap.
+/// Workdays in a row, back from today, with at least one task done. Days off neither count nor break it, a quiet
+/// today doesn't break it, and there is no cap. Workdays come from the config file (Mon–Fri by default).
 fn streak(db: &Connection, now: i64) -> Result<u64> {
+    streak_in(db, now, &crate::config::get().workdays)
+}
+
+fn streak_in(db: &Connection, now: i64, workdays: &[bool; 7]) -> Result<u64> {
+    let work = |day: i64| crate::time::is_workday_in(day, workdays);
     let mut days = std::collections::HashSet::new();
     for at in
         db.prepare("SELECT done_at FROM tasks WHERE deleted_at IS NULL AND done_at IS NOT NULL AND done_at < ?1")?.query_map([next_day(now)], |r| r.get::<_, i64>(0))?
@@ -1380,8 +1403,8 @@ fn streak(db: &Connection, now: i64) -> Result<u64> {
     let (mut n, mut day) = (0, today);
     while day >= oldest {
         if days.contains(&day) {
-            n += u64::from(!crate::time::is_weekend(day));
-        } else if day != today && !crate::time::is_weekend(day) {
+            n += u64::from(work(day));
+        } else if day != today && work(day) {
             break;
         }
         day = start_of_day(day - 1);
@@ -2121,13 +2144,28 @@ mod tests {
     #[test]
     fn no_home_is_an_error_not_a_relative_path() {
         use std::ffi::OsString;
-        let with = |vars: &'static [(&'static str, &'static str)]| db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)));
+        let with_config = |vars: &'static [(&'static str, &'static str)], config: Option<&str>| {
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config).map(|(f, _)| f)
+        };
+        let with = |vars| with_config(vars, None);
         assert!(with(&[]).unwrap_err().0.contains("HOME"));
         assert!(with(&[("HOME", "")]).is_err());
         assert!(with(&[("XDG_DATA_HOME", "relative/data")]).is_err()); // a relative XDG_DATA_HOME doesn't count
         assert_eq!(with(&[("SCRUM_DB", "board.db")]).unwrap(), "board.db"); // asked for by name: fine
         let home = with(&[("USERPROFILE", "/u/me")]).unwrap();
         assert!(Path::new(&home).starts_with("/u/me") && home.ends_with("scrum.db"), "{home}");
+    }
+
+    #[test]
+    fn the_config_file_chooses_the_board_unless_scrum_db_is_set() {
+        use std::ffi::OsString;
+        let with = |vars: &'static [(&'static str, &'static str)], config: Option<&str>| {
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config)
+        };
+        assert_eq!(with(&[("HOME", "/u/me")], Some("/b/mine.db")).unwrap(), ("/b/mine.db".to_string(), "config"));
+        assert_eq!(with(&[], Some("/b/mine.db")).unwrap(), ("/b/mine.db".to_string(), "config")); // no HOME needed
+        assert_eq!(with(&[("SCRUM_DB", "/b/env.db")], Some("/b/mine.db")).unwrap(), ("/b/env.db".to_string(), "SCRUM_DB"));
+        assert_eq!(with(&[("HOME", "/u/me")], None).unwrap().1, "default");
     }
 
     #[test]
@@ -2287,7 +2325,7 @@ mod tests {
         let mut workdays = 0;
         for _ in 0..100 {
             add(&db, "Win", Some("done"), None, day + 10 * 3_600_000);
-            workdays += u64::from(!crate::time::is_weekend(day));
+            workdays += u64::from(crate::time::is_workday_in(day, &crate::config::get().workdays));
             day = start_of_day(day - 1);
         }
         assert_eq!(report(&db, "today", now).unwrap()["streak_days"], workdays);
@@ -2373,5 +2411,24 @@ mod tests {
         assert_eq!(to("done").next, Some(copy));
         let total: i64 = db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)).unwrap();
         assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn a_configured_work_week_drives_weekday_repeats_and_the_streak() {
+        let sun_to_thu = [true, true, true, true, false, false, true];
+        let thu = at("2026-10-29T18:00");
+        // a "weekdays" repeat done on Thursday comes back on Sunday, not Friday
+        assert_eq!(next_due_in("weekdays", thu, thu, None, &sun_to_thu), at("2026-11-01T18:00"));
+        assert_eq!(next_due_in("weekdays", thu, thu, None, &[true, true, true, true, true, false, false]), at("2026-10-30T18:00"));
+        let only_sat = [false, false, false, false, false, true, false];
+        assert_eq!(next_due_in("weekdays", thu, thu, None, &only_sat), at("2026-10-31T18:00"));
+        // done Sun 25, Mon 26 and Wed 28 Oct; Tue 27 quiet. Today is Sat 31: Fri and Sat are days off.
+        let db = db();
+        for d in ["2026-10-25T10:00", "2026-10-26T10:00", "2026-10-28T10:00", "2026-10-29T10:00"] {
+            add(&db, "Win", Some("done"), None, at(d));
+        }
+        let sat = at("2026-10-31T12:00");
+        assert_eq!(streak_in(&db, sat, &sun_to_thu).unwrap(), 2); // Wed, Thu; the quiet Tuesday breaks it
+        assert_eq!(streak_in(&db, sat, &[true; 7]).unwrap(), 0); // with every day a workday, quiet Friday breaks it
     }
 }

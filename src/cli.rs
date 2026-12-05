@@ -39,8 +39,11 @@ pub fn usage() -> String {
   project list
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
+  config                       the settings in force (board file, workdays, end of day, focus length, theme, colours, intro)
+                               and where each came from; `config path` prints the config file, `config init` writes a
+                               commented one if there is none
 Titles, names, note text and paths with spaces go in quotes ("Fix the login") or after -- (add --due fri -- Fix the login).
-dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w"##,
+dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w (no time means end_of_day, 18:00)"##,
         board::db_file().unwrap_or_else(|e| e.0),
         board::STATUSES.join(", ")
     )
@@ -199,6 +202,32 @@ fn paged(v: Value, name: &str, with_total: bool) -> Out {
         Out::JsonNote(list, format!("huddle: showing {name} {}-{next} of {total}; add --offset {next} for more, or --with-total for the count as JSON", offset + 1))
     } else {
         Out::Json(list)
+    }
+}
+
+/// `huddle config [path|init]`: needs no board, and works when the config file has a mistake in it (it says what).
+pub fn config(args: &[String]) -> Result<Out> {
+    let a = parse(args)?;
+    if a.opt.contains_key("help") {
+        return Ok(Out::Text(usage()));
+    }
+    let sub = a.pos.get(1).map(String::as_str);
+    let words = if sub.is_some() { 2 } else { 1 };
+    let what = a.pos[..words].join(" ");
+    check(&a, &Spec { words, args: (0, 0), text: false, opts: &[] }, &what)?;
+    let (file, _) = crate::config::path_from(|k| std::env::var_os(k), cfg!(windows))?;
+    match sub {
+        None => {
+            let c = crate::config::init()?;
+            Ok(Out::Json(c.view(board::db_source())))
+        }
+        Some("path") => Ok(Out::Text(file.to_string_lossy().into())),
+        Some("init") => {
+            let created = crate::config::init_file(&file)?;
+            let v = serde_json::json!({ "file": file.to_string_lossy(), "created": created });
+            Ok(if created { Out::Json(v) } else { Out::JsonNote(v, format!("huddle: {} already exists; left it as it is", file.display())) })
+        }
+        Some(s) => err(format!("config: unknown \"{s}\"; use config, config path or config init\n\n{}", usage())),
     }
 }
 
