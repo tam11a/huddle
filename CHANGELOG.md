@@ -1,6 +1,6 @@
 # Changelog
 
-Every release of huddle, newest first. The version is set in one place (`Cargo.toml`; `scripts/set-version.sh` copies it to `Cargo.lock` and the plugin manifest), and each release gets a section here before it is tagged ([releasing](docs/releasing.md)). The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+Every release of huddle, newest first. The version is set in one place (`Cargo.toml`; `scripts/set-version.sh` copies it to `Cargo.lock`, the plugin manifest and the README badge), and each release gets a section here before it is tagged ([releasing](docs/releasing.md)). The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
@@ -31,12 +31,20 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - `D` shows the last 7 days of done work.
   - Urgent and high show as `U` and `H` and overdue dates get `!`, so nothing depends on colour alone. ([#7])
 - **CI:** fmt, clippy and the tests on Linux, macOS and Windows; a lint table; rustfmt settings; a check that the plugin version matches the crate. ([#3])
+  - `dist generate --check` keeps the release workflow in step with `dist-workspace.toml`, actionlint checks every workflow, and the README's version badge is checked and set by `scripts/set-version.sh`. ([#15])
+- **`huddle --version`.** `--help`, `-h` and `help` no longer open or create a board. ([#15])
 
 ### Changed
 
 - **The CLI refuses** stray words and short options (such as `-p`) instead of adding them to a title. ([#9])
 - **Stand-ups:** `git` calls time out after 5 s a repo, commits are read once per `facts`, and the board's stand-up no longer freezes the screen. ([#9])
 - **Priority keys:** `-` lowers priority, and `p`/`+` raise it without wrapping round. ([#7])
+- **Interfaces** (re-audit IC-1 to IC-14; things Claude or a script may notice): ([#15])
+  - MCP tools refuse an argument their schema doesn't list (`state`, `due_date`) with an error naming the ones they take, and change nothing; every schema sets `additionalProperties: false`, and `update_task` lists `status` and `reason`.
+  - The MCP server no longer offers protocol 2025-03-26 (it requires batches); a client asking for it gets 2024-11-05.
+  - `"none"` and `""` clear project, due, sprint, points, parent and repeats everywhere, and `none` can't be a project slug. A blocked reason with any other status is refused rather than stored or dropped.
+  - A mistake in `theme`, `colors`, `intro` or `focus_minutes` is a warning on stderr for the CLI, the MCP server and the hooks, which carry on; only the terminal board waits for it to be fixed.
+  - `project add` no longer writes into a hooks folder the repo tracks (husky's `.husky/`): it prints the line to add, which does nothing where huddle isn't installed.
 
 ### Fixed
 
@@ -69,6 +77,12 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - Light theme text reaches 4.5:1 contrast, and in 16 colours its greys stay readable and the selection shows.
   - Focus ends when its timer is stopped elsewhere; the same message twice shows again; a failed reload keeps the board.
   - The list and header fit narrow screens, the prompt cursor steps over accents and emoji whole, `E` and `f` work on the task page, and help gives the focus length. ([#14])
+- **Interfaces** (re-audit IC-1 to IC-14):
+  - A hook ending in `exit $?`, `exit 1` or any other `exit` gets the line before it; a hook whose end can't be read is left alone with the line to add, never reported as installed.
+  - The commit hook no longer prints cmd.exe's "is not recognized" on Windows when huddle isn't installed.
+  - `export --format md|csv`, the session summary (blocked reasons too) and error messages drop control characters, through one sanitiser.
+  - A line of invalid UTF-8 gets a parse error instead of stopping the MCP server; `huddle mcp <x>` names the stray argument.
+  - The docs no longer call the repo private, SKILL.md installs prebuilt binaries first and matches the tool schemas, and the README no longer miscounts dependencies. ([#15])
 
 ## [0.7.0] - 2026-11-01 (not tagged)
 
@@ -88,3 +102,4 @@ The first version in Rust: one `huddle` binary with a terminal board, a CLI that
 [#12]: https://github.com/tam11a/huddle/pull/12
 [#13]: https://github.com/tam11a/huddle/pull/13
 [#14]: https://github.com/tam11a/huddle/pull/14
+[#15]: https://github.com/tam11a/huddle/pull/15

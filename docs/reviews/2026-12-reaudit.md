@@ -1,6 +1,6 @@
 # Re-audit, December 2026
 
-A third pass over huddle at commit `de4a1f9`, after the [code audit](2026-12-audit.md) fixes landed, found **41 new issues**: 0 high, 18 medium or low-medium, 23 low. None of them can panic. The worst ones fail to open a new board when several sessions start at once, bring back a stale repeat copy, let a merge double the board, and let terminal control characters or unknown arguments through.
+A third pass over huddle at commit `de4a1f9`, after the [code audit](2026-12-audit.md) fixes landed, found **41 new issues**: 0 high, 18 medium or low-medium, 23 low. None of them can panic, and all 41 are now fixed, each with a test or a CI check. The worst ones fail to open a new board when several sessions start at once, bring back a stale repeat copy, let a merge double the board, and let terminal control characters or unknown arguments through.
 
 Part of the [huddle documentation](../README.md). This adds to the [first review](2026-12-review.md) and the [code audit](2026-12-audit.md); nothing here repeats them.
 
@@ -16,7 +16,7 @@ Each finding says whether it was **reproduced** (seen happen), or **traced** (fo
 
 ## Fix first
 
-DA-1 to DA-13 and TB-1 to TB-14 are fixed, each with a test. The IC findings are open.
+DA-1 to DA-13, TB-1 to TB-14 and IC-1 to IC-14 are fixed, each with a test or a CI check.
 
 | # | Finding | Where |
 |---|---|---|
@@ -68,20 +68,20 @@ DA-1 to DA-13 and TB-1 to TB-14 are fixed, each with a test. The IC findings are
 
 | ID | Finding | Where | Severity | Confidence |
 |---|---|---|---|---|
-| IC-1 | A hook line appended after a trailing `exit $?` or `exit 1` never runs, but huddle reports success | `hooks.rs:189-195` | Medium | Reproduced |
-| IC-2 | MCP tools silently ignore unknown or misplaced arguments (`update_task {"state":"done"}`, `add_task {"due_date":"fri"}`) | `mcp.rs:258-261` | Medium | Reproduced |
-| IC-3 | The docs say the repo is private, but it is public | `README.md:97-100`, `docs/releasing.md:57-58`, `technical-requirements.md:194` (TR-REL-1) | Medium | Traced |
-| IC-4 | huddle writes into an in-repo hooks folder that is usually committed (`.husky/post-commit`), spreading the line to teammates and printing cmd.exe errors on machines without huddle | `hooks.rs:204-214` | Medium | Traced |
-| IC-5 | Control characters reach the terminal through `export --format md|csv` to stdout, and the session summary doesn't strip them from blocked reasons | `cli.rs:362-377`, `hooks.rs:261` | Medium | Reproduced |
-| IC-6 | Clearing fields is inconsistent: project `"none"` fails, while due `""` silently clears | `mcp.rs:406` | Low-medium | Reproduced |
-| IC-7 | A `blocked_reason` given with `--reason` is stored on a task that isn't blocked | `cli.rs:295`, `mcp.rs:284` | Low | Reproduced |
-| IC-8 | Protocol 2025-03-26 is accepted but its batches are refused, though that version requires batch support | `mcp.rs:9`, `76` | Low | Traced |
-| IC-9 | One line of invalid UTF-8 stops the MCP server | `mcp.rs:42` | Low | Reproduced |
-| IC-10 | `huddle --help` opens or creates the board; a config error that only matters to the terminal board (`theme = "x"`) stops `--help`, the session hook and the MCP server; there's no `--version` | `main.rs:18-27` | Low | Reproduced |
-| IC-11 | `huddle mcp <anything>` says unknown command "mcp" | `main.rs:24` | Low | Reproduced |
-| IC-12 | SKILL.md's install route, `update_task --status/--reason` against the schema, and `sprint close <id|current>` disagree with the code and docs | `skills/scrum/SKILL.md` | Low | Traced |
-| IC-13 | The README's version badge is hard-coded and not updated by `scripts/set-version.sh`; the README says four dependencies, `Cargo.toml` has six | `README.md`, `scripts/set-version.sh` | Low | Traced |
-| IC-14 | CI never runs `dist generate --check`, so the release workflow can drift from `dist-workspace.toml` | `.github/workflows/` | Low | Traced |
+| IC-1 | **Fixed:** a closing `exit` of any kind (`exit $?`, `exit 1`, `exit "$status"`) gets the line just before it; a hook whose end can't be read safely (`exec`, an `exit` or `return` after other commands on the last line, a line that carries on, an unfinished here-document) is left alone and the answer gives the exact line, so nothing is reported installed that wouldn't run. Was: A hook line appended after a trailing `exit $?` or `exit 1` never runs, but huddle reports success | `hooks.rs:189-195` | Medium | Reproduced |
+| IC-2 | **Fixed:** an argument the tool's schema doesn't list is a tool error naming it and the ones the tool takes, and nothing changes; every `inputSchema` sets `additionalProperties: false`. `update_task`'s schema now lists `status` and `reason`, which it always took. Was: MCP tools silently ignore unknown or misplaced arguments (`update_task {"state":"done"}`, `add_task {"due_date":"fri"}`) | `mcp.rs:258-261` | Medium | Reproduced |
+| IC-3 | **Fixed:** README, `docs/releasing.md` and TR-REL-1 no longer say the repo is private or that installing needs a login or `CARGO_NET_GIT_FETCH_WITH_CLI`; the ARM runner note says the runner is free for public repos and what to do when it has no capacity. Was: The docs say the repo is private, but it is public | `README.md:97-100`, `docs/releasing.md:57-58`, `technical-requirements.md:194` (TR-REL-1) | Medium | Traced |
+| IC-4 | **Fixed:** huddle writes only to `.git/hooks`, or a `core.hooksPath` inside the git folder or ignored by git; a tracked or trackable one such as `.husky/` is left alone, and the answer says why and gives the line to add (to `.husky/post-commit` for husky). That shared line does nothing and prints nothing where huddle isn't installed, and both lines ask `where /q huddle.cmd` first, so cmd.exe never prints "is not recognized". Was: huddle writes into an in-repo hooks folder that is usually committed (`.husky/post-commit`), spreading the line to teammates and printing cmd.exe errors on machines without huddle | `hooks.rs:204-214` | Medium | Traced |
+| IC-5 | **Fixed:** one sanitiser, `board::printable`, takes control characters out of titles, descriptions, blocked reasons, tags, sprint names and paths in `export --format md\|csv` (stdout or `--out`; a CSV cell keeps `\n` and `\t`), the session summary (blocked reasons too), the commit hook's lines and error messages. Was: Control characters reach the terminal through `export --format md|csv` to stdout, and the session summary doesn't strip them from blocked reasons | `cli.rs:362-377`, `hooks.rs:261` | Medium | Reproduced |
+| IC-6 | **Fixed:** `"none"` (any case) and `""` clear project, due, sprint, points, parent and repeats, when adding and updating, through the CLI and MCP alike; `none` can't be a project slug; the schemas and SKILL.md say so. Was: Clearing fields is inconsistent: project `"none"` fails, while due `""` silently clears | `mcp.rs:406` | Low-medium | Reproduced |
+| IC-7 | **Fixed:** a reason given with any status but blocked (or to a task that isn't blocked) is refused with a message saying so; the board's undo sends a reason back only to a blocked status. Was: A `blocked_reason` given with `--reason` is stored on a task that isn't blocked | `cli.rs:295`, `mcp.rs:284` | Low | Reproduced |
+| IC-8 | **Fixed:** 2025-03-26 is no longer offered, since it requires batches; a client asking for it (or any unknown version) gets the newest supported version older than its own, here 2024-11-05. Was: Protocol 2025-03-26 is accepted but its batches are refused, though that version requires batch support | `mcp.rs:9`, `76` | Low | Traced |
+| IC-9 | **Fixed:** lines are read as bytes; one that isn't UTF-8 gets a −32700 parse error with `id: null`, and the server reads on. Was: One line of invalid UTF-8 stops the MCP server | `mcp.rs:42` | Low | Reproduced |
+| IC-10 | **Fixed:** `--help`, `-h`, `help` and the new `--version` print without opening or creating a board, even with a broken config file; a mistake in `theme`, `colors`, `intro` or `focus_minutes` is a warning on stderr for the CLI, MCP server and hooks (and listed by `huddle config`), and only the terminal board refuses to open; a bad `db` still stops everything. Was: `huddle --help` opens or creates the board; a config error that only matters to the terminal board (`theme = "x"`) stops `--help`, the session hook and the MCP server; there's no `--version` | `main.rs:18-27` | Low | Reproduced |
+| IC-11 | **Fixed:** `huddle mcp <x>` says "mcp takes no arguments, got "x""; `huddle mcp --help` prints the usage. Was: `huddle mcp <anything>` says unknown command "mcp" | `main.rs:24` | Low | Reproduced |
+| IC-12 | **Fixed:** SKILL.md gives the prebuilt-binary install first, then `cargo install`; its `update_task` row names every schema argument (a test holds it to the schema); `sprint close <id\|current>`; the rest of the table was checked against the code. Was: SKILL.md's install route, `update_task --status/--reason` against the schema, and `sprint close <id|current>` disagree with the code and docs | `skills/scrum/SKILL.md` | Low | Traced |
+| IC-13 | **Fixed:** `scripts/set-version.sh` writes the README badge and `--check` (CI) compares it, as does a test in `tests/versions.rs`; `docs/releasing.md` says so; the README no longer counts dependencies and TR's dependency table lists all six. Was: The README's version badge is hard-coded and not updated by `scripts/set-version.sh`; the README says four dependencies, `Cargo.toml` has six | `README.md`, `scripts/set-version.sh` | Low | Traced |
+| IC-14 | **Fixed:** CI installs the cargo-dist version `dist-workspace.toml` pins (cached) and runs `dist generate --check`, and runs actionlint 1.7.12 with shellcheck on every workflow. Was: CI never runs `dist generate --check`, so the release workflow can drift from `dist-workspace.toml` | `.github/workflows/` | Low | Traced |
 
 **Checked and sound:** no panics from the new import, export and backup code; SQL still always uses bound parameters; the config parser refuses unknown keys and tables.
 
@@ -89,5 +89,5 @@ DA-1 to DA-13 and TB-1 to TB-14 are fixed, each with a test. The IC findings are
 
 1. **Data safety:** DA-1, DA-2, DA-3, DA-5, DA-8. Done: these stop failed opens, stale copies and doubled boards.
 2. **Paths and files:** DA-4, DA-7, DA-9, DA-10, DA-12, DA-13, DA-6, DA-11. Done, each with a test.
-3. **Interfaces:** IC-1, IC-2, IC-5, IC-4, then IC-6 to IC-14. These stop silent failures Claude and the user can't see.
-4. **Terminal board:** TB-1, TB-2 (with DA-5), TB-3, TB-4, then TB-5 to TB-14.
+3. **Interfaces:** IC-1, IC-2, IC-5, IC-4, then IC-6 to IC-14. Done: these stop silent failures Claude and the user can't see.
+4. **Terminal board:** TB-1, TB-2 (with DA-5), TB-3, TB-4, then TB-5 to TB-14. Done.
