@@ -2919,7 +2919,9 @@ mod tests {
         add(&db, "Keep me", None, None, now);
         let b = backup(&db, None, now).unwrap();
         let file = PathBuf::from(b["file"].as_str().unwrap());
-        assert_eq!(file, dir.join(format!("scrum-backup-{}.db", crate::time::stamp(now))));
+        // next to the board, which SQLite names by its real path (/private/var on macOS for /var)
+        assert_eq!(file.file_name().unwrap().to_string_lossy(), format!("scrum-backup-{}.db", crate::time::stamp(now)));
+        assert_eq!(fs::canonicalize(file.parent().unwrap()).unwrap(), fs::canonicalize(&dir).unwrap());
         assert_eq!(b["tasks"], 1);
         assert_eq!(get_task(&open_db(&file.to_string_lossy()).unwrap(), 1).unwrap().title, "Keep me");
         assert!(backup(&db, None, now).unwrap_err().0.contains("already exists"));
