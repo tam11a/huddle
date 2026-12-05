@@ -1,6 +1,6 @@
 # Functional requirements
 
-huddle meets 38 of the 55 functional requirements below in full and 7 in part; 10 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets 40 of the 55 functional requirements below in full and 5 in part; 10 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
@@ -15,9 +15,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Facts and reports](#facts-and-reports) | 2 | 0 | 1 |
 | [MCP server](#mcp-server) | 4 | 0 | 1 |
 | [CLI](#cli) | 4 | 0 | 0 |
-| [Terminal board](#terminal-board) | 6 | 2 | 0 |
+| [Terminal board](#terminal-board) | 8 | 0 | 0 |
 | [Hooks](#hooks) | 1 | 0 | 1 |
-| **Total** | **38** | **7** | **10** |
+| **Total** | **40** | **5** | **10** |
 
 ## Tasks
 
@@ -113,14 +113,14 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-TUI-1 | Show one column per status with a card per task (priority, id, title, due date coloured by urgency, blocker, points, subtasks, time, repeat, project, tags); done shows only today's | Done | `ui.rs:222` |
-| FR-TUI-2 | Edit from the keyboard: move, done, block and unblock, add, title, description, project, due, points, tags, priority, delete with confirmation, one-step undo. **Gap:** priority only goes up | Partial | `tui.rs:321` |
+| FR-TUI-1 | Show one column per status with a card per task (priority, id, title, due date coloured by urgency, blocker, points, subtasks, time, repeat, project, tags); done shows today's, or the last 7 days (`D`). Priority shows as a letter (U, H) and overdue dates as "!", so neither needs colour | Done | `ui.rs:360` |
+| FR-TUI-2 | Edit from the keyboard: move, done, block and unblock, add, title, description, project, due, points, tags, priority, delete with confirmation, priority up (`p`, `+`) and down (`-`), one-step undo that puts back only the fields it changed | Done | `tui.rs:621` |
 | FR-TUI-3 | Filter by text as you type and by project; switch to a single list view | Done | `tui.rs:140` |
-| FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24; a panel that can't fit everything says how much more there is ("↓ 3 more") | Done | `ui.rs:441` |
-| FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:380`, `ui.rs:565` |
-| FR-TUI-6 | Run a 25-minute focus timer on the selected task that records its time. **Gap:** timers started elsewhere don't show | Partial | `tui.rs:385` |
+| FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24; a panel that can't fit everything says how much more there is ("↓ 3 more") | Done | `ui.rs:479` |
+| FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:440`, `ui.rs:603` |
+| FR-TUI-6 | Run a 25-minute focus timer on the selected task that records its time. The header shows any running timer, wherever it was started; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
 | FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear | Done | `tui.rs:437` |
-| FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, history); fold columns on screens under 90 columns; edit prompts at a cursor (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:141`, `tui.rs:404`, `ui.rs:274` |
+| FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, history); fold columns on screens under 90 columns; edit prompts at a cursor (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:185`, `tui.rs:464`, `ui.rs:305` |
 
 ### Terminal board keys
 
@@ -130,12 +130,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | `d` | done | `b` | block (asks the reason) or unblock |
 | `a` | add to this column | `e` / `E` | edit title / description |
 | `o` | set project | `t` | set due date |
-| `p` | raise priority (wraps) | `n` / `g` | story points / tags |
+| `p` / `+`, `-` | raise, lower priority | `n` / `g` | story points / tags |
 | `x` | delete (asks) | `u` | undo the last change |
 | `/` | search as you type | `P` | cycle one project at a time |
 | `tab` | columns ↔ list | `esc` | clear filters |
 | `f` | 25-minute focus, or stop it | `s` / `r` / `S` | stand-up / report / sprint |
-| `?` | help | `q`, ctrl-c | quit |
+| `D` | done: today or the last 7 days | `?` | help and recent errors |
+| `q`, ctrl-c | quit (stops a focus timer) | | |
 | `enter` | open the task page | click, wheel | pick a task, scroll |
 | On a screen: j k, ↑ ↓, PgUp PgDn | scroll | g G, Home End | top or end; `q` or `esc` closes |
 | In a prompt: ← →, Home End | move the cursor | Delete, ctrl-w, ctrl-u | delete a character, a word, everything |
