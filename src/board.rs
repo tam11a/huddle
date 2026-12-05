@@ -44,13 +44,26 @@ pub fn err<T>(msg: impl Into<String>) -> Result<T> {
 
 // ---------- db ----------
 
-pub fn db_file() -> String {
-    if let Some(f) = env::var("SCRUM_DB").ok().filter(|f| !f.is_empty()) {
-        return f;
+pub fn db_file() -> Result<String> {
+    db_file_from(|k| env::var_os(k))
+}
+
+/// The board file from SCRUM_DB, XDG_DATA_HOME, HOME or USERPROFILE. With none of them it fails rather than
+/// fall back to a path relative to the current folder, which would quietly start a second board.
+fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<String> {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    if let Some(f) = var("SCRUM_DB") {
+        return Ok(f.to_string_lossy().into());
     }
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
-    data.join("huddle/scrum.db").to_string_lossy().into()
+    // XDG_DATA_HOME must be absolute to count, as the XDG spec says
+    let data = match var("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(d) => d,
+        None => match var("HOME").or_else(|| var("USERPROFILE")) {
+            Some(home) => PathBuf::from(home).join(".local/share"),
+            None => return err("can't find the board: set HOME (or USERPROFILE on Windows), or SCRUM_DB to the board file"),
+        },
+    };
+    Ok(data.join("huddle/scrum.db").to_string_lossy().into())
 }
 
 // Append-only: never edit a shipped migration, add a new one.
@@ -1516,5 +1529,17 @@ mod tests {
         assert_eq!(titles(&t["due_today"]), ["Due today"]);
         assert_eq!(t["blocked"][0]["blocked_reason"], "no access");
         assert_eq!(t["last_report"]["text"], "Mon: login shipped");
+    }
+
+    #[test]
+    fn no_home_is_an_error_not_a_relative_path() {
+        use std::ffi::OsString;
+        let with = |vars: &'static [(&'static str, &'static str)]| db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)));
+        assert!(with(&[]).unwrap_err().0.contains("HOME"));
+        assert!(with(&[("HOME", "")]).is_err());
+        assert!(with(&[("XDG_DATA_HOME", "relative/data")]).is_err()); // a relative XDG_DATA_HOME doesn't count
+        assert_eq!(with(&[("SCRUM_DB", "board.db")]).unwrap(), "board.db"); // asked for by name: fine
+        let home = with(&[("USERPROFILE", "/u/me")]).unwrap();
+        assert!(Path::new(&home).starts_with("/u/me") && home.ends_with("scrum.db"), "{home}");
     }
 }

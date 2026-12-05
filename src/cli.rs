@@ -33,7 +33,7 @@ pub fn usage() -> String {
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
 dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, +2h"##,
-        board::db_file(),
+        board::db_file().unwrap_or_else(|e| e.0),
         board::STATUSES.join(", ")
     )
 }

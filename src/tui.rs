@@ -506,7 +506,7 @@ fn key_name(e: &KeyEvent) -> String {
 }
 
 pub fn main() -> Result<()> {
-    let file = board::db_file();
+    let file = board::db_file()?;
     let db = board::open_db(&file)?;
     let mut s = State::new();
     s.intro = Some(Instant::now());
