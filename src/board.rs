@@ -169,12 +169,59 @@ pub fn open_db(file: &str) -> Result<Connection> {
         fs::create_dir_all(dir)?;
     }
     let db = Connection::open(file)?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    for (v, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-        tx(&db, || Ok(db.execute_batch(&format!("{sql}\nPRAGMA user_version = {};", v + 1))?))?;
+    // the timeout first, so a second process switching a new board to WAL at the same moment waits instead of failing
+    db.busy_timeout(Duration::from_secs(5))?;
+    // switching to WAL needs the file to itself, and SQLite skips the busy handler where waiting could deadlock, so a
+    // board opened by several processes at once retries for as long as the timeout would have waited
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)) {
+            Err(e) if is_busy(&e) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            r => {
+                r?;
+                break;
+            }
+        }
     }
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    migrate(&db)?;
     Ok(db)
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+}
+
+/// Brings the board up to the newest schema, one migration per transaction. The version is read again inside each
+/// write transaction, so when several processes open a new or older board at once, each migration runs exactly once
+/// and the others see it done. A board from a newer huddle is refused rather than written with an older schema.
+fn migrate(db: &Connection) -> Result<()> {
+    let known = MIGRATIONS.len() as i64;
+    let newer = |v: i64| Error::invalid(format!("this board was made by a newer huddle (schema {v}; this huddle knows up to {known}); upgrade huddle"));
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > known {
+        return Err(newer(version));
+    }
+    if version == known {
+        return Ok(());
+    }
+    loop {
+        let done = tx(db, || {
+            let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if v > known {
+                return Err(newer(v));
+            }
+            if v == known {
+                return Ok(true);
+            }
+            let Some(sql) = usize::try_from(v).ok().and_then(|i| MIGRATIONS.get(i)) else { return Err(newer(v)) };
+            db.execute_batch(&format!("{sql}\nPRAGMA user_version = {};", v + 1))?;
+            Ok(false)
+        })?;
+        if done {
+            return Ok(());
+        }
+    }
 }
 
 /// Runs `f` in a write transaction; inside one already (one board call made of others), it joins that one.
@@ -2481,6 +2528,63 @@ mod tests {
         for ext in ["", "-wal", "-shm"] {
             let _ = fs::remove_file(format!("{}{ext}", file.to_string_lossy()));
         }
+    }
+
+    fn remove_board(file: &Path) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{ext}", file.to_string_lossy()));
+        }
+    }
+
+    /// Opens `file` from `n` threads at the same moment, each with its own connection, as several sessions would.
+    fn open_at_once(file: &Path, n: usize) -> Vec<Result<i64>> {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (start, file) = (start.clone(), file.to_string_lossy().into_owned());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let db = open_db(&file)?;
+                    Ok(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    #[test]
+    fn many_sessions_opening_a_new_or_older_board_at_once_all_succeed() {
+        let known = MIGRATIONS.len() as i64;
+        for round in 0..10 {
+            let file = env::temp_dir().join(format!("huddle-race-{}-{round}.db", std::process::id()));
+            remove_board(&file);
+            if round % 2 == 1 {
+                // an older board: only migration 1, as huddle 0.6 left it
+                let old = Connection::open(&file).unwrap();
+                old.execute_batch(&format!("{}\nPRAGMA user_version = 1;", MIGRATIONS[0])).unwrap();
+            }
+            for r in open_at_once(&file, 8) {
+                assert_eq!(r.map_err(|e| e.0).unwrap(), known, "round {round}");
+            }
+            remove_board(&file);
+        }
+    }
+
+    #[test]
+    fn a_board_from_a_newer_huddle_is_refused_untouched() {
+        let file = env::temp_dir().join(format!("huddle-newer-{}.db", std::process::id()));
+        remove_board(&file);
+        let newer = MIGRATIONS.len() as i64 + 1;
+        {
+            let db = open_db(&file.to_string_lossy()).unwrap();
+            db.execute_batch(&format!("PRAGMA user_version = {newer};")).unwrap();
+        }
+        let e = open_db(&file.to_string_lossy()).unwrap_err().0;
+        assert!(e.contains(&format!("newer huddle (schema {newer}")) && e.contains("upgrade huddle"), "{e}");
+        let check = Connection::open(&file).unwrap();
+        assert_eq!(check.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), newer);
+        drop(check);
+        remove_board(&file);
     }
 
     #[test]
