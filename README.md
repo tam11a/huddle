@@ -59,6 +59,7 @@ The reasoning and trade-offs behind each one are in [design decisions](docs/arch
 ## What's in the repo
 
 ```text
+.github/          CI: fmt, clippy and tests on Linux, macOS and Windows
 .claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
 brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
@@ -66,7 +67,8 @@ hooks/            SessionStart hook that shows Claude what's in flight
 skills/scrum/     the skill: the tools, rules and rituals Claude follows
 src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks
 tests/            end-to-end tests of the built binary
-Cargo.toml        crate manifest: version, four dependencies, release profile
+Cargo.toml        crate manifest: version, four dependencies, lints, release profile
+rustfmt.toml      formatting settings for cargo fmt
 ```
 
 ## Quick start
@@ -129,6 +131,7 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle project add <slug>` | Registers the current repo and installs its post-commit hook |
 | `cargo build --release` | Builds the release binary |
 | `cargo test` | Runs the unit tests and the end-to-end tests |
+| `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
 
 The commands print JSON, which is what Claude reads; only `--help` and the hooks print plain text. Three things to know:
 
@@ -139,6 +142,7 @@ The commands print JSON, which is what Claude reads; only `--help` and the hooks
 ## How we work
 
 - **Docs move with the code:** change a requirement's status in the same commit that ships or removes the behaviour ([docs guide](docs/README.md#keeping-these-documents-current)).
+- **CI must pass:** every push to `main` and every pull request runs fmt, clippy and the tests on Linux, macOS and Windows.
 - **IDs are never reused:** new requirements go at the end of their area.
 - **New tables, tools, commands or hooks** update the technical requirements, data model or architecture in the same commit.
 - **Design choices get an ADR** at the end of [decisions.md](docs/architecture/decisions.md).
