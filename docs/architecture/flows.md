@@ -82,10 +82,10 @@ sequenceDiagram
 
     U->>G: git commit -m "Fix the payment webhook, fixes #12"
     G->>H: post-commit hook (cwd = repo)
-    H->>G: git rev-parse --show-toplevel
+    H->>G: git rev-parse --show-toplevel, --git-common-dir
     H->>B: list_projects()
-    Note over H: find the project whose path is this repo's top folder
-    alt repo not registered
+    Note over H: find the project whose path is this checkout's top folder or the main checkout
+    alt repo not registered, or not a new commit (git reflog -1)
         H-->>G: exit quietly
     else registered as "web"
         H->>G: git log -1 --format=%B and %h
@@ -106,9 +106,13 @@ sequenceDiagram
 | `Start on #12` | backlog or todo → doing; other statuses unchanged |
 | `fixes #12` / `closes #12` / `done #12` | → done, unless already done |
 | `fixes #12, #13 and #14` | all three → done |
-| `#12` when task 12 belongs to another project | nothing |
+| `#12` when task 12 belongs to another project, or to none | nothing |
+| `Add search (#45)` (GitHub's squash suffix) | nothing |
+| `#12` inside a link or backticks | nothing |
+| `git commit --amend`, `git rebase`, `git cherry-pick` | nothing (the reflog says it isn't a new commit) |
+| A commit in a linked worktree of the repo | the same as in the main checkout |
 
-The hook line ends in `|| true`, so a failure never blocks the commit, and is also never reported.
+A bare `#45` that means a GitHub issue still moves task 45 if it is in this project. The hook line runs `huddle` or `huddle.cmd`; if neither runs, it prints `huddle: no tasks moved …` to stderr. It never blocks the commit.
 
 ## 4. A Claude Code session starts
 
@@ -119,7 +123,7 @@ sequenceDiagram
     participant B as board.rs
     participant G as git
 
-    CC->>H: SessionStart (cwd = project folder, 10 s timeout)
+    CC->>H: SessionStart (cwd = project folder, 10 s timeout; `startup` added for a new session)
     H->>B: list_tasks(open)
     H->>G: git rev-parse --show-toplevel
     H->>B: list_projects()
@@ -131,7 +135,7 @@ sequenceDiagram
     Note over CC: the text is added to Claude's context
 ```
 
-If the folder is a git repo that isn't registered, the summary tells Claude to offer, once, to register it.
+Each line names at most 5 tasks, then "and N more"; the whole summary stays near 2,000 characters, and the count is every open task. If the folder is a git repo that isn't registered, a new session's summary tells Claude to offer, once, to register it; resume, clear and compact don't repeat it.
 
 ## 5. A key press on the terminal board
 

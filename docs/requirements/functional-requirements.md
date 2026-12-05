@@ -1,6 +1,6 @@
 # Functional requirements
 
-huddle 0.7.0 meets 31 of the 55 functional requirements below in full and 13 in part; 11 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle 0.7.0 meets 32 of the 55 functional requirements below in full and 12 in part; 11 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
@@ -8,7 +8,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | [Tasks](#tasks) | 4 | 5 | 3 |
 | [Workflow](#workflow) | 4 | 0 | 0 |
-| [Projects and git](#projects-and-git) | 3 | 1 | 1 |
+| [Projects and git](#projects-and-git) | 4 | 0 | 1 |
 | [Notes](#notes) | 2 | 0 | 1 |
 | [Sprints](#sprints) | 2 | 2 | 1 |
 | [Time](#time) | 3 | 0 | 1 |
@@ -17,7 +17,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [CLI](#cli) | 3 | 1 | 0 |
 | [Terminal board](#terminal-board) | 3 | 4 | 1 |
 | [Hooks](#hooks) | 1 | 0 | 1 |
-| **Total** | **31** | **13** | **11** |
+| **Total** | **32** | **12** | **11** |
 
 ## Tasks
 
@@ -49,9 +49,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-PROJ-1 | Register a project by slug (a–z, 0–9, `.`, `_`, `-`) and repo path; registering again updates the path | Done | `board.rs:285` |
-| FR-PROJ-2 | On registration, install a post-commit hook that respects `core.hooksPath`, appends to an existing hook and can be skipped (`--no-hook`) | Done | `hooks.rs:71` |
-| FR-PROJ-3 | After a commit, start tasks named as `#12` (from backlog or todo) and finish tasks after a closing word (`fixes #12, #13`), only within that repo's project. **Gap:** no Windows fallback, and failures are hidden | Partial | `hooks.rs:50` |
+| FR-PROJ-1 | Register a project by slug (a–z, 0–9, `.`, `_`, `-`) and repo path, stored as the repo's top folder (the main checkout for a worktree) from any subfolder. Moving a slug to another folder needs `--replace`; a folder already registered under another slug is refused, naming it | Done | `board.rs:292`, `hooks.rs:285` |
+| FR-PROJ-2 | On registration, install a post-commit hook that respects `core.hooksPath` (husky's `.husky/_` means `.husky/post-commit`), adds one line to an existing sh hook and can be skipped (`--no-hook`). A hooks folder outside the repo, a hook in another language or one ending in `exec` is left alone, and the result names the line to add | Done | `hooks.rs:202` |
+| FR-PROJ-3 | After a new commit (not an amend, rebase or cherry-pick), in the repo or any of its worktrees, start tasks named as `#12` (from backlog or todo) and finish tasks after a closing word (`fixes #12, #13`), only within that repo's project; tasks with no project never move. A GitHub `(#45)` squash suffix, links and code spans are skipped; a bare `#45` meaning a GitHub issue can still match. The hook runs `huddle` or `huddle.cmd` and says on stderr when nothing moved, without blocking the commit | Done | `hooks.rs:142` |
 | FR-PROJ-4 | Include the user's own commits (by each repo's `user.email`) from every registered project in stand-up facts | Done | `board.rs:1003` |
 | FR-PROJ-5 | Move tasks from branch names and pull-request events (opened → review, merged → done); link without moving on `refs #12` | Planned | — |
 
@@ -141,5 +141,5 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-HOOK-1 | At Claude Code session start, print what is doing, blocked, in review and overdue and whether the folder is a huddle project; print nothing when there is nothing to say | Done | `hooks.rs:99` |
+| FR-HOOK-1 | At Claude Code session start, print what is doing, blocked, in review and overdue (at most 5 tasks a line, about 2,000 characters in all, with the true open count) and whether the folder is a huddle project; offer to register an unregistered repo only on a new session, not on resume, clear or compact; print nothing when there is nothing to say | Done | `hooks.rs:250` |
 | FR-HOOK-2 | Catch work a session did with no task moved (Stop hook) and mirror Claude Code's own task list (TaskCreated, TaskCompleted) | Planned | — |

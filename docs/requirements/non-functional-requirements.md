@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle 0.7.0 meets 18 of 32 quality requirements in full and 9 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest are packaging and usability on small terminals. The performance targets are proposed and have not been measured.
+huddle 0.7.0 meets 19 of 32 quality requirements in full and 8 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest are packaging and usability on small terminals. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -9,13 +9,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Privacy](#privacy) | 2 | 1 | 0 |
 | [Reliability](#reliability) | 4 | 0 | 2 |
 | [Performance](#performance) | 2 | 2 | 0 |
-| [Portability](#portability) | 1 | 1 | 1 |
+| [Portability](#portability) | 2 | 0 | 1 |
 | [Usability](#usability) | 1 | 1 | 1 |
 | [Accessibility](#accessibility) | 1 | 1 | 1 |
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 2 | 1 | 0 |
-| **Total** | **18** | **9** | **5** |
+| **Total** | **19** | **8** | **5** |
 
 ## Privacy
 
@@ -49,7 +49,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
-| NFR-PORT-1 | Run on Linux, macOS and Windows. **Gap:** the session hook falls back to `huddle.cmd`, the commit hook doesn't | Partial | `hooks/hooks.json`, `hooks.rs:11` |
+| NFR-PORT-1 | Run on Linux, macOS and Windows. The session hook's command runs in sh, Git Bash or PowerShell; the commit hook finds `huddle` or `huddle.cmd` in Git for Windows' sh | Done | `hooks/hooks.json`, `hooks.rs:14`; CI on all three |
 | NFR-PORT-2 | Store times as UTC epoch milliseconds and read days in local time, safe across daylight-saving changes | Done | `time.rs:15` |
 | NFR-PORT-3 | Let the user set the work week, end-of-day time and focus length | Planned | Fixed today: Sat–Sun weekend, 18:00, 25 min |
 
@@ -83,7 +83,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
 | NFR-SEC-1 | Pass every value to SQL as a bound parameter; build statements only from fixed column names | Done | `board.rs:599` |
-| NFR-SEC-2 | Never overwrite a user's existing git hook; append one line, once | Done | `hooks.rs:80` |
+| NFR-SEC-2 | Never overwrite a user's existing git hook; add one line, once, and only to a sh hook it can run in; never edit a hooks folder other repos share | Done | `hooks.rs:181` |
 | NFR-SEC-3 | Make Claude ask before changing more than one task. **Gap:** a rule in the skill and MCP instructions, not enforced in code | Partial | `SKILL.md`, `mcp.rs:10` |
 
 ## Compatibility

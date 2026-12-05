@@ -61,7 +61,7 @@ Adding a dependency needs a reason that the standard library and these four can'
 | `update <id>` | `--title --due --priority --project --desc --delete --restore --sprint --points --parent --every --tags` | task |
 | `list` | `--status --project --query --due-before --sprint --tag --parent` | task[] (max 50) |
 | `note "<text>"` | `--kind --task --project` | `{id, kind, saved}` |
-| `project add <slug> [path]` | `--no-hook` | `{slug, path, hook}` |
+| `project add <slug> [path]` | `--no-hook`, `--replace` | `{slug, path, hook}` |
 | `project list` | — | `{slug, path}[]` |
 | `sprint add "<name>"` | `--project --start --end --goal` | sprint detail |
 | `sprint list` | `--all` | sprint summary[] |
@@ -119,7 +119,7 @@ Keys appear in this order; optional keys are left out when empty.
 | `update_task` | `id` | `title, due, priority, project, description, delete, restore, sprint, points, parent, repeats, tags` | |
 | `list_tasks` | — | `status, project, query, due_before, sprint, tag, parent` | yes |
 | `add_note` | `content` | `kind, task, project` | |
-| `add_project` | `slug` | `path, hook` | |
+| `add_project` | `slug` | `path, hook, replace` | |
 | `list_projects` | — | — | yes |
 | `facts` | `period` | — | yes |
 | `report` | — | `period` | yes |
@@ -134,11 +134,11 @@ Keys appear in this order; optional keys are left out when empty.
 
 | ID | Requirement | Status |
 |---|---|---|
-| TR-HOOK-1 | `project add` writes `huddle hook commit \|\| true` to the repo's `post-commit` hook: in `core.hooksPath` if set, else `git rev-parse --git-path hooks`; a new hook file starts `#!/bin/sh` and is made executable on Unix | Done |
-| TR-HOOK-2 | `huddle hook commit` reads the last commit (`git log -1`) in the current folder, finds the registered project whose path is the repo's top folder, and moves only that project's tasks | Done |
-| TR-HOOK-3 | Commit references: `#<n>` anywhere; a closing word (fix, fixes, fixed, close, closes, closed, resolve, resolves, resolved, done) applies to the references that follow it, continued by `and` and commas | Done |
-| TR-HOOK-4 | `huddle hook session` prints at most a few lines of plain text to stdout and nothing when there is nothing to report; `hooks/hooks.json` runs it with a 10 s timeout and falls back to `huddle.cmd` | Done |
-| TR-HOOK-5 | The commit hook falls back to `huddle.cmd` and records failures somewhere the user can see | Planned |
+| TR-HOOK-1 | `project add` finds the top folder with `git rev-parse --show-toplevel` and writes one line to its `post-commit` hook: in `git config --type=path core.hooksPath` if set (relative to the top folder; `.husky/_` means `.husky/`), else `git rev-parse --git-path hooks` run from the top folder. A hooks path outside the repo and its git folder is skipped. An existing hook gets the line only if it has no `#!` or runs sh, bash, zsh or dash, and doesn't end in `exec`; the line goes before a closing `exit 0`. A new hook file starts `#!/bin/sh` and is made executable on Unix | Done |
+| TR-HOOK-2 | `huddle hook commit` acts only when `git reflog -1 --format=%gs` starts with `commit:`, `commit (initial):` or `commit (merge):`. It reads the last commit (`git log -1`), finds the registered project whose path is the checkout's top folder or the main checkout (the parent of `git rev-parse --git-common-dir`), and moves only that project's tasks | Done |
+| TR-HOOK-3 | Commit references: `#<n>` anywhere except a trailing `(#<n>)` on the subject line, inside a URL or inside backticks; a closing word (fix, fixes, fixed, close, closes, closed, resolve, resolves, resolved, done) applies to the references that follow it, continued by `and` and commas. Titles are printed without control characters | Done |
+| TR-HOOK-4 | `huddle hook session [startup]` prints at most 5 tasks a line and about 2,000 characters of plain text to stdout, and nothing when there is nothing to report. `hooks/hooks.json` runs `huddle hook session startup` on the `startup` matcher and `huddle hook session` on `resume\|clear\|compact\|fork`, with a 10 s timeout and no `shell` field, so the same command runs in sh, Git Bash or PowerShell; a failure shows as a non-blocking hook notice | Done |
+| TR-HOOK-5 | The commit hook's line runs `huddle`, else `huddle.cmd` through `cmd.exe /c` with MSYS path conversion off, and prints `huddle: no tasks moved …` to stderr when that fails; it never fails the commit | Done |
 
 ## Dates and times
 
