@@ -70,6 +70,9 @@ pub struct Prompt {
 }
 
 pub struct State {
+    /// The selected task's id. The cursor positions below follow it, so a re-sort, a refresh or a change made
+    /// by Claude never moves the selection onto another task.
+    pub sel: Option<i64>,
     pub col: usize,
     pub rows: Vec<i64>,
     pub prompt: Option<Prompt>,
@@ -101,6 +104,7 @@ impl State {
     pub fn new() -> Self {
         let t = Instant::now();
         State {
+            sel: None,
             col: 2,
             rows: vec![0; STATUSES.len()],
             prompt: None,
@@ -154,8 +158,21 @@ pub fn listed(cols: &[Vec<Task>]) -> Vec<Task> {
     [2, 4, 3, 1, 0, 5].iter().flat_map(|&i| cols[i].iter().cloned()).collect()
 }
 
-/// The selected task, in whichever view is showing.
+/// The selected task, in whichever view is showing. The cursor first moves to wherever the selected task is now;
+/// when it's gone (deleted, filtered out, done on an earlier day) the task under the cursor becomes the selection.
 pub fn selected(s: &mut State, cols: &[Vec<Task>]) -> Option<Task> {
+    let found = s.sel.is_some_and(|id| place(s, cols, id));
+    let t = at_cursor(s, cols);
+    // while a search is being typed it may hide the selection for a moment: keep it, so esc brings it back
+    let searching = s.prompt.as_ref().is_some_and(|p| matches!(p.action, Action::Search));
+    if found || !searching {
+        s.sel = t.as_ref().map(|t| t.id);
+    }
+    t
+}
+
+/// The task under the cursor, clamping the cursor to the board.
+fn at_cursor(s: &mut State, cols: &[Vec<Task>]) -> Option<Task> {
     if s.list {
         let l = listed(cols);
         s.list_row = s.list_row.min(l.len() as i64 - 1).max(0);
@@ -165,17 +182,22 @@ pub fn selected(s: &mut State, cols: &[Vec<Task>]) -> Option<Task> {
     }
 }
 
-fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
-    let cols = shown(&load_board(db, now)?, s);
+/// Moves both cursors (columns and list) onto a task; false when it isn't shown.
+fn place(s: &mut State, cols: &[Vec<Task>], id: i64) -> bool {
     for (c, col) in cols.iter().enumerate() {
         if let Some(r) = col.iter().position(|t| t.id == id) {
             s.col = c;
             s.rows[c] = r as i64;
         }
     }
-    if let Some(r) = listed(&cols).iter().position(|t| t.id == id) {
-        s.list_row = r as i64;
-    }
+    let Some(r) = listed(cols).iter().position(|t| t.id == id) else { return false };
+    s.list_row = r as i64;
+    true
+}
+
+fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
+    s.sel = Some(id);
+    place(s, &shown(&load_board(db, now)?, s), id);
     Ok(())
 }
 
@@ -310,7 +332,11 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
         Action::Tags(id) => change(s, db, id, &Patch { tags: Some(v), ..Default::default() }, if v.is_empty() { "tags cleared" } else { "tags set" }, false, now),
         Action::Description(id) => change(s, db, id, &Patch { description: Some(v), ..Default::default() }, "description saved", false, now),
         Action::Project(id) => change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v.is_empty() { "project cleared" } else { "project set" }, false, now),
-        Action::Block(id) => change(s, db, id, &Patch { status: Some("blocked"), blocked_reason: Some(v), ..Default::default() }, "→ blocked", false, now),
+        Action::Block(id) => {
+            change(s, db, id, &Patch { status: Some("blocked"), blocked_reason: Some(v), ..Default::default() }, "→ blocked", false, now)?;
+            s.sel = None; // like done: keep the cursor in this column
+            Ok(())
+        }
         Action::Title(id) => change(s, db, id, &Patch { title: Some(v), ..Default::default() }, "renamed", false, now),
         Action::Due(_) if v.is_empty() => Ok(()),
         Action::Due(id) => change(s, db, id, &Patch { due: Some(v), ..Default::default() }, "due date set", false, now),
@@ -362,13 +388,20 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         _ => {
             let Some(t) = t else { return Ok(()) }; // the rest act on the selected task
+            let mut stay = false; // done, block and unblock move the task away: keep the cursor in this column
             let i = FLOW.iter().position(|f| *f == if t.status == "blocked" { "doing" } else { &t.status }).unwrap_or(0);
             let to = |st| Patch { status: Some(st), ..Default::default() };
             match k {
                 "<" if i > 0 => change(s, db, t.id, &to(FLOW[i - 1]), &format!("→ {}", FLOW[i - 1]), true, now)?,
                 ">" if i + 1 < FLOW.len() => change(s, db, t.id, &to(FLOW[i + 1]), &format!("→ {}", FLOW[i + 1]), true, now)?,
-                "d" => change(s, db, t.id, &to("done"), "→ done", false, now)?,
-                "b" if t.status == "blocked" => change(s, db, t.id, &to("doing"), "unblocked", false, now)?,
+                "d" => {
+                    change(s, db, t.id, &to("done"), "→ done", false, now)?;
+                    stay = true;
+                }
+                "b" if t.status == "blocked" => {
+                    change(s, db, t.id, &to("doing"), "unblocked", false, now)?;
+                    stay = true;
+                }
                 "b" => ask(s, "Blocked on", "", Action::Block(t.id)),
                 "e" => ask(s, "Title", &t.title, Action::Title(t.id)),
                 "E" => ask(s, "Description", &t.description, Action::Description(t.id)),
@@ -398,14 +431,26 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                 }
                 _ => {}
             }
+            if stay {
+                s.sel = None; // the next task in this column comes up under the cursor
+            }
         }
+    }
+    if matches!(k, "left" | "h" | "right" | "l" | "up" | "k" | "down" | "j") {
+        s.sel = at_cursor(s, &cols).map(|t| t.id); // the cursor moved: select what's under it now
     }
     Ok(())
 }
 
 fn key_name(e: &KeyEvent) -> String {
+    let (ctrl, alt) = (e.modifiers.contains(KeyModifiers::CONTROL), e.modifiers.contains(KeyModifiers::ALT));
     match e.code {
-        KeyCode::Char('c') if e.modifiers.contains(KeyModifiers::CONTROL) => "\x03".into(),
+        // caps lock on Windows sends ctrl-c as 'C'
+        KeyCode::Char('c' | 'C') if ctrl && !alt => "\x03".into(),
+        // Windows reports AltGr as ctrl+alt: those are typed characters like @ or €
+        KeyCode::Char(c) if ctrl && alt => c.into(),
+        // any other ctrl or alt letter would otherwise act as the plain key: ctrl-d marking a task done
+        KeyCode::Char(_) if ctrl || alt => String::new(),
         KeyCode::Char(c) => c.into(),
         KeyCode::Left => "left".into(),
         KeyCode::Right => "right".into(),
@@ -579,6 +624,70 @@ mod tests {
         assert!(has(&lines, "burndown") && has(&lines, "Ship checkout") && has(&lines, "#1 Card form"));
         keys(&mut s, &db, &["q"]);
         assert!(s.sprint_view.is_none() && !s.quit);
+    }
+
+    #[test]
+    fn ctrl_and_alt_letters_do_nothing_but_ctrl_c_quits() {
+        let key = |c, m| key_name(&KeyEvent::new(KeyCode::Char(c), m));
+        assert_eq!(key('d', KeyModifiers::CONTROL), "");
+        assert_eq!(key('x', KeyModifiers::ALT), "");
+        assert_eq!(key('c', KeyModifiers::CONTROL), "\x03");
+        assert_eq!(key('C', KeyModifiers::CONTROL | KeyModifiers::SHIFT), "\x03"); // caps lock on Windows
+        assert_eq!(key('@', KeyModifiers::CONTROL | KeyModifiers::ALT), "@"); // AltGr on Windows
+        assert_eq!(key('D', KeyModifiers::SHIFT), "D");
+    }
+
+    #[test]
+    fn a_reprioritised_task_keeps_the_cursor() {
+        let db = board::open_db(":memory:").unwrap();
+        let add = |title| board::add_task(&db, &NewTask { title, status: Some("doing"), ..Default::default() }, now()).unwrap();
+        add("A");
+        add("B");
+        let mut s = State::new(); // doing column
+        keys(&mut s, &db, &["down", "p", "p"]); // raising B re-sorts it above A
+        let prio = |id| board::get_task(&db, id).unwrap().priority;
+        assert_eq!((prio(1), prio(2)), (2, 0));
+    }
+
+    #[test]
+    fn a_task_added_elsewhere_does_not_steal_the_cursor() {
+        let db = board::open_db(":memory:").unwrap();
+        let add = |title, priority| board::add_task(&db, &NewTask { title, status: Some("doing"), priority, ..Default::default() }, now()).unwrap();
+        add("A", None);
+        add("B", None);
+        let mut s = State::new();
+        keys(&mut s, &db, &["down"]); // B, as last drawn
+        screen(&mut s, &load_board(&db, now()).unwrap(), now());
+        add("Urgent from Claude", Some("urgent")); // lands above B before the next key
+        keys(&mut s, &db, &["d"]);
+        let status = |id| board::get_task(&db, id).unwrap().status;
+        assert_eq!((status(2).as_str(), status(3).as_str()), ("done", "doing"));
+    }
+
+    #[test]
+    fn a_search_that_hides_the_selection_gives_it_back_on_escape() {
+        let db = board::open_db(":memory:").unwrap();
+        let add = |title| board::add_task(&db, &NewTask { title, status: Some("doing"), ..Default::default() }, now()).unwrap();
+        add("Alpha");
+        add("Beta");
+        let mut s = State::new();
+        keys(&mut s, &db, &["down"]); // Beta
+        keys(&mut s, &db, &["/", "A", "l"]);
+        screen(&mut s, &load_board(&db, now()).unwrap(), now()); // drawn while only Alpha shows
+        keys(&mut s, &db, &["escape", "d"]);
+        let status = |id| board::get_task(&db, id).unwrap().status;
+        assert_eq!((status(1).as_str(), status(2).as_str()), ("doing", "done"));
+    }
+
+    #[test]
+    fn tab_keeps_the_same_task_selected() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Doing thing", status: Some("doing"), ..Default::default() }, now()).unwrap();
+        board::add_task(&db, &NewTask { title: "Todo thing", status: Some("todo"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["left", "tab", "d"]); // select the todo task, switch to the list, mark done
+        assert_eq!(board::get_task(&db, 2).unwrap().status, "done");
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
     }
 
     #[test]
