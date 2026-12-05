@@ -92,6 +92,13 @@ fn every_entry_point_reads_one_config_file() {
     let t: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(t["due"], "Mon 2 Nov, 09:15"); // end_of_day from the config
     assert!(db.exists());
+    // a repeat with no due date: its next copy is due at end_of_day too, not a hard-coded 18:00
+    assert!(run(&["add", "Stretch", "--every", "daily"]).0);
+    let (ok, out, err) = run(&["move", "2", "done"]);
+    assert!(ok, "{err}");
+    let next = serde_json::from_str::<serde_json::Value>(&out).unwrap()["next"].as_str().unwrap().to_string();
+    let (_, out, _) = run(&["show", &next]);
+    assert!(out.contains(", 09:15\""), "{out}");
     assert!(run(&["hook", "session"]).1.contains("Ship it")); // the session hook sees the same board
     let (_, out, _) = run(&["config"]);
     let c: serde_json::Value = serde_json::from_str(&out).unwrap();

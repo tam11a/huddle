@@ -740,38 +740,54 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
 
 /// Finishing a repeating task makes its next copy: same details, parent and sprint, back in todo, due at the next turn
 /// of its rule. If the task's sprint has closed, the copy goes in the current sprint, or none. Finishing it again after
-/// it was reopened gives back the copy made the first time instead of making a second one.
+/// it was reopened brings back the copy made the first time instead of making a second one, rebuilt from the task as
+/// it is now (its rule, title, sprint and tags may have changed meanwhile) with a due date that is never in the past.
+/// A task with no due date repeats from today at the configured end of day.
 fn repeat(db: &Connection, t: &Task, now: i64) -> Result<i64> {
     let earlier: Option<(i64, Option<i64>)> =
         db.query_row("SELECT id, deleted_at FROM tasks WHERE repeat_of = ?1 ORDER BY id DESC LIMIT 1", [t.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    match earlier {
+    let reuse = match earlier {
         Some((id, None)) => return Ok(id),
-        Some((id, Some(_))) if withdrawn(db, id)? => {
-            db.execute("UPDATE tasks SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now])?;
-            log_event(db, "task.restore", Some(id), json!({ "fields": ["deleted_at"], "auto": format!("{} finished again", fmt_id(t.id)) }), now)?;
-            return Ok(id);
-        }
-        _ => {}
-    }
+        Some((id, Some(_))) if withdrawn(db, id)? => Some(id),
+        _ => None,
+    };
     let (project, sprint_closed, day): (Option<i64>, bool, Option<u32>) = db.query_row(
         "SELECT t.project_id, COALESCE(s.closed_at IS NOT NULL, 0), t.recur_day FROM tasks t LEFT JOIN sprints s ON s.id = t.sprint_id WHERE t.id = ?1",
         [t.id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let sprint = if sprint_closed { current_sprint(db, project, now).ok() } else { t.sprint_id };
-    let from = t.due_at.unwrap_or_else(|| start_of_day(now) + 18 * 3_600_000);
+    let from = t.due_at.unwrap_or_else(|| crate::time::at_time_on(now, crate::config::get().end_of_day));
     let day = day.unwrap_or_else(|| crate::time::day_of_month(from));
     let due = next_due(t.recur.as_deref().unwrap_or("daily"), from, now, Some(day));
-    db.execute(
-        "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, points, recur, sprint_id, repeat_of, recur_day, parent_id)
-         SELECT project_id, title, description, 'todo', priority, ?2, ?3, ?3, points, recur, ?4, id, ?5,
-             (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL)
-         FROM tasks t WHERE id = ?1",
-        params![t.id, due, now, sprint, day],
-    )?;
-    let id = db.last_insert_rowid();
+    let id = match reuse {
+        Some(id) => {
+            db.execute(
+                "UPDATE tasks SET (project_id, title, description, status, priority, due_at, updated_at, points, recur, sprint_id, recur_day, parent_id,
+                     blocked_reason, done_at, deleted_at) =
+                 (SELECT project_id, title, description, 'todo', priority, ?2, ?3, points, recur, ?4, ?5,
+                     (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL), NULL, NULL, NULL
+                  FROM tasks t WHERE t.id = ?1)
+                 WHERE id = ?6",
+                params![t.id, due, now, sprint, day, id],
+            )?;
+            log_event(db, "task.restore", Some(id), json!({ "fields": ["deleted_at", "due_at"], "auto": format!("{} finished again", fmt_id(t.id)) }), now)?;
+            id
+        }
+        None => {
+            db.execute(
+                "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, points, recur, sprint_id, repeat_of, recur_day, parent_id)
+                 SELECT project_id, title, description, 'todo', priority, ?2, ?3, ?3, points, recur, ?4, id, ?5,
+                     (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL)
+                 FROM tasks t WHERE id = ?1",
+                params![t.id, due, now, sprint, day],
+            )?;
+            let id = db.last_insert_rowid();
+            log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id) }), now)?;
+            id
+        }
+    };
     set_tags(db, id, &t.tags)?;
-    log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id) }), now)?;
     Ok(id)
 }
 
@@ -850,13 +866,24 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
         if let Some(pr) = p.priority.filter(|x| !x.is_empty()) {
             put("priority", Sql::Integer(parse_priority(pr)?));
         }
-        if let Some(d) = p.due {
-            let due = if d.is_empty() || d == "none" { None } else { Some(parse_when(d, now)?) };
-            if due != cur.due_at {
-                put("due_at", due.map_or(Sql::Null, Sql::Integer));
-                // a due date set by hand is the day a monthly repeat keeps
-                put("recur_day", due.map_or(Sql::Null, |d| Sql::Integer(crate::time::day_of_month(d).into())));
-            }
+        let new_due = match p.due {
+            Some(d) => Some(if d.is_empty() || d == "none" { None } else { Some(parse_when(d, now)?) }),
+            None => None,
+        };
+        if let Some(due) = new_due.filter(|d| *d != cur.due_at) {
+            put("due_at", due.map_or(Sql::Null, Sql::Integer));
+        }
+        // The day a monthly repeat keeps is taken from the due date when the repeat is set, or when a task that doesn't
+        // repeat yet gets a due date. Moving one copy's due date (and moving it back, as an undo does) keeps the day,
+        // so a repeat on the 31st that lands on Feb 28 still comes back on Mar 31.
+        let day_of = |d: Option<i64>| d.map_or(Sql::Null, |d| Sql::Integer(crate::time::day_of_month(d).into()));
+        let recur_day: Option<i64> = db.query_row("SELECT recur_day FROM tasks WHERE id = ?1", [id], |r| r.get(0))?;
+        if p.recur.is_some_and(|r| !r.trim().is_empty()) {
+            put("recur_day", day_of(new_due.unwrap_or(cur.due_at)));
+        } else if let Some(due) = new_due.filter(|d| *d != cur.due_at)
+            && (cur.recur.is_none() || recur_day.is_none())
+        {
+            put("recur_day", day_of(due));
         }
         if let Some(pj) = p.project {
             put("project_id", project_id(db, Some(pj))?.map_or(Sql::Null, Sql::Integer));
@@ -2706,10 +2733,13 @@ mod tests {
             dues.push(get_task(&db, id).unwrap().due_at);
         }
         assert_eq!(dues, [Some(at("2027-02-28T18:00")), Some(at("2027-03-31T18:00")), Some(at("2027-04-30T18:00"))]);
-        // moving the due date by hand moves the day it keeps
+        // moving one copy's due date keeps the day; setting the repeat again with it moves the day
         update_task(&db, &id.to_string(), &Patch { due: Some("2027-05-15"), ..Default::default() }, at("2027-04-01T09:00")).unwrap();
         let next = update_task(&db, &id.to_string(), &Patch { status: Some("done"), ..Default::default() }, at("2027-05-15T09:00")).unwrap().next.unwrap();
-        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-06-15T18:00")));
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-06-30T18:00")));
+        update_task(&db, &next.to_string(), &Patch { due: Some("2027-06-15"), recur: Some("monthly"), ..Default::default() }, at("2027-06-01T09:00")).unwrap();
+        let next = update_task(&db, &next.to_string(), &Patch { status: Some("done"), ..Default::default() }, at("2027-06-15T09:00")).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-07-15T18:00")));
     }
 
     #[test]
@@ -2867,6 +2897,41 @@ mod tests {
         assert_eq!(to("done").next, Some(copy));
         let total: i64 = db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)).unwrap();
         assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn finishing_again_rebuilds_the_copy_from_the_task_as_it_is_now() {
+        let db = db();
+        let fri = at("2026-10-30T10:00");
+        add_task(&db, &NewTask { title: "Weekly sync", recur: Some("weekly"), due: Some("2026-10-30T09:00"), tags: Some("team"), ..Default::default() }, fri).unwrap();
+        let copy = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, fri).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, copy).unwrap().due_at, Some(at("2026-11-06T09:00")));
+        update_task(&db, "1", &Patch { status: Some("doing"), ..Default::default() }, fri).unwrap(); // the copy is withdrawn
+        // a fortnight later the task has a new title, rule, sprint and tags, and the old copy's due date is past
+        let later = at("2026-11-13T12:00");
+        add_sprint(&db, "S1", None, Some("2026-11-09"), Some("+14d"), None, later).unwrap();
+        let p = Patch { title: Some("Daily sync"), recur: Some("daily"), sprint: Some("1"), tags: Some("standup"), ..Default::default() };
+        update_task(&db, "1", &p, later).unwrap();
+        let again = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, later).unwrap().next.unwrap();
+        assert_eq!(again, copy); // the same copy, not a second one
+        let c = get_task(&db, copy).unwrap();
+        assert_eq!((c.title.as_str(), c.recur.as_deref(), c.status.as_str(), c.deleted_at), ("Daily sync", Some("daily"), "todo", None));
+        assert_eq!((c.sprint_id, c.tags.clone()), (get_task(&db, 1).unwrap().sprint_id, vec!["standup".to_string()]));
+        assert_eq!(c.due_at, Some(at("2026-11-14T09:00"))); // the next turn of the new rule, after now
+    }
+
+    #[test]
+    fn moving_a_monthly_copys_due_date_and_back_keeps_its_day() {
+        let db = db();
+        add_task(&db, &NewTask { title: "Pay rent", recur: Some("monthly"), due: Some("2027-01-31"), ..Default::default() }, at("2027-01-01T10:00")).unwrap();
+        let copy = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, at("2027-01-31T09:00")).unwrap().next.unwrap();
+        let feb28 = get_task(&db, copy).unwrap().due_at;
+        assert_eq!(feb28, Some(at("2027-02-28T18:00")));
+        let c = copy.to_string();
+        update_task(&db, &c, &Patch { due: Some("2027-03-03"), ..Default::default() }, at("2027-02-01T09:00")).unwrap();
+        update_task(&db, &c, &Patch { due: Some(&crate::time::fmt_local_iso(feb28.unwrap())), ..Default::default() }, at("2027-02-01T09:01")).unwrap(); // the undo
+        let next = update_task(&db, &c, &Patch { status: Some("done"), ..Default::default() }, at("2027-02-28T09:00")).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-03-31T18:00")));
     }
 
     #[test]

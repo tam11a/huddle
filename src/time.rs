@@ -38,6 +38,11 @@ pub fn start_of_day(ms: i64) -> i64 {
     at_local(local(ms).date_naive().and_time(NaiveTime::MIN))
 }
 
+/// The wall-clock time (hour, minute) on the local day of `ms`, safe across DST.
+pub fn at_time_on(ms: i64, (h, m): (u32, u32)) -> i64 {
+    at_local(local(ms).date_naive().and_hms_opt(h, m, 0).unwrap_or_default())
+}
+
 /// The next local midnight after `ms`, safe across DST.
 pub fn next_day(ms: i64) -> i64 {
     at_local((local(ms).date_naive() + Duration::days(1)).and_time(NaiveTime::MIN))
