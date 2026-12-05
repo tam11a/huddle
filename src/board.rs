@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
 
 pub const STATUSES: [&str; 6] = ["backlog", "todo", "doing", "review", "blocked", "done"];
@@ -1490,6 +1491,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
 
 // ---------- facts ----------
 
+#[derive(Clone, Debug)]
 pub struct Commit {
     pub project: String,
     pub hash: String,
@@ -1497,51 +1499,149 @@ pub struct Commit {
     pub at: i64,
 }
 
-/// Your commits in every registered project, using each repo's own user.email.
-// shortcut: git runs with no timeout, add one if a repo on a dead network mount ever hangs a stand-up
-pub fn commits(db: &Connection, from: i64, to: i64) -> Vec<Commit> {
-    let mut out = vec![];
-    for (slug, path) in list_projects(db).unwrap_or_default() {
-        let git = |args: &[&str]| {
-            let o = Command::new("git").arg("-C").arg(&path).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-        };
-        // project path gone, not a repo, or no email set: skip it rather than fail the stand-up
-        let Some(email) = git(&["config", "user.email"]) else { continue };
-        let Some(log) = git(&[
-            "log",
-            "--all",
-            "--no-merges",
-            &format!("--author={}", email.trim()),
-            &format!("--since={}", iso(from)),
-            &format!("--until={}", iso(to)),
-            "--format=%h%x09%ct%x09%s",
-        ]) else {
-            continue;
-        };
-        for line in log.lines() {
-            let mut part = line.splitn(3, '\t');
-            if let (Some(hash), Some(ct), Some(subject)) = (part.next(), part.next(), part.next()) {
-                out.push(Commit { project: slug.clone(), hash: hash.into(), subject: subject.into(), at: ct.parse::<i64>().unwrap_or(0) * 1000 });
+/// How long git may take in one repo before its commits are left out, so a dead network mount can't hang a stand-up.
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The user's commits in [from, to), read once and shared by every period that needs them, and what went wrong
+/// on the way (a repo git gave up on, git missing, the projects unreadable), so a stand-up can say so.
+#[derive(Clone, Debug, Default)]
+pub struct CommitLog {
+    pub commits: Vec<Commit>,
+    pub warnings: Vec<String>,
+}
+
+impl CommitLog {
+    fn latest_before(&self, from: i64, to: i64) -> Option<i64> {
+        self.commits.iter().map(|c| c.at).filter(|at| *at >= from && *at < to).max()
+    }
+}
+
+enum Ran {
+    Out(String),
+    Failed,
+    NoGit,
+    TimedOut,
+}
+
+/// Runs a command for at most `limit`; past that it is killed. Its output is read on another thread, so a full
+/// pipe can't stall it.
+fn run_for(cmd: &mut Command, limit: Duration) -> Ran {
+    let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ran::NoGit,
+        Err(_) => return Ran::Failed,
+    };
+    let out = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = vec![];
+        if let Some(mut o) = out {
+            let _ = std::io::Read::read_to_end(&mut o, &mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let buf = reader.join().unwrap_or_default();
+                return if status.success() { Ran::Out(String::from_utf8_lossy(&buf).into_owned()) } else { Ran::Failed };
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            waited => {
+                // the reader is left to finish on its own: a grandchild could keep the pipe open
+                let _ = child.kill();
+                let _ = child.wait();
+                return if waited.is_ok() { Ran::TimedOut } else { Ran::Failed };
             }
         }
     }
-    out.sort_by_key(|c| c.at);
-    out
+}
+
+/// Where the commits a period needs start: the whole lookback for last_workday, which has to find the day first.
+pub fn commit_span(period: &str, now: i64) -> i64 {
+    let today = start_of_day(now);
+    match period {
+        "today" => today,
+        "week" => add_days(today, -6),
+        _ => start_of_day(today - LOOKBACK_DAYS * DAY),
+    }
+}
+
+/// Your commits in each repo, using its own user.email; each repo gets `limit` for its git calls. Needs no
+/// database, so the board can run it on another thread.
+pub fn git_commits(repos: &[(String, String)], from: i64, to: i64, limit: Duration) -> CommitLog {
+    let mut log = CommitLog::default();
+    for (slug, path) in repos {
+        let started = Instant::now();
+        let git = |args: &[&str]| run_for(Command::new("git").arg("-C").arg(path).args(args).stdin(Stdio::null()), limit.saturating_sub(started.elapsed()));
+        let email = match git(&["config", "user.email"]) {
+            Ran::Out(e) => e,
+            Ran::NoGit => {
+                log.warnings.push("git isn't installed or isn't on PATH, so commits are left out".into());
+                break;
+            }
+            Ran::TimedOut => {
+                log.warnings.push(format!("git took over {} s in {slug} ({path}), so its commits are left out", limit.as_secs()));
+                continue;
+            }
+            // project path gone, not a repo, or no email set: skip it rather than fail the stand-up
+            Ran::Failed => continue,
+        };
+        let since = format!("--since={}", iso(from));
+        let until = format!("--until={}", iso(to));
+        let author = format!("--author={}", email.trim());
+        let out = match git(&["log", "--all", "--no-merges", &author, &since, &until, "--format=%h%x09%ct%x09%s"]) {
+            Ran::Out(o) => o,
+            Ran::TimedOut => {
+                log.warnings.push(format!("git took over {} s in {slug} ({path}), so its commits are left out", limit.as_secs()));
+                continue;
+            }
+            Ran::Failed | Ran::NoGit => continue,
+        };
+        for line in out.lines() {
+            let mut part = line.splitn(3, '\t');
+            if let (Some(hash), Some(ct), Some(subject)) = (part.next(), part.next(), part.next()) {
+                log.commits.push(Commit { project: slug.clone(), hash: hash.into(), subject: subject.into(), at: ct.parse::<i64>().unwrap_or(0) * 1000 });
+            }
+        }
+    }
+    log.commits.sort_by_key(|c| c.at);
+    log
+}
+
+/// Your commits in every registered project. A board that can't list its projects gives a warning, not silence.
+pub fn commits(db: &Connection, from: i64, to: i64) -> CommitLog {
+    match list_projects(db) {
+        Ok(repos) => git_commits(&repos, from, to, GIT_TIMEOUT),
+        Err(e) => CommitLog { warnings: vec![format!("couldn't read the registered projects ({e}), so commits are left out")], ..Default::default() },
+    }
 }
 
 /// The most recent day before today with any board activity or commits; yesterday if there's no history.
-pub fn last_workday(db: &Connection, now: i64) -> Result<(i64, i64)> {
+fn last_workday(db: &Connection, now: i64, log: &CommitLog) -> Result<(i64, i64)> {
     let today = start_of_day(now);
     let oldest = start_of_day(today - LOOKBACK_DAYS * DAY);
     let event: Option<i64> = db.query_row("SELECT MAX(created_at) FROM events WHERE created_at >= ?1 AND created_at < ?2", [oldest, today], |r| r.get(0))?;
-    let latest = commits(db, oldest, today).iter().map(|c| c.at).max().max(event);
+    let latest = log.latest_before(oldest, today).max(event);
     let from = start_of_day(latest.unwrap_or(today - 1));
     Ok((from, next_day(from)))
 }
 
-/// Everything a stand-up, plan, end-of-day or weekly review needs, as one JSON object.
+/// Everything a stand-up, plan, end-of-day or weekly review needs, as one JSON object. Runs git once.
 pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
+    if !PERIODS.contains(&period) {
+        return err(format!("period must be one of {}", PERIODS.join(", ")));
+    }
+    facts_from(db, period, now, &commits(db, commit_span(period, now), now))
+}
+
+/// The stand-up's two halves, last_workday and today, from one read of the commits.
+pub fn standup(db: &Connection, log: &CommitLog, now: i64) -> Result<(Value, Value)> {
+    Ok((facts_from(db, "last_workday", now, log)?, facts_from(db, "today", now, log)?))
+}
+
+/// `facts` with the commits already read: `log` must cover the period's span (`commit_span`) up to now.
+pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> Result<Value> {
     if !PERIODS.contains(&period) {
         return err(format!("period must be one of {}", PERIODS.join(", ")));
     }
@@ -1550,7 +1650,7 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let (from, to) = match period {
         "today" => (today, now),
         "week" => (add_days(today, -6), now),
-        _ => last_workday(db, now)?,
+        _ => last_workday(db, now, log)?,
     };
     let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?; // every open task, not a page
     let briefs = |keep: &dyn Fn(&Task) -> bool| open.iter().filter(|t| keep(t)).map(Task::brief).collect::<Value>();
@@ -1583,7 +1683,7 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
         )
         .optional()?;
 
-    Ok(json!({
+    let mut out = json!({
         "period": period,
         "window": {
             "from": iso_local(from),
@@ -1603,11 +1703,16 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "overdue": briefs(&|t| t.due_at.is_some_and(|d| d < today)),
         "todo_count": open.iter().filter(|t| t.status == "todo").count(),
         "decisions": decisions,
-        "commits": commits(db, from, to).into_iter().map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
+        "commits": log.commits.iter().filter(|c| c.at >= from && c.at < to).map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
         "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "written_iso": iso_local(at), "text": text })),
         "time": time_in(db, from, to)?,
         "sprints": live_sprints(db, now)?,
-    }))
+    });
+    // only when something went wrong: say why commits may be missing rather than show fewer of them
+    if !log.warnings.is_empty() {
+        out["warnings"] = log.warnings.clone().into();
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1634,6 +1739,37 @@ mod tests {
         assert!(add_project(&db, "site", "/tmp/web", true).is_err()); // replace moves a slug; it doesn't share a folder
         add_project(&db, "web", "/tmp/web2", true).unwrap();
         assert_eq!(list_projects(&db).unwrap(), [("web".to_string(), "/tmp/web2".to_string())]);
+    }
+
+    #[test]
+    fn a_git_call_that_hangs_is_killed_at_its_time_limit() {
+        // hash-object --stdin waits for input that never comes, on every OS
+        let mut hang = Command::new("git");
+        hang.args(["hash-object", "--stdin"]).stdin(Stdio::piped());
+        let t = Instant::now();
+        assert!(matches!(run_for(&mut hang, Duration::from_millis(300)), Ran::TimedOut));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(matches!(run_for(Command::new("git").arg("--version").stdin(Stdio::null()), Duration::from_secs(20)), Ran::Out(v) if v.starts_with("git version")));
+        assert!(matches!(run_for(&mut Command::new("huddle-no-such-program"), Duration::from_secs(1)), Ran::NoGit));
+    }
+
+    #[test]
+    fn facts_read_commits_once_and_say_when_they_are_missing() {
+        let db = db();
+        let (mon, wed) = (at("2026-10-26T15:00"), at("2026-10-28T10:00"));
+        // one log, read before; the stand-up's last workday comes from its commits without running git again
+        let log = CommitLog {
+            commits: vec![Commit { project: "web".into(), hash: "abc1234".into(), subject: "Fix login".into(), at: mon }],
+            warnings: vec!["git took over 5 s in api (/x), so its commits are left out".into()],
+        };
+        let (y, t) = standup(&db, &log, wed).unwrap();
+        assert_eq!(y["window"]["label"], "Mon 26 Oct");
+        assert_eq!(y["commits"][0]["subject"], "Fix login");
+        assert_eq!(t["commits"], json!([])); // Monday's commit isn't today's
+        assert!(t["warnings"][0].as_str().unwrap().contains("left out"));
+        assert!(facts(&db, "today", wed).unwrap().get("warnings").is_none()); // nothing wrong, no key
+        db.execute_batch("DROP TABLE projects").unwrap();
+        assert!(commits(&db, mon, wed).warnings[0].contains("couldn't read the registered projects"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // The interactive board: state, keys and the event loop. Drawing lives in ui.rs.
 // Same file and rules as the commands, so stand-ups see every move made here.
-use crate::board::{self, Filter, NewTask, Patch, ProjectStat, Result, STATUSES, Task, fmt_id};
+use crate::board::{self, CommitLog, Filter, NewTask, Patch, ProjectStat, Result, STATUSES, Task, fmt_id};
 use crate::time::{DAY, now, start_of_day};
 use crate::ui;
 use ratatui::crossterm::event::{
@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::io::stdout;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 const FLOW: [&str; 5] = ["backlog", "todo", "doing", "review", "done"]; // < and > step along this; blocked sits beside doing
@@ -215,6 +216,8 @@ pub struct State {
     pub rows: Vec<i64>,
     pub prompt: Option<Prompt>,
     pub standup: Option<(Value, Value)>,
+    /// the stand-up while git reads the commits on another thread (T-9): the answer comes on this channel
+    pub standup_wait: Option<Receiver<CommitLog>>,
     pub report: Option<(Value, Instant)>,
     pub sprint_view: Option<(Value, Instant)>,
     pub task_page: Option<TaskPage>,
@@ -257,6 +260,7 @@ impl State {
             rows: vec![0; STATUSES.len()],
             prompt: None,
             standup: None,
+            standup_wait: None,
             report: None,
             sprint_view: None,
             task_page: None,
@@ -355,9 +359,48 @@ fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// Opens the stand-up. Reading commits runs git in every registered repo, which can be slow (up to
+/// `GIT_TIMEOUT` a repo), so it runs on another thread while the screen says it's loading; with no repos
+/// registered there is nothing to wait for.
+fn open_standup(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+    let repos = board::list_projects(db)?;
+    if repos.is_empty() {
+        s.standup = Some(board::standup(db, &CommitLog::default(), now)?);
+        return Ok(());
+    }
+    let (tx, rx) = channel();
+    let from = board::commit_span("last_workday", now);
+    std::thread::spawn(move || {
+        let _ = tx.send(board::git_commits(&repos, from, now, board::GIT_TIMEOUT));
+    });
+    s.standup_wait = Some(rx);
+    Ok(())
+}
+
+/// Shows the stand-up once its commits have arrived.
+fn take_standup(s: &mut State, db: &Connection, now: i64) {
+    let Some(rx) = &s.standup_wait else { return };
+    let log = match rx.try_recv() {
+        Ok(log) => log,
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => CommitLog { warnings: vec!["reading commits failed, so they are left out".into()], ..Default::default() },
+    };
+    s.standup_wait = None;
+    match board::standup(db, &log, now) {
+        Ok(sd) => s.standup = Some(sd),
+        Err(e) => {
+            s.errors.push((now, e.0.clone()));
+            s.msg = e.0;
+            s.err = true;
+            s.toast = Instant::now();
+        }
+    }
+}
+
 /// Ends the focus session when its time is up (stopping only its own task's timer), or when its task is
 /// finished or deleted, wherever that happened.
 pub fn tick(s: &mut State, db: &Connection, t: Instant, now: i64) {
+    take_standup(s, db, now);
     let Some(f) = &s.focus else { return };
     let closed = board::get_task(db, f.id).map_or(true, |task| task.status == "done" || task.deleted_at.is_some());
     let up = t.saturating_duration_since(f.started) >= f.length;
@@ -432,7 +475,7 @@ fn ask(s: &mut State, label: &str, value: &str, action: Action) {
 
 /// True while a screen (help, stand-up, report, sprint or a task page) covers the board.
 pub fn screen_open(s: &State) -> bool {
-    s.help || s.standup.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
+    s.help || s.standup.is_some() || s.standup_wait.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
 }
 
 /// Keys on an open screen: scroll it, or close it with q or esc. Anything else does nothing, so a stray key
@@ -444,6 +487,7 @@ fn screen_key(s: &mut State, k: &str) {
         "q" | "escape" => {
             s.help = false;
             s.standup = None;
+            s.standup_wait = None; // git finishes on its own; its answer is dropped
             s.report = None;
             s.sprint_view = None;
             s.task_page = None;
@@ -642,7 +686,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "q" => s.quit = true,
         "?" => s.help = true,
-        "s" => s.standup = Some((board::facts(db, "last_workday", now)?, board::facts(db, "today", now)?)),
+        "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
         "S" => s.sprint_view = Some((board::sprint_detail(db, "current", now)?, Instant::now())),
         "a" => ask(s, "New task", "", Action::Add),
@@ -1226,6 +1270,30 @@ mod tests {
     }
     fn board_now(db: &Connection) -> Board {
         load_board(db, now()).unwrap()
+    }
+
+    #[test]
+    fn the_stand_up_reads_commits_off_the_ui_thread() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Ship it", "doing");
+        let gone = std::env::temp_dir().join(format!("huddle-no-repo-{}", std::process::id()));
+        board::add_project(&db, "gone", &gone.to_string_lossy(), false).unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["s"]);
+        // the key returns at once; the screen says it's loading until git answers
+        assert!(s.standup.is_none() && s.standup_wait.is_some() && screen_open(&s));
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "reading your commits"));
+        let t = Instant::now();
+        while s.standup.is_none() && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+            tick(&mut s, &db, Instant::now(), now());
+        }
+        assert!(s.standup.is_some() && s.standup_wait.is_none());
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "Ship it"));
+        keys(&mut s, &db, &["escape", "s", "q"]); // closing while it loads drops the answer
+        assert!(!screen_open(&s) && !s.quit);
+        tick(&mut s, &db, Instant::now(), now());
+        assert!(s.standup.is_none());
     }
 
     #[test]

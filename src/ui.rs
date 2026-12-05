@@ -139,6 +139,7 @@ pub fn next_frame(s: &State, t: Instant) -> Duration {
         || (!s.msg.is_empty() && progress(t, s.toast, TOAST) < 1.0)
         || (s.gauge - s.gauge_to).abs() > 0.002
         || s.grow < 1.0
+        || s.standup_wait.is_some()
         || s.report.as_ref().is_some_and(|(_, at)| progress(t, *at, REPORT) < 1.0)
         || s.sprint_view.as_ref().is_some_and(|(_, at)| progress(t, *at, REPORT) < 1.0)
         || s.prompt.as_ref().is_some_and(|p| progress(t, p.opened, POP) < 1.0);
@@ -192,6 +193,10 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
+    } else if s.standup_wait.is_some() {
+        let lines = vec![Line::styled("  reading your commits…", fg(DIM))];
+        let (r, block) = overlay(f, centered(area, 40, 4), "stand-up", "q closes", BLUE);
+        scrolling(f, r, block, lines, sc);
     }
     if let Some((r, at)) = &s.report {
         report(f, area, b, r, *at, v, sc);
@@ -810,6 +815,12 @@ fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value), sc: &mut Scroll) 
         lines.push(item("✔", GREEN, "None".into()));
     }
     lines.extend(blocked.iter().map(|x| item("⊘", RED, format!("{}: {}", s(&x["title"]), s(&x["blocked_reason"])))));
+    // both halves come from one read of the commits, so their warnings are the same
+    let warnings: Vec<String> = items(&t["warnings"]).iter().map(s).collect();
+    if !warnings.is_empty() {
+        lines.extend([Line::raw(""), Line::styled("Note", bold(YELLOW))]);
+        lines.extend(warnings.into_iter().map(|w| item("!", YELLOW, w)));
+    }
     if let Some(r) = t["last_report"]["text"].as_str() {
         lines.extend([Line::raw(""), Line::styled("Last report", bold(MAUVE)), Line::styled(format!("  {r}"), fg(DIM))]);
     }
