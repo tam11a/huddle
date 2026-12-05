@@ -64,7 +64,8 @@ fn main() -> ExitCode {
             eprintln!("{note}");
         }
         Err(e) => {
-            eprintln!("Error: {e}");
+            // an error can quote a title or an argument; nothing in it may reach the terminal as an escape code
+            eprintln!("Error: {}", board::printable(&e.0, true));
             return ExitCode::FAILURE;
         }
     }

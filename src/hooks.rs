@@ -164,7 +164,7 @@ pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
 
 /// What the commit hook prints: one line per moved task, with control characters (escape codes) taken out of titles.
 fn commit_lines(moved: &[Value]) -> String {
-    let s = |v: &Value| v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>();
+    let s = |v: &Value| board::printable(v.as_str().unwrap_or(""), false);
     moved.iter().map(|m| format!("huddle: {} {} → {}", s(&m["id"]), s(&m["title"]), s(&m["to"]))).collect::<Vec<_>>().join("\n")
 }
 
@@ -251,14 +251,20 @@ pub fn session_summary(db: &Connection, dir: &Path, source: Option<&str>, now: i
     let open = board::list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?;
     let today = start_of_day(now);
     let title = |t: &Task| {
-        let clean: String = t.title.chars().filter(|c| !c.is_control()).collect();
+        let clean = board::printable(&t.title, false);
         if clean.chars().count() > 80 { clean.chars().take(79).collect::<String>() + "…" } else { clean }
     };
     let name = |t: &Task| format!("{} {}", fmt_id(t.id), title(t));
     let line = |label: &str, ts: Vec<String>| (!ts.is_empty()).then(|| format!("- {label}: {}", capped(ts).join("; ")));
     let lines: Vec<String> = [
         line("doing", open.iter().filter(|t| t.status == "doing").map(name).collect()),
-        line("blocked", open.iter().filter(|t| t.status == "blocked").map(|t| format!("{} ({})", name(t), t.blocked_reason.as_deref().unwrap_or(""))).collect()),
+        line(
+            "blocked",
+            open.iter()
+                .filter(|t| t.status == "blocked")
+                .map(|t| format!("{} ({})", name(t), board::printable(t.blocked_reason.as_deref().unwrap_or(""), false)))
+                .collect(),
+        ),
         line("review", open.iter().filter(|t| t.status == "review").map(name).collect()),
         line("overdue", open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).map(name).collect()),
     ]
@@ -560,6 +566,15 @@ echo \"$@\" > '{}'
         board::update_task(&db, "2", &Patch { status: Some("blocked"), blocked_reason: Some("no AWS keys"), ..Default::default() }, 1).unwrap();
         let s = session_summary(&db, &dir, Some("startup"), 2).unwrap();
         assert!(s.contains("- doing: #1 Ship it") && s.contains("- blocked: #2 Keys (no AWS keys)"), "{s}");
+        // a blocked reason can't carry an escape code into Claude's context or a terminal (IC-5)
+        add_task(
+            &db,
+            &NewTask { title: "Evil\u{1b}]0;x\u{7}", status: Some("blocked"), blocked_reason: Some("wait\u{1b}[2J\r\nfor\u{9b}31m it"), ..Default::default() },
+            1,
+        )
+        .unwrap();
+        let s = session_summary(&db, &dir, Some("startup"), 2).unwrap();
+        assert!(s.contains("#3 Evil]0;x (wait[2J for31m it)") && !s.chars().any(|c| c.is_control() && c != '\n'), "{s:?}");
     }
 
     #[test]

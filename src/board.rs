@@ -63,6 +63,19 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// Board text made safe to print on a terminal or into a file a terminal may show: control characters (escape codes,
+/// bells, carriage returns, C1 codes) are taken out, so a title can't move the cursor, retitle the window or clear the
+/// screen. With `lines`, for a format that can hold them (a CSV cell, an error message), `\n` and `\t` stay; without,
+/// every run of whitespace, line breaks included, becomes one space. The one sanitiser for everything huddle prints
+/// as plain text: exports, hook output and errors (JSON escapes control characters itself; ratatui drops them).
+pub fn printable(s: &str, lines: bool) -> String {
+    if lines {
+        return s.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+    }
+    let spaced: String = s.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn err<T>(msg: impl Into<String>) -> Result<T> {
     Err(Error::invalid(msg))
 }
@@ -1965,7 +1978,8 @@ fn export_rows(db: &Connection) -> Result<Vec<Row>> {
 /// One CSV field: quoted when it holds a comma, quote or line break; a leading = + - @ gets a ' so a spreadsheet
 /// shows it as text instead of running it as a formula.
 fn csv_field(s: &str) -> String {
-    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    let s = printable(s, true);
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s };
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
@@ -2001,7 +2015,7 @@ pub fn export_csv(db: &Connection) -> Result<String> {
 /// The board as Markdown for reading: live tasks by status (done last), then sprints and projects.
 pub fn export_md(db: &Connection, now: i64) -> Result<String> {
     let rows = export_rows(db)?;
-    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one_line = |s: &str| printable(s, false);
     let open = rows.iter().filter(|r| r.2 != "done").count();
     let mut out = format!("# huddle board\n\nExported {} ({}): {open} open, {} done.\n", fmt_when(now), iso_local(now), rows.len() - open);
     for status in ["doing", "review", "blocked", "todo", "backlog", "done"] {
@@ -2022,7 +2036,7 @@ pub fn export_md(db: &Connection, now: i64) -> Result<String> {
             about.extend(parent.map(|p| format!("subtask of {}", fmt_id(p))));
             about.extend(points.map(|p| format!("{p} pt")));
             about.extend(recur.as_ref().map(|r| format!("repeats {r}")));
-            about.extend(tags.iter().map(|t| format!("`{t}`")));
+            about.extend(tags.iter().map(|t| format!("`{}`", one_line(t))));
             about.extend(reason.as_ref().filter(|_| status == "blocked").map(|r| format!("blocked: {}", one_line(r))));
             let tick = if status == "done" { "x" } else { " " };
             let about = if about.is_empty() { String::new() } else { format!(" ({})", about.join(", ")) };
@@ -2045,7 +2059,7 @@ pub fn export_md(db: &Connection, now: i64) -> Result<String> {
     if !projects.is_empty() {
         out += "\n## Projects\n\n";
         for (slug, path) in projects {
-            out += &format!("- {slug}: `{path}`\n");
+            out += &format!("- {slug}: `{}`\n", one_line(&path));
         }
     }
     Ok(out)
@@ -2479,6 +2493,30 @@ mod tests {
         assert!(add_project(&db, "none", "/none", false).unwrap_err().0.contains("can't be a project slug"));
         // a project filter of "none" is still a slug, not "every project"
         assert!(list_tasks(&db, &Filter { project: Some("none"), ..Default::default() }, now).is_err());
+    }
+
+    #[test]
+    fn printable_drops_control_characters_and_exports_use_it() {
+        assert_eq!(printable("a\u{1b}[2Jb\u{7}\r\n\tc\u{9b}d", false), "a[2Jb cd");
+        assert_eq!(printable("a\u{1b}[2Jb\r\n\tc\u{0}", true), "a[2Jb\n\tc");
+        let db = db();
+        add_project(&db, "web", "/web", false).unwrap();
+        let evil = "Evil\u{1b}]0;pwned\u{7}\u{1b}[2J title";
+        add_task(
+            &db,
+            &NewTask { title: evil, project: Some("web"), description: Some("line one\u{1b}[31m\nline two\r"), tags: Some("x\u{1b}y"), ..Default::default() },
+            1,
+        )
+        .unwrap();
+        add_task(&db, &NewTask { title: "Stuck", status: Some("blocked"), blocked_reason: Some("no\u{1b}[5m keys"), ..Default::default() }, 1).unwrap();
+        add_sprint(&db, "S\u{1b}[1m1", None, None, None, Some("goal\u{7}"), 1).unwrap();
+        let md = export_md(&db, 2).unwrap();
+        let csv = export_csv(&db).unwrap();
+        for (what, text) in [("md", &md), ("csv", &csv)] {
+            assert!(!text.chars().any(|c| c.is_control() && c != '\n' && c != '\r'), "{what}: {text:?}");
+        }
+        assert!(md.contains("Evil]0;pwned[2J title") && md.contains("blocked: no[5m keys") && md.contains("S[1m1"), "{md}");
+        assert!(csv.contains("\"line one[31m\nline two\""), "{csv}"); // a CSV cell keeps its line break
     }
 
     #[test]

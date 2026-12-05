@@ -203,8 +203,17 @@ fn export_import_and_backup_round_trip_through_files() {
     let (_, md, _) = run("a.db", &["export", "--format", "md"]);
     assert!(md.contains("- [ ] #1 Ship it (`release`)"), "{md}");
     assert!(!run("a.db", &["export", "--format", "xml"]).0);
+    // escape codes in a title never reach the terminal or a file (IC-5)
+    assert!(run("a.db", &["add", "Evil\u{1b}]0;pwned\u{7}\u{1b}[2J"]).0);
+    for format in ["md", "csv"] {
+        let (ok, out, _) = run("a.db", &["export", "--format", format]);
+        assert!(ok && out.contains("Evil]0;pwned[2J") && !out.contains(['\u{1b}', '\u{7}']), "{format}: {out:?}");
+        let file = format!("evil.{format}");
+        assert!(run("a.db", &["export", "--format", format, "--out", &file]).0);
+        assert!(!std::fs::read_to_string(dir.join(&file)).unwrap().contains('\u{1b}'));
+    }
     let (ok, out, err) = run("a.db", &["backup"]);
-    assert!(ok && out.contains("a-backup-") && out.contains("\"tasks\":1"), "{out}{err}");
+    assert!(ok && out.contains("a-backup-") && out.contains("\"tasks\":2"), "{out}{err}");
     let (ok, _, err) = run("a.db", &["backup", "--out", "copy.db"]);
     assert!(ok && dir.join("copy.db").exists(), "{err}");
     assert_eq!(run("copy.db", &["list"]).1.matches("Ship it").count(), 1); // the copy opens as a board
