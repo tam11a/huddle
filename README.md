@@ -1,4 +1,9 @@
-# huddle
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/huddle-horizontal-on-dark.svg">
+    <img alt="huddle" src="brand/logo/huddle-horizontal.svg" width="320">
+  </picture>
+</h1>
 
 A personal scrum board and stand-up assistant for [Claude Code](https://claude.com/claude-code), taken from Charlie, my AI co-worker.
 

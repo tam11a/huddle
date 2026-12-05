@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 256" width="800" height="256" role="img" aria-labelledby="t"><title id="t">huddle lockup (exploration: wordmark is live text)</title>
+<g transform="translate(16 32) scale(0.75)">
+<g transform="rotate(45 128 128)" fill="#111">
+  <rect x="104" y="48" width="104" height="46" rx="14"/>
+  <rect x="104" y="48" width="104" height="46" rx="14" transform="rotate(90 128 128)"/>
+  <rect x="104" y="48" width="104" height="46" rx="14" transform="rotate(180 128 128)"/>
+  <rect x="104" y="48" width="104" height="46" rx="14" transform="rotate(270 128 128)"/>
+</g>
+</g>
+<text x="248" y="168" font-family="JetBrains Mono, Cascadia Code, Consolas, monospace" font-weight="700" font-size="136" letter-spacing="-4" fill="#111">huddle</text>
+</svg>

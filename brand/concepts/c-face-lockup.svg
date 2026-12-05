@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 256" width="800" height="256" role="img" aria-labelledby="t"><title id="t">huddle lockup (exploration: wordmark is live text)</title>
+<g transform="translate(16 32) scale(0.75)">
+<g fill="none" stroke="#111" stroke-width="22" stroke-linecap="round">
+  <rect x="35" y="35" width="186" height="186" rx="60"/>
+  <path d="M76 120 A16 16 0 0 1 108 120"/>
+  <path d="M148 120 A16 16 0 0 1 180 120"/>
+  <path d="M96 158 A32 32 0 0 0 160 158"/>
+</g>
+</g>
+<text x="248" y="168" font-family="JetBrains Mono, Cascadia Code, Consolas, monospace" font-weight="700" font-size="136" letter-spacing="-4" fill="#111">huddle</text>
+</svg>

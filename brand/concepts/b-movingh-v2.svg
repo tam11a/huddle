@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t"><title id="t">huddle: moving h</title>
+<g fill="#111">
+  <path d="M68 28 H92 A12 12 0 0 1 104 40 V92 H188 A16 16 0 0 1 204 108 V124 H104 V216 A12 12 0 0 1 92 228 H68 A12 12 0 0 1 56 216 V40 A12 12 0 0 1 68 28 Z"/>
+  <rect x="156" y="138" width="48" height="90" rx="12"/>
+</g></svg>

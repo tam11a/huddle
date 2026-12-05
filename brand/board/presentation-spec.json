@@ -1,0 +1,32 @@
+{
+  "brand": "huddle",
+  "tagline": "Your scrum board and stand-up, kept true by Claude",
+  "brief": "A local-first scrum board and stand-up assistant that lives in the terminal next to Claude Code. It should feel friendly, focused and honest: a tool that keeps the board true so the stand-up writes itself.",
+  "adjectives": ["friendly", "focused", "honest", "terminal-native"],
+  "criteria": "Success: reads as an h at 16 px, works in one colour, avoids kanban-column, checkmark and speech-bubble clichés, and sits naturally in a README and a terminal.",
+  "industry": "software",
+  "nav": ["Install", "Docs", "GitHub"],
+  "brand_color": "#8839EF",
+  "greyscale": false,
+  "designer": "huddle",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Moving h",
+      "symbol": "../logo/huddle-symbol.svg",
+      "lockup": "../logo/huddle-horizontal.svg",
+      "idea": "An h whose shoulder is a card sliding onto the next column: every task on its way to done.",
+      "rationale": [
+        "Shows what huddle does, moving work across a board, without drawing a kanban board",
+        "Built from the same blocks as the custom wordmark: 48-unit stems, one corner radius",
+        "Small-size cut keeps the card separate at 16 px; violet stands apart from blue dev tools"
+      ]
+    }
+  ],
+  "recommendation": "Moving h, in huddle Violet (#8839EF) with Night (#1E1E2E) for text and Lilac (#CBA6F7) on dark.",
+  "next_steps": [
+    "Add the logo to the README and the plugin listing",
+    "Use the favicon set for any docs site",
+    "Optionally show the Lilac symbol on the terminal board's intro screen"
+  ]
+}
