@@ -8,6 +8,7 @@ huddle is a local-first scrum board and stand-up assistant for one developer wor
 docs/
 ├── README.md                          this index
 ├── roadmap.md                         releases 0.8 to 1.0
+├── releasing.md                       how to cut a release: version, changelog, tag
 ├── requirements/
 │   ├── business-requirements.md       BRD: why, for whom, success measures
 │   ├── product-requirements.md        PRD: principles, journeys, features, scope
@@ -38,6 +39,7 @@ docs/
 | [Key flows](architecture/flows.md) | Step-by-step sequences: task moves, stand-up, commit hook, session start, board loop |
 | [Design decisions](architecture/decisions.md) | Why it is built this way, and what each choice costs |
 | [Roadmap](roadmap.md) | What ships next, in what order |
+| [Releasing](releasing.md) | How to set the version, write the changelog and tag a release |
 | [Review, Dec 2026](reviews/2026-12-review.md) | Bugs, gaps, competitor features, improvement list |
 | [Code audit, Dec 2026](reviews/2026-12-audit.md) | 55 more issues from a line-by-line audit, with a fix order |
 

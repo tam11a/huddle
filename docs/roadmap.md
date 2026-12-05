@@ -33,7 +33,7 @@ flowchart LR
 | **Done:** the CLI refuses stray words and short options instead of adding them to the title; the skill lists every option | FR-CLI-2 |
 | **Done:** `git` calls time out (5 s a repo), commits are read once per `facts`, and the board's stand-up doesn't freeze | NFR-REL-5 |
 | Commit hook falls back to `huddle.cmd` and logs failures | FR-PROJ-3, NFR-PORT-1 |
-| CI (test, clippy, fmt) on Linux, macOS, Windows; prebuilt binaries | NFR-MAINT-3, NFR-USE-3 |
+| **Done:** CI (test, clippy, fmt) on Linux, macOS, Windows; a release workflow for prebuilt binaries on a `v*` tag, with install scripts (the first tag is still to push) | NFR-MAINT-3, NFR-USE-3, TR-REL-4 |
 
 **Exit gate:** no screen cuts content at 80×24, CI is green on all three operating systems, and a clean machine installs without Rust.
 
@@ -70,6 +70,6 @@ flowchart LR
 | Reports for a month or custom range, compared with the previous period | FR-FACT-3 |
 | **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`. Still to do: GitHub issues | NFR-REL-6 |
 | Reminders (the table already exists); scheduled stand-ups | — |
-| Version set in one place | NFR-MAINT-4 |
+| **Done:** version set in one place (`scripts/set-version.sh`), and a CHANGELOG checked by the tests | NFR-MAINT-4, TR-REL-5 |
 
 **Exit gate:** every requirement marked Partial in 0.7.0 is Done, and the documentation matches the shipped behaviour.

@@ -158,7 +158,7 @@ flowchart TB
 
 | Piece | Installed by | Location |
 |---|---|---|
-| `huddle` binary | `cargo install --git …` | `~/.cargo/bin/huddle` (on `PATH`) |
+| `huddle` binary | A release's install script or archive, or `cargo install --git …` | `~/.cargo/bin/huddle` (on `PATH`) |
 | Config file (optional) | `huddle config init`, or by hand | `$HUDDLE_CONFIG`, else `$XDG_CONFIG_HOME/huddle/config.toml`, else `%APPDATA%\huddle\config.toml` on Windows, else `~/.config/huddle/config.toml` |
 | Board file | Created on first run | `$SCRUM_DB`, else `db` in the config file, else `$XDG_DATA_HOME/huddle/scrum.db`, else `~/.local/share/huddle/scrum.db` |
 | Plugin (skill, MCP server, session hook) | `/plugin install huddle@huddle` in Claude Code | Claude Code's plugin folder |

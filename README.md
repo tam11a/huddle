@@ -59,7 +59,7 @@ The reasoning and trade-offs behind each one are in [design decisions](docs/arch
 ## What's in the repo
 
 ```text
-.github/          CI: fmt, clippy and tests on Linux, macOS and Windows
+.github/          CI: fmt, clippy and tests on Linux, macOS and Windows; the release workflow (on a v* tag)
 .claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
 brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
@@ -69,17 +69,46 @@ src/              the huddle binary: board.rs, CLI, MCP server, terminal board, 
 tests/            end-to-end tests of the built binary
 Cargo.toml        crate manifest: version, four dependencies, lints, release profile
 rustfmt.toml      formatting settings for cargo fmt
+scripts/          set-version.sh: sets the version in Cargo.toml, Cargo.lock and the plugin manifest
+CHANGELOG.md      what changed in each release
+dist-workspace.toml  cargo-dist settings for the release workflow (targets, installers)
 ```
 
 ## Quick start
 
-You need Rust (edition 2024, so rustc 1.85 or newer), git, and Claude Code.
+You need git and Claude Code. huddle is one binary with SQLite inside it.
+
+### Install
+
+**Prebuilt binary (no Rust needed).** From the first tagged release on (0.8; until then, build from source), each release has binaries for Linux (x86_64, ARM64), macOS (Intel, Apple silicon) and Windows (x86_64), with SHA-256 checksums ([releasing](docs/releasing.md)). The install scripts download the right one, check it, and put `huddle` in `~/.cargo/bin`.
+
+On Linux or macOS:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.ps1 | iex"
+```
+
+Or download your platform's archive from [Releases](https://github.com/tam11a/huddle/releases), compare it with its `.sha256` file, and put `huddle` (`huddle.exe`) on your `PATH`. While the repository is private, those links need a GitHub login, so use the GitHub CLI instead:
+
+```bash
+gh release download --repo tam11a/huddle --pattern 'huddle-x86_64-unknown-linux-gnu.tar.xz*'
+```
+
+**From source.** With Rust (edition 2024, so rustc 1.85 or newer):
 
 ```bash
 cargo install --git https://github.com/tam11a/huddle
 ```
 
-This builds the `huddle` binary with SQLite inside it. Then, in Claude Code:
+### Set up Claude Code
+
+Once `huddle` is on your `PATH`, in Claude Code:
 
 ```text
 /plugin marketplace add tam11a/huddle
@@ -144,6 +173,7 @@ claude mcp add -s user huddle -- huddle mcp
 | `cargo build --release` | Builds the release binary |
 | `cargo test` | Runs the unit tests and the end-to-end tests |
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
+| `scripts/set-version.sh 0.8.0` | Sets the version everywhere it is written; tagging `v0.8.0` then builds the release ([releasing](docs/releasing.md)) |
 
 The commands print JSON, which is what Claude reads; only `--help`, `config path`, the hooks and `export` as CSV or Markdown print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
 

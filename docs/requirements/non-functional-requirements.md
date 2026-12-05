@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle meets 27 of 32 quality requirements in full and 4 in part; 1 is planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
+huddle meets 28 of 32 quality requirements in full and 4 in part; none are planned. Its strongest qualities are privacy and data safety. Its weakest is still packaging: prebuilt binaries and install scripts are ready, but no package manager carries huddle yet. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -10,12 +10,12 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Reliability](#reliability) | 6 | 0 | 0 |
 | [Performance](#performance) | 2 | 2 | 0 |
 | [Portability](#portability) | 3 | 0 | 0 |
-| [Usability](#usability) | 2 | 0 | 1 |
+| [Usability](#usability) | 2 | 1 | 0 |
 | [Accessibility](#accessibility) | 3 | 0 | 0 |
-| [Maintainability](#maintainability) | 3 | 1 | 0 |
+| [Maintainability](#maintainability) | 4 | 0 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 3 | 0 | 0 |
-| **Total** | **27** | **4** | **1** |
+| **Total** | **28** | **4** | **0** |
 
 ## Privacy
 
@@ -59,7 +59,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | NFR-USE-1 | Make every error say what was wrong and how to fix it (known projects, accepted date forms, valid statuses) | Done | e.g. `board.rs:310`, `time.rs:106` |
 | NFR-USE-2 | Fit or scroll every screen at 80×24 | Done | Screens scroll with a scrollbar and "↓ N more"; columns fold under 90 columns; tested at 80×24 and 60×20 in `tui.rs` |
-| NFR-USE-3 | Install without a Rust toolchain (prebuilt binaries, package managers) | Planned | Today: `cargo install --git` |
+| NFR-USE-3 | Install without a Rust toolchain (prebuilt binaries, package managers). **Gap:** no Homebrew, Scoop or winget package yet, and the binaries appear with the first tagged release | Partial | `.github/workflows/v-release.yml` builds five targets on a `v*` tag; shell and PowerShell installers; README "Install"; [releasing](../releasing.md) |
 
 ## Accessibility
 
@@ -76,7 +76,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | NFR-MAINT-1 | Keep every rule in `src/board.rs`; CLI, MCP, terminal board and hooks only call it | Done | Code review |
 | NFR-MAINT-2 | Test board logic, argument parsing, MCP handling, hooks and terminal rendering, plus end-to-end tests of the binary | Done | Unit tests in each module; `tests/cli.rs` |
 | NFR-MAINT-3 | Run tests, clippy and rustfmt in CI on all three operating systems | Done | `.github/workflows/ci.yml` |
-| NFR-MAINT-4 | Keep the version in one place. **Gap:** still set by hand in `Cargo.toml`, `Cargo.lock` and `.claude-plugin/plugin.json`; CI fails if `plugin.json` differs from `Cargo.toml` | Partial | `.github/workflows/ci.yml` job `versions` |
+| NFR-MAINT-4 | Keep the version in one place: `Cargo.toml`, copied to `Cargo.lock` and `.claude-plugin/plugin.json` by `scripts/set-version.sh` | Done | CI job `versions` runs `scripts/set-version.sh --check`; `tests/versions.rs` checks the plugin version and that `CHANGELOG.md` has the version's section |
 
 ## Security
 
