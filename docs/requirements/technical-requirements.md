@@ -47,10 +47,10 @@ Adding a dependency needs a reason that the standard library and these four can'
 | ID | Requirement | Status |
 |---|---|---|
 | TR-CLI-1 | `huddle` with no arguments opens the terminal board only when both stdin and stdout are terminals; otherwise it prints the usage | Done |
-| TR-CLI-2 | On success, print one JSON value (or plain text for `help` and `hook`) on stdout and exit 0 | Done |
+| TR-CLI-2 | On success, print one JSON value (or plain text for `help` and `hook`) on stdout and exit 0. A list cut short by its page also says so on stderr (`huddle: showing tasks 1-50 of 73; add --offset 50 …`) | Done |
 | TR-CLI-3 | On failure, print `Error: <message>` on stderr and exit 1 | Done |
-| TR-CLI-4 | Options take `--name value` or `--name=value`; `--` ends options; `-h` means `--help` | Done |
-| TR-CLI-5 | Multi-word titles and note text are the remaining positional words joined by spaces | Done |
+| TR-CLI-4 | Options take `--name value` or `--name=value`; `--` ends options; `-h` means `--help`. Any other single-dash word (`-p`), an option the command doesn't take and a word past the command's arguments are errors | Done |
+| TR-CLI-5 | A title, sprint name, note or path is one argument (quoted), or for titles, names and notes the words after `--` joined by spaces; unquoted words are refused with the quoted form in the message | Done |
 
 ### Commands
 
@@ -59,8 +59,10 @@ Adding a dependency needs a reason that the standard library and these four can'
 | `add "<title>"` | `--project --due --priority --status --desc --sprint --points --parent --every --tags` | task |
 | `move <id> <status>` | `--reason` | task |
 | `update <id>` | `--title --due --priority --project --desc --delete --restore --sprint --points --parent --every --tags` | task |
-| `list` | `--status --project --query --due-before --sprint --tag --parent` | task[] (max 50) |
-| `note "<text>"` | `--kind --task --project` | `{id, kind, saved}` |
+| `list` | `--status` (a status, `open`, `all`, `deleted`) `--all --deleted --project --query --due-before --sprint --tag --parent --limit --offset --with-total` | task[] (50 by default, up to 500); with `--with-total` `{tasks, total, offset, has_more}` |
+| `show <id>` | — | `{task, subtasks, notes, time_entries, history}` |
+| `note "<text>"` | `--kind --task --project` | `{id, kind, saved, saved_iso}` |
+| `notes` | `--task --project --kind --limit --offset --with-total` | note[] (`{id, kind, content, task, project, written, written_iso}`), newest first; with `--with-total` `{notes, total, offset, has_more}` |
 | `project add <slug> [path]` | `--no-hook`, `--replace` | `{slug, path, hook}` |
 | `project list` | — | `{slug, path}[]` |
 | `sprint add "<name>"` | `--project --start --end --goal` | sprint detail |
@@ -68,7 +70,7 @@ Adding a dependency needs a reason that the standard library and these four can'
 | `sprint show <id\|current>` | — | sprint detail |
 | `sprint close <id\|current>` | — | sprint detail with `unfinished` |
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
-| `facts <period>` | `last_workday`, `today`, `week` | facts object |
+| `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
 | `report [period]` | `today` (default), `week` | report object |
 | `hook <commit\|session>` | — | plain text |
 | `mcp` | — | runs the MCP server |
@@ -100,8 +102,6 @@ Keys appear in this order; optional keys are left out when empty.
 | `deleted`, `deleted_iso` | string? | | Only on a deleted task (the trash, `get_task`) |
 
 Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `facts`, `written_iso` on notes and the last report, `saved_iso` from `add_note`, `starts_iso` and `ends_iso` on sprints, where `ends_iso` is the midnight after the last day). Days in `report` and burndowns also carry a `date` like `2026-11-02`.
-
-**Known gap:** the CLI's `list` still prints a bare array of at most 50 tasks with no total (MCP's `list_tasks` pages; see below).
 
 ## MCP contract
 

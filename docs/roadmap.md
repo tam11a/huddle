@@ -22,14 +22,16 @@ flowchart LR
 | Item | Requirements |
 |---|---|
 | **Done:** scroll every overlay (help, stand-up, report, sprint): keys, mouse wheel, scrollbar, "↓ N more"; close only on `q`/`esc` | FR-TUI-5, NFR-USE-2 |
-| **Done:** a full task page on `enter`: description, subtasks, time, history (notes come with `get_task` with notes, below) | FR-TUI-4, FR-TUI-8 |
+| **Done:** a full task page on `enter`: description, subtasks, time, notes, history | FR-TUI-4, FR-TUI-8 |
 | **Done:** cursor editing, bracketed paste, multi-line descriptions, mouse | FR-TUI-8 |
 | **Done:** a layout that works at 80×24 | NFR-USE-2 |
 | **Done:** show any running timer in the header; quitting during focus stops its timer and says so | FR-TUI-6 |
 | Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
 | One config file read by every entry point (ends the `SCRUM_DB` split) | NFR-PRIV-3 |
-| **Done:** lists report totals and support paging (MCP); ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
-| **Done:** `list_notes`, `get_task` with notes and history; a trash list (MCP) | FR-NOTE-3, FR-TASK-3 |
+| **Done:** lists report totals and support paging (MCP and CLI); ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
+| **Done:** `list_notes`, `get_task` with notes and history; a trash list (MCP and CLI: `notes`, `show`, `list --deleted`) | FR-NOTE-3, FR-TASK-3 |
+| **Done:** the CLI refuses stray words and short options instead of adding them to the title; the skill lists every option | FR-CLI-2 |
+| **Done:** `git` calls time out (5 s a repo), commits are read once per `facts`, and the board's stand-up doesn't freeze | NFR-REL-5 |
 | Commit hook falls back to `huddle.cmd` and logs failures | FR-PROJ-3, NFR-PORT-1 |
 | CI (test, clippy, fmt) on Linux, macOS, Windows; prebuilt binaries | NFR-MAINT-3, NFR-USE-3 |
 
@@ -53,7 +55,7 @@ flowchart LR
 | Item | Requirements |
 |---|---|
 | Branch names and pull-request events through `gh`: opened → review, merged → done; `refs #12` links without moving | FR-PROJ-5 |
-| Stand-ups include pull requests and reviews, not only commits; `git` calls time out | FR-FACT-1, NFR-REL-5 |
+| Stand-ups include pull requests and reviews, not only commits | FR-FACT-1 |
 | Sprints: edit, reopen, roll unfinished work into the next sprint, scope history, capacity from velocity | FR-SPR-3, FR-SPR-4, FR-SPR-5 |
 
 **Exit gate:** merging a pull request that names a task moves it to done with no other action.

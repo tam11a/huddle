@@ -128,7 +128,9 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle --help` | Prints every command, option and accepted date form |
 | `huddle add "Write the API docs" --due fri --priority high` | Adds a task and prints it with its id |
 | `huddle move 4 blocked --reason "waiting for design"` | Moves a task; blocked needs a reason |
-| `huddle list` | Lists open tasks, most urgent first (at most 50) |
+| `huddle list` | Lists open tasks, most urgent first, 50 at a time (`--limit`, `--offset`; `--all` adds done ones, `--deleted` lists the trash) |
+| `huddle show 12` | Prints one task in full: subtasks, notes, time and history |
+| `huddle notes --task 12` | Lists notes, newest first |
 | `huddle facts today` | Prints what a stand-up needs: doing, due, overdue, blocked, commits |
 | `huddle report week` | Prints the week in numbers: done per day, streak, cycle time, hours blocked |
 | `huddle sprint show current` | Prints sprint progress and the burndown |
@@ -138,7 +140,9 @@ claude mcp add -s user huddle -- huddle mcp
 | `cargo test` | Runs the unit tests and the end-to-end tests |
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
 
-The commands print JSON, which is what Claude reads; only `--help` and the hooks print plain text. Three things to know:
+The commands print JSON, which is what Claude reads; only `--help` and the hooks print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
+
+- **A title or path with spaces goes in quotes,** or after `--` (`huddle add --due fri -- Fix the login`). A stray word or a short option such as `-p` is an error rather than part of the title.
 
 - **`SCRUM_DB` set only in Claude Code's settings** isn't seen by the git hook or the terminal board, so they use the default file. Set it in your shell as well ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)).
 - **The board takes the mouse** (a click picks a task, the wheel scrolls), so selecting text needs your terminal's override, usually shift-drag. `HUDDLE_NO_MOUSE=1 huddle` leaves the mouse alone ([FR-TUI-8](docs/requirements/functional-requirements.md#terminal-board)).

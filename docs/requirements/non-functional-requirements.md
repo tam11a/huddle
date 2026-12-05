@@ -1,13 +1,13 @@
 # Non-functional requirements
 
-huddle meets 22 of 32 quality requirements in full and 5 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
+huddle meets 23 of 32 quality requirements in full and 5 in part; 4 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
 | Quality | Done | Partial | Planned |
 |---|---|---|---|
 | [Privacy](#privacy) | 2 | 1 | 0 |
-| [Reliability](#reliability) | 4 | 0 | 2 |
+| [Reliability](#reliability) | 5 | 0 | 1 |
 | [Performance](#performance) | 2 | 2 | 0 |
 | [Portability](#portability) | 2 | 0 | 1 |
 | [Usability](#usability) | 2 | 0 | 1 |
@@ -15,7 +15,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 3 | 0 | 0 |
-| **Total** | **22** | **5** | **5** |
+| **Total** | **23** | **5** | **4** |
 
 ## Privacy
 
@@ -33,7 +33,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | NFR-REL-2 | Let Claude and the terminal board write at once: WAL journal and a 5 s busy timeout | Done | `board.rs:117` |
 | NFR-REL-3 | Upgrade older boards in place with append-only migrations tracked by `user_version`; never edit a shipped migration | Done | `board.rs:59`; test `migration_2_upgrades_an_existing_board_in_place` |
 | NFR-REL-4 | Never fail a stand-up because a repo is missing, isn't git or has no email; skip it | Done | `board.rs:1010` |
-| NFR-REL-5 | Time out `git` calls so a dead network mount can't hang a stand-up | Planned | Noted at `board.rs:1002` |
+| NFR-REL-5 | Time out `git` calls so a dead network mount can't hang a stand-up: 5 s a repo, then the call is killed and `facts` says which repo it left out; the board's stand-up reads commits off the UI thread | Done | `board.rs` (`GIT_TIMEOUT`), `tui.rs` |
 | NFR-REL-6 | Export, import and back up the board (JSON, Markdown, CSV) | Planned | — |
 
 ## Performance
