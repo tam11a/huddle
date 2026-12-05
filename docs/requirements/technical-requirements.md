@@ -1,0 +1,182 @@
+# Technical requirements
+
+huddle is one Rust 2024-edition binary with four dependencies and SQLite compiled in. It exposes three contracts, all of which callers depend on: the CLI's JSON output, the MCP tool schemas, and the hook commands. This document fixes those contracts and the toolchain, storage, build and release rules around them.
+
+Part of the [huddle documentation](../README.md). How the parts fit together is in [system-architecture.md](../architecture/system-architecture.md); the schema in detail is in [data-model.md](../architecture/data-model.md).
+
+## Language and toolchain
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-LANG-1 | Rust, edition 2024, on the stable toolchain (edition 2024 needs rustc 1.85 or later) | Done |
+| TR-LANG-2 | One binary crate named `huddle`; no workspace, no library crate | Done |
+| TR-LANG-3 | No async runtime; all I/O is blocking, and the MCP server handles one request at a time | Done |
+| TR-LANG-4 | Code passes `cargo clippy` and `cargo fmt --check` | Planned (not enforced until CI exists) |
+
+## Dependencies
+
+Adding a dependency needs a reason that the standard library and these four can't cover; binary size and build time matter.
+
+| Crate | Version | Features | Used for |
+|---|---|---|---|
+| `rusqlite` | 0.41 | `bundled` | SQLite compiled into the binary, so no system library is needed and `unixepoch('subsec')` (SQLite 3.42+) is available |
+| `ratatui` | 0.30 | `crossterm_0_29`, `layout-cache`; default features off | The terminal board, drawn through crossterm |
+| `chrono` | 0.4 | `clock`, `std`; default features off | Local time, day boundaries, DST-safe date arithmetic |
+| `serde_json` | 1.0 | `preserve_order` | JSON output with stable key order; MCP messages |
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-DEP-1 | No HTTP client, telemetry or networking crate | Done |
+| TR-DEP-2 | `Cargo.lock` is committed so builds are reproducible | Done |
+
+## Data storage
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-DATA-1 | All data lives in one SQLite file, found in this order: `$SCRUM_DB`; `$XDG_DATA_HOME/huddle/scrum.db`; `$HOME/.local/share/huddle/scrum.db` (`%USERPROFILE%` when `HOME` is unset). The folder is created if missing | Done |
+| TR-DATA-2 | Every connection sets `journal_mode=WAL`, `busy_timeout=5000` and `foreign_keys=ON` | Done |
+| TR-DATA-3 | The schema version is `PRAGMA user_version`; migrations are an append-only array, each applied in its own transaction | Done |
+| TR-DATA-4 | Tables are `STRICT`; times are INTEGER epoch milliseconds (UTC); booleans and enums are checked by `CHECK` constraints | Done |
+| TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
+| TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload in Charlie's shape (`{"from","to","fields"}` for status changes) | Done |
+| TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
+| TR-DATA-8 | A config file, read by every entry point, can set the board path | Planned |
+
+## CLI contract
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-CLI-1 | `huddle` with no arguments opens the terminal board only when both stdin and stdout are terminals; otherwise it prints the usage | Done |
+| TR-CLI-2 | On success, print one JSON value (or plain text for `help` and `hook`) on stdout and exit 0 | Done |
+| TR-CLI-3 | On failure, print `Error: <message>` on stderr and exit 1 | Done |
+| TR-CLI-4 | Options take `--name value` or `--name=value`; `--` ends options; `-h` means `--help` | Done |
+| TR-CLI-5 | Multi-word titles and note text are the remaining positional words joined by spaces | Done |
+
+### Commands
+
+| Command | Arguments | Returns |
+|---|---|---|
+| `add "<title>"` | `--project --due --priority --status --desc --sprint --points --parent --every --tags` | task |
+| `move <id> <status>` | `--reason` | task |
+| `update <id>` | `--title --due --priority --project --desc --delete --restore --sprint --points --parent --every --tags` | task |
+| `list` | `--status --project --query --due-before --sprint --tag --parent` | task[] (max 50) |
+| `note "<text>"` | `--kind --task --project` | `{id, kind, saved}` |
+| `project add <slug> [path]` | `--no-hook` | `{slug, path, hook}` |
+| `project list` | — | `{slug, path}[]` |
+| `sprint add "<name>"` | `--project --start --end --goal` | sprint detail |
+| `sprint list` | `--all` | sprint summary[] |
+| `sprint show <id\|current>` | — | sprint detail |
+| `sprint close <id\|current>` | — | sprint detail with `unfinished` |
+| `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
+| `facts <period>` | `last_workday`, `today`, `week` | facts object |
+| `report [period]` | `today` (default), `week` | report object |
+| `hook <commit\|session>` | — | plain text |
+| `mcp` | — | runs the MCP server |
+
+### Task JSON shape
+
+Keys appear in this order; optional keys are left out when empty.
+
+| Key | Type | Example | Notes |
+|---|---|---|---|
+| `id` | string | `"#12"` | |
+| `title` | string | `"Write the API docs"` | |
+| `status` | string | `"doing"` | |
+| `priority` | integer | `1` | 0 urgent … 3 low; `facts` omits it when normal |
+| `project` | string? | `"web"` | |
+| `due` | string? | `"Mon 2 Nov, 18:00"` | Local time, no year (see gaps) |
+| `blocked_reason` | string? | `"waiting on keys"` | |
+| `sprint` | string? | `"Sprint 1 (#1)"` | |
+| `points` | integer? | `5` | |
+| `parent` | string? | `"#3"` | |
+| `repeats` | string? | `"weekly"` | |
+| `tags` | string[]? | `["bug","ui"]` | |
+| `subtasks` | string? | `"1/2 done"` | |
+| `time_spent` | string? | `"1h05"` | |
+| `next` | string? | `"#13"` | Only right after finishing a repeating task |
+| `description` | string? | | Left out of `facts` |
+
+**Known gaps** (planned for 0.8): `due` has no year and no ISO form; `priority` is a number; `list` gives no total.
+
+## MCP contract
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-MCP-1 | Transport: stdio, one JSON-RPC 2.0 message per line, UTF-8; the server exits at end of input | Done |
+| TR-MCP-2 | Methods: `initialize` (returns `protocolVersion`, `capabilities.tools`, `serverInfo`, `instructions`), `ping`, `tools/list`, `tools/call`; any other request gets error −32601; a line that isn't JSON gets −32700 | Done |
+| TR-MCP-3 | Messages without an `id` are notifications and get no reply | Done |
+| TR-MCP-4 | A tool result is `{"content":[{"type":"text","text":"<JSON>"}]}`; a board error sets `isError: true` with the message as text | Done |
+| TR-MCP-5 | Arguments given as numbers are accepted as text; `tags` may be an array or a comma-separated string | Done |
+| TR-MCP-6 | Default protocol version `2025-06-18`. **Gap:** the client's requested version is echoed back without checking it is supported | Partial |
+| TR-MCP-7 | `structuredContent` and `outputSchema` for each tool | Planned |
+
+### Tools
+
+| Tool | Required | Optional | Read-only |
+|---|---|---|---|
+| `add_task` | `title` | `project, due, priority, status, description, sprint, points, parent, repeats, tags` | |
+| `move_task` | `id, status` | `reason` | |
+| `update_task` | `id` | `title, due, priority, project, description, delete, restore, sprint, points, parent, repeats, tags` | |
+| `list_tasks` | — | `status, project, query, due_before, sprint, tag, parent` | yes |
+| `add_note` | `content` | `kind, task, project` | |
+| `add_project` | `slug` | `path, hook` | |
+| `list_projects` | — | — | yes |
+| `facts` | `period` | — | yes |
+| `report` | — | `period` | yes |
+| `add_sprint` | `name` | `project, start, end, goal` | |
+| `list_sprints` | — | `all` | yes |
+| `sprint` | — | `sprint` | yes |
+| `close_sprint` | `sprint` | — | |
+| `start_timer` | `id` | — | |
+| `stop_timer` | — | — | |
+
+## Hook contracts
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-HOOK-1 | `project add` writes `huddle hook commit \|\| true` to the repo's `post-commit` hook: in `core.hooksPath` if set, else `git rev-parse --git-path hooks`; a new hook file starts `#!/bin/sh` and is made executable on Unix | Done |
+| TR-HOOK-2 | `huddle hook commit` reads the last commit (`git log -1`) in the current folder, finds the registered project whose path is the repo's top folder, and moves only that project's tasks | Done |
+| TR-HOOK-3 | Commit references: `#<n>` anywhere; a closing word (fix, fixes, fixed, close, closes, closed, resolve, resolves, resolved, done) applies to the references that follow it, continued by `and` and commas | Done |
+| TR-HOOK-4 | `huddle hook session` prints at most a few lines of plain text to stdout and nothing when there is nothing to report; `hooks/hooks.json` runs it with a 10 s timeout and falls back to `huddle.cmd` | Done |
+| TR-HOOK-5 | The commit hook falls back to `huddle.cmd` and records failures somewhere the user can see | Planned |
+
+## Dates and times
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-TIME-1 | Stored times are UTC epoch milliseconds; days start at local midnight, computed so DST gaps move forward an hour | Done |
+| TR-TIME-2 | Accepted input: `2026-10-31`, `2026-10-31T09:30`, RFC 3339, `today`, `tomorrow`/`tmrw`, weekday names (`fri`, `friday`), `+30m`, `+2h`, `+3d`, `in 2h`, each with an optional time (`9:30`, `5pm`, `at 9`) | Done |
+| TR-TIME-3 | A date with no time means 18:00; a time with no date means its next occurrence | Done |
+| TR-TIME-4 | Weekday names match whole words only; `next <weekday>`, weeks (`+2w`) and months are accepted | Planned |
+
+## Terminal board
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-TUI-1 | crossterm raw mode and alternate screen through `ratatui::try_init`, restored on exit and on panic | Done |
+| TR-TUI-2 | 24-bit colour (Catppuccin Mocha); `NO_COLOR` set and non-empty turns colour off | Done |
+| TR-TUI-3 | The info strip (detail, chart, projects) shows at 90×24 or larger | Done |
+| TR-TUI-4 | Frames every 33 ms while animating; otherwise wait for a key, the 2 s reload, or 60 s | Done |
+| TR-TUI-5 | Load at most 1,000 tasks; done shows only today's | Done |
+| TR-TUI-6 | Scroll state per overlay; mouse capture; bracketed paste | Planned |
+
+## Build and test
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-BUILD-1 | `cargo build --release` uses `opt-level = 3`, `lto = true`, `codegen-units = 1`, `strip = true` | Done |
+| TR-BUILD-2 | `cargo test` runs unit tests in every module against `:memory:` boards, with fixed timestamps through `time::at` | Done |
+| TR-BUILD-3 | Terminal rendering is tested with ratatui's `TestBackend` at 120×32 | Done |
+| TR-BUILD-4 | `tests/cli.rs` runs the built binary end to end, including an MCP session over stdio | Done |
+| TR-BUILD-5 | Hook tests create throwaway git repos in the temp folder | Done |
+| TR-BUILD-6 | CI runs build, test, clippy and fmt on Linux, macOS and Windows for every push and pull request | Planned |
+
+## Release and distribution
+
+| ID | Requirement | Status |
+|---|---|---|
+| TR-REL-1 | Install with `cargo install --git https://github.com/tam11a/huddle` (needs `CARGO_NET_GIT_FETCH_WITH_CLI=true` while the repo is private) | Done |
+| TR-REL-2 | The Claude Code plugin installs from the repo's marketplace: `/plugin marketplace add tam11a/huddle`, `/plugin install huddle@huddle` | Done |
+| TR-REL-3 | The plugin version in `.claude-plugin/plugin.json` equals the crate version | Done (kept in step by hand) |
+| TR-REL-4 | Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64) on GitHub Releases, with Homebrew and Scoop/winget packages | Planned |
+| TR-REL-5 | A CHANGELOG entry for every release | Planned |

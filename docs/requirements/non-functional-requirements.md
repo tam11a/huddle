@@ -1,0 +1,95 @@
+# Non-functional requirements
+
+huddle 0.7.0 meets 17 of 32 quality requirements in full and 8 in part; 7 are planned. Its strongest qualities are privacy and data safety. Its weakest are packaging, usability on small terminals, and CI. The performance targets are proposed and have not been measured.
+
+Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
+
+| Quality | Done | Partial | Planned |
+|---|---|---|---|
+| [Privacy](#privacy) | 2 | 1 | 0 |
+| [Reliability](#reliability) | 4 | 0 | 2 |
+| [Performance](#performance) | 2 | 2 | 0 |
+| [Portability](#portability) | 1 | 1 | 1 |
+| [Usability](#usability) | 1 | 1 | 1 |
+| [Accessibility](#accessibility) | 1 | 1 | 1 |
+| [Maintainability](#maintainability) | 2 | 0 | 2 |
+| [Security](#security) | 2 | 1 | 0 |
+| [Compatibility](#compatibility) | 2 | 1 | 0 |
+| **Total** | **17** | **8** | **7** |
+
+## Privacy
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-PRIV-1 | Keep all data in one local SQLite file; make no network calls other than running the local `git` | Done | No HTTP client in the dependency tree; the only subprocess is `git` |
+| NFR-PRIV-2 | Collect no telemetry or usage data | Done | No telemetry code |
+| NFR-PRIV-3 | Let the user choose the board file (`SCRUM_DB`). **Gap:** a value set only in Claude Code's settings is not seen by the git hook or the terminal board, so they use a different file | Partial | `board.rs:47` |
+
+## Reliability
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-REL-1 | Run every write in a transaction (`BEGIN IMMEDIATE`) and roll back on any error | Done | `board.rs:125` |
+| NFR-REL-2 | Let Claude and the terminal board write at once: WAL journal and a 5 s busy timeout | Done | `board.rs:117` |
+| NFR-REL-3 | Upgrade older boards in place with append-only migrations tracked by `user_version`; never edit a shipped migration | Done | `board.rs:59`; test `migration_2_upgrades_an_existing_board_in_place` |
+| NFR-REL-4 | Never fail a stand-up because a repo is missing, isn't git or has no email; skip it | Done | `board.rs:1010` |
+| NFR-REL-5 | Time out `git` calls so a dead network mount can't hang a stand-up | Planned | Noted at `board.rs:1002` |
+| NFR-REL-6 | Export, import and back up the board (JSON, Markdown, CSV) | Planned | — |
+
+## Performance
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-PERF-1 | Answer any CLI or MCP call in under 200 ms on a 1,000-task board, excluding `git` (proposed target) | Partial | Not measured; needs a benchmark |
+| NFR-PERF-2 | Use almost no CPU when the terminal board is idle: redraw at ~30 fps only while something moves, otherwise sleep until a key or the 2 s refresh | Done | `ui.rs:102` |
+| NFR-PERF-3 | Show every task on boards up to 1,000 tasks and keep search fast to 5,000. **Gap:** the terminal board loads at most 1,000 tasks and search is a `LIKE` scan | Partial | `tui.rs:25`, `board.rs:659` |
+| NFR-PERF-4 | Build a small release binary: LTO, one codegen unit, stripped, opt-level 3 | Done | `Cargo.toml` `[profile.release]` |
+
+## Portability
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-PORT-1 | Run on Linux, macOS and Windows. **Gap:** the session hook falls back to `huddle.cmd`, the commit hook doesn't | Partial | `hooks/hooks.json`, `hooks.rs:11` |
+| NFR-PORT-2 | Store times as UTC epoch milliseconds and read days in local time, safe across daylight-saving changes | Done | `time.rs:15` |
+| NFR-PORT-3 | Let the user set the work week, end-of-day time and focus length | Planned | Fixed today: Sat–Sun weekend, 18:00, 25 min |
+
+## Usability
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-USE-1 | Make every error say what was wrong and how to fix it (known projects, accepted date forms, valid statuses) | Done | e.g. `board.rs:310`, `time.rs:106` |
+| NFR-USE-2 | Fit or scroll every screen at 80×24. **Gap:** overlays and panels cut content | Partial | See the [review](../reviews/2026-12-review.md#21-nothing-in-an-overlay-can-scroll-the-bug-you-hit) |
+| NFR-USE-3 | Install without a Rust toolchain (prebuilt binaries, package managers) | Planned | Today: `cargo install --git` |
+
+## Accessibility
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-A11Y-1 | Turn colour off when `NO_COLOR` is set | Done | `ui.rs:50` |
+| NFR-A11Y-2 | Never carry meaning by colour alone. **Gap:** priority and overdue are shown by colour only | Partial | `ui.rs:268`, `ui.rs:274` |
+| NFR-A11Y-3 | Offer a light theme and a 256-colour fallback | Planned | Today: truecolor Catppuccin Mocha only |
+
+## Maintainability
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-MAINT-1 | Keep every rule in `src/board.rs`; CLI, MCP, terminal board and hooks only call it | Done | Code review |
+| NFR-MAINT-2 | Test board logic, argument parsing, MCP handling, hooks and terminal rendering, plus end-to-end tests of the binary | Done | Unit tests in each module; `tests/cli.rs` |
+| NFR-MAINT-3 | Run tests, clippy and rustfmt in CI on all three operating systems | Planned | No `.github/workflows` yet |
+| NFR-MAINT-4 | Keep the version in one place | Planned | Set by hand in `Cargo.toml`, `Cargo.lock` and `.claude-plugin/plugin.json` |
+
+## Security
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-SEC-1 | Pass every value to SQL as a bound parameter; build statements only from fixed column names | Done | `board.rs:599` |
+| NFR-SEC-2 | Never overwrite a user's existing git hook; append one line, once | Done | `hooks.rs:80` |
+| NFR-SEC-3 | Make Claude ask before changing more than one task. **Gap:** a rule in the skill and MCP instructions, not enforced in code | Partial | `SKILL.md`, `mcp.rs:10` |
+
+## Compatibility
+
+| ID | Requirement | Status | How it is met or checked |
+|---|---|---|---|
+| NFR-COMP-1 | Stay compatible with Charlie Lite: identical migration 1, `O-12` ids, the same event payload shape | Done | Test `events_keep_charlies_payload_shape` |
+| NFR-COMP-2 | Negotiate the MCP protocol version. **Gap:** the server echoes whatever version the client asks for | Partial | `mcp.rs:40` |
+| NFR-COMP-3 | Follow the Claude Code plugin, marketplace and hooks formats | Done | `.claude-plugin/`, `hooks/hooks.json` |

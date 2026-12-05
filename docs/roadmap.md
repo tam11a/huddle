@@ -1,0 +1,72 @@
+# Roadmap
+
+Four releases take huddle from 0.7.0 to 1.0. Each one ships on its own, and each has an exit gate that must hold before the next starts. No dates are set; order matters more than timing for a one-maintainer project.
+
+Part of the [huddle documentation](README.md). The reasoning behind each item is in the [December 2026 review](reviews/2026-12-review.md).
+
+```mermaid
+flowchart LR
+    v07["0.7.0 (now)<br/>board, MCP, TUI,<br/>sprints, time"]
+    v08["0.8 Fix what's there<br/>scrolling, bugs,<br/>CI, binaries"]
+    v09["0.9 Agent-native<br/>dependencies, next task,<br/>acceptance criteria"]
+    v010["0.10 Git and sprints<br/>PR automation,<br/>sprint rollover"]
+    v10["1.0 Polish<br/>config, themes,<br/>export, reminders"]
+    v07 --> v08
+    v08 -- "gate: no cut-off screens,<br/>CI green on 3 OSes" --> v09
+    v09 -- "gate: Claude picks next task<br/>from the board alone" --> v010
+    v010 -- "gate: a merged PR<br/>closes its task" --> v10
+```
+
+## 0.8: Fix what's there
+
+| Item | Requirements |
+|---|---|
+| Scroll every overlay (help, stand-up, report, sprint): keys, mouse wheel, scrollbar, "↓ N more"; close only on `q`/`esc` | FR-TUI-5, NFR-USE-2 |
+| A full task page on `enter`: description, subtasks, notes, time, history | FR-TUI-4, FR-TUI-8 |
+| Cursor editing, bracketed paste, multi-line descriptions | FR-TUI-8 |
+| A layout that works at 80×24 | NFR-USE-2 |
+| Show any running timer in the header; warn on quit during focus | FR-TUI-6 |
+| Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
+| One config file read by every entry point (ends the `SCRUM_DB` split) | NFR-PRIV-3 |
+| Lists report totals and support paging; ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
+| `list_notes`, `get_task` with notes and history; a trash list | FR-NOTE-3, FR-TASK-3 |
+| Commit hook falls back to `huddle.cmd` and logs failures | FR-PROJ-3, NFR-PORT-1 |
+| CI (test, clippy, fmt) on Linux, macOS, Windows; prebuilt binaries | NFR-MAINT-3, NFR-USE-3 |
+
+**Exit gate:** no screen cuts content at 80×24, CI is green on all three operating systems, and a clean machine installs without Rust.
+
+## 0.9: Agent-native
+
+| Item | Requirements |
+|---|---|
+| Task dependencies (`blocked_by`) and a `next_task` tool with an urgency score | FR-TASK-10 |
+| Acceptance criteria per task; an optional Definition of Done checked on done | FR-TASK-11 |
+| An `inbox` status for quick capture, cleared in "plan my day" | FR-TASK-12 |
+| Claude Code hooks: mirror TaskCreated/TaskCompleted; a Stop hook for work with no task moved | FR-HOOK-2 |
+| Rituals as MCP prompts; board summary as an MCP resource; a lean default tool set; protocol version negotiation | FR-MCP-5, NFR-COMP-2 |
+
+**Exit gate:** asked "what next?", Claude picks a task using only `next_task`, and a session that edits code without moving a task gets a reminder.
+
+## 0.10: Git and sprints
+
+| Item | Requirements |
+|---|---|
+| Branch names and pull-request events through `gh`: opened → review, merged → done; `refs #12` links without moving | FR-PROJ-5 |
+| Stand-ups include pull requests and reviews, not only commits; `git` calls time out | FR-FACT-1, NFR-REL-5 |
+| Sprints: edit, reopen, roll unfinished work into the next sprint, scope history, capacity from velocity | FR-SPR-3, FR-SPR-4, FR-SPR-5 |
+
+**Exit gate:** merging a pull request that names a task moves it to done with no other action.
+
+## 1.0: Polish and portability
+
+| Item | Requirements |
+|---|---|
+| Config: work week, end-of-day time, focus length, theme, intro on/off | NFR-PORT-3 |
+| Light theme, 256-colour fallback, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
+| Time: manual entries, edit or discard, idle cap, a gaps report | FR-TIME-4 |
+| Reports for a month or custom range, compared with the previous period | FR-FACT-3 |
+| Export and import (JSON, Markdown, CSV, GitHub issues); `huddle backup` | NFR-REL-6 |
+| Reminders (the table already exists); scheduled stand-ups | — |
+| Version set in one place | NFR-MAINT-4 |
+
+**Exit gate:** every requirement marked Partial in 0.7.0 is Done, and the documentation matches the shipped behaviour.

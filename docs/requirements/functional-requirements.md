@@ -1,0 +1,145 @@
+# Functional requirements
+
+huddle 0.7.0 meets 31 of the 55 functional requirements below in full and 13 in part; 11 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+
+Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
+
+| Area | Done | Partial | Planned |
+|---|---|---|---|
+| [Tasks](#tasks) | 4 | 5 | 3 |
+| [Workflow](#workflow) | 4 | 0 | 0 |
+| [Projects and git](#projects-and-git) | 3 | 1 | 1 |
+| [Notes](#notes) | 2 | 0 | 1 |
+| [Sprints](#sprints) | 2 | 2 | 1 |
+| [Time](#time) | 3 | 0 | 1 |
+| [Facts and reports](#facts-and-reports) | 2 | 0 | 1 |
+| [MCP server](#mcp-server) | 4 | 0 | 1 |
+| [CLI](#cli) | 3 | 1 | 0 |
+| [Terminal board](#terminal-board) | 3 | 4 | 1 |
+| [Hooks](#hooks) | 1 | 0 | 1 |
+| **Total** | **31** | **13** | **11** |
+
+## Tasks
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-TASK-1 | Create a task with a required title and optional project, due date, priority, status (default todo), description, sprint, points, parent, repeat rule and tags; return it with its id (`#12`) | Done | `board.rs:461` |
+| FR-TASK-2 | Change any field of a task; `none` clears due, sprint, points, parent and repeat; an empty tag list clears tags | Done | `board.rs:523` |
+| FR-TASK-3 | Soft-delete and restore a task; deleted tasks never appear in lists. **Gap:** no way to list deleted tasks to find an id | Partial | `board.rs:588` |
+| FR-TASK-4 | Accept task ids as `#12`, `12` or Charlie's `O-12` | Done | `board.rs:246` |
+| FR-TASK-5 | Support four priorities: urgent, high, normal (default), low. **Gap:** output gives 0–3, not the name | Partial | `board.rs:260` |
+| FR-TASK-6 | Store tags lowercased, without `#`, deduplicated and sorted; filter lists by one tag | Done | `board.rs:370` |
+| FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. **Gap:** only self-parenting is refused, so A→B→A loops are accepted | Partial | `board.rs:566` |
+| FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past. **Gap:** undoing or re-finishing creates duplicates | Partial | `board.rs:488` |
+| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint, tag and parent, most urgent first. **Gap:** results stop at 50 with no sign that more exist | Partial | `board.rs:639` |
+| FR-TASK-10 | Record that a task is blocked by others, and recommend the next ready task by an urgency score | Planned | — |
+| FR-TASK-11 | Hold acceptance criteria per task and refuse done until they are met (optional Definition of Done) | Planned | — |
+| FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
+
+## Workflow
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-FLOW-1 | Allow any move between backlog, todo, doing, review, blocked and done | Done | `board.rs:576` |
+| FR-FLOW-2 | Require a reason to block a task (a new one or the one it already has); clear the reason when it leaves blocked | Done | `board.rs:531` |
+| FR-FLOW-3 | Set the done time when a task moves to done and clear it when it moves out | Done | `board.rs:582` |
+| FR-FLOW-4 | Log every add, move, change, delete and restore as an event with from, to and the fields changed | Done | `board.rs:611` |
+
+## Projects and git
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-PROJ-1 | Register a project by slug (a–z, 0–9, `.`, `_`, `-`) and repo path; registering again updates the path | Done | `board.rs:285` |
+| FR-PROJ-2 | On registration, install a post-commit hook that respects `core.hooksPath`, appends to an existing hook and can be skipped (`--no-hook`) | Done | `hooks.rs:71` |
+| FR-PROJ-3 | After a commit, start tasks named as `#12` (from backlog or todo) and finish tasks after a closing word (`fixes #12, #13`), only within that repo's project. **Gap:** no Windows fallback, and failures are hidden | Partial | `hooks.rs:50` |
+| FR-PROJ-4 | Include the user's own commits (by each repo's `user.email`) from every registered project in stand-up facts | Done | `board.rs:1003` |
+| FR-PROJ-5 | Move tasks from branch names and pull-request events (opened → review, merged → done); link without moving on `refs #12` | Planned | — |
+
+## Notes
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-NOTE-1 | Save a note of kind note, decision or report, optionally tied to a task or project | Done | `board.rs:692` |
+| FR-NOTE-2 | Include the period's decisions and the latest saved report in stand-up facts | Done | `board.rs:1064` |
+| FR-NOTE-3 | Read notes back, by task, project or kind | Planned | — |
+
+## Sprints
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-SPR-1 | Create a sprint with a name, optional goal and project, a start (default today) and an end (default two weeks) | Done | `board.rs:716` |
+| FR-SPR-2 | Put tasks in a sprint by id or as `current` | Done | `board.rs:386` |
+| FR-SPR-3 | Report progress in points (tasks when none have points), days left, and a daily burndown with an ideal line. **Gap:** scope added mid-sprint is drawn as if present from day one | Partial | `board.rs:740` |
+| FR-SPR-4 | List open or all sprints; close one and return what is unfinished. **Gap:** closing twice overwrites the close time; no edit or reopen | Partial | `board.rs:794` |
+| FR-SPR-5 | Roll unfinished work into the next sprint and suggest capacity from past velocity | Planned | — |
+
+## Time
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-TIME-1 | Start a timer on an open task; one runs at a time, starting another stops it, and a backlog or todo task moves to doing | Done | `board.rs:817` |
+| FR-TIME-2 | Stop the timer and report this session's time and the task's total | Done | `board.rs:830` |
+| FR-TIME-3 | Show tracked time on tasks and in facts and reports (total and top 8 tasks) | Done | `board.rs:844` |
+| FR-TIME-4 | Log time after the fact, edit or discard entries, and cap a timer left running while idle | Planned | — |
+
+## Facts and reports
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, decisions, commits, last report, time and running sprints | Done | `board.rs:1036` |
+| FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak, cycle time (median and average), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:908` |
+| FR-FACT-3 | Report on a month or a custom range and compare with the previous period | Planned | — |
+
+## MCP server
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get no reply | Done | `mcp.rs:30` |
+| FR-MCP-2 | Offer 15 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs:112` |
+| FR-MCP-3 | Return board errors as tool results with `isError`, not as protocol errors | Done | `mcp.rs:48` |
+| FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
+| FR-MCP-5 | Offer the rituals as MCP prompts and the board summary as a resource | Planned | — |
+
+## CLI
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-CLI-1 | Print results as JSON on stdout; print `Error: …` on stderr and exit non-zero on failure | Done | `main.rs:23` |
+| FR-CLI-2 | Accept `--name value` and `--name=value`; reject unknown options with the usage text | Done | `cli.rs:42` |
+| FR-CLI-3 | Read dates as ISO dates or times, today, tomorrow, weekday names, `+30m`, `+2h`, `+3d`, each with an optional time; a date with no time means 18:00. **Gap:** "month" reads as Monday; no weeks or "next fri"; "fri" on a Friday evening is already past | Partial | `time.rs:70` |
+| FR-CLI-4 | With no command and no terminal, print the usage instead of opening the board | Done | `main.rs:16` |
+
+## Terminal board
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-TUI-1 | Show one column per status with a card per task (priority, id, title, due date coloured by urgency, blocker, points, subtasks, time, repeat, project, tags); done shows only today's | Done | `ui.rs:222` |
+| FR-TUI-2 | Edit from the keyboard: move, done, block and unblock, add, title, description, project, due, points, tags, priority, delete with confirmation, one-step undo. **Gap:** priority only goes up | Partial | `tui.rs:321` |
+| FR-TUI-3 | Filter by text as you type and by project; switch to a single list view | Done | `tui.rs:140` |
+| FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24. **Gap:** long descriptions and more than ~7 projects are cut | Partial | `ui.rs:344` |
+| FR-TUI-5 | Open stand-up, report, sprint and help screens. **Gap:** they can't scroll and any key closes them, so long content is cut | Partial | `tui.rs:246` |
+| FR-TUI-6 | Run a 25-minute focus timer on the selected task that records its time. **Gap:** timers started elsewhere don't show | Partial | `tui.rs:385` |
+| FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear | Done | `tui.rs:437` |
+| FR-TUI-8 | Offer a full task page, mouse support, and multi-line input that is safe to paste into | Planned | — |
+
+### Terminal board keys (0.7.0)
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| ← → ↑ ↓, h j k l | pick a task | `<` `>` | move back or forward along backlog → done |
+| `d` | done | `b` | block (asks the reason) or unblock |
+| `a` | add to this column | `e` / `E` | edit title / description |
+| `o` | set project | `t` | set due date |
+| `p` | raise priority (wraps) | `n` / `g` | story points / tags |
+| `x` | delete (asks) | `u` | undo the last change |
+| `/` | search as you type | `P` | cycle one project at a time |
+| `tab` | columns ↔ list | `esc` | clear filters |
+| `f` | 25-minute focus, or stop it | `s` / `r` / `S` | stand-up / report / sprint |
+| `?` | help | `q`, ctrl-c | quit |
+
+## Hooks
+
+| ID | Requirement | Status | Code |
+|---|---|---|---|
+| FR-HOOK-1 | At Claude Code session start, print what is doing, blocked, in review and overdue and whether the folder is a huddle project; print nothing when there is nothing to say | Done | `hooks.rs:99` |
+| FR-HOOK-2 | Catch work a session did with no task moved (Stop hook) and mirror Claude Code's own task list (TaskCreated, TaskCompleted) | Planned | — |
