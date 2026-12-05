@@ -13,9 +13,7 @@ fn local(ms: i64) -> DateTime<Local> {
 
 /// A local wall-clock time as epoch ms; a time inside a DST gap moves forward an hour.
 pub fn at_local(t: NaiveDateTime) -> i64 {
-    Local.from_local_datetime(&t).earliest()
-        .or_else(|| Local.from_local_datetime(&(t + Duration::hours(1))).earliest())
-        .map_or(0, |d| d.timestamp_millis())
+    Local.from_local_datetime(&t).earliest().or_else(|| Local.from_local_datetime(&(t + Duration::hours(1))).earliest()).map_or(0, |d| d.timestamp_millis())
 }
 
 pub fn start_of_day(ms: i64) -> i64 {
@@ -101,7 +99,9 @@ pub fn parse_when(input: &str, now: i64) -> Result<i64, String> {
             return Ok(if day.is_none() && t < now { at_local((date + Duration::days(1)).and_hms_opt(h, m, 0).unwrap_or_default()) } else { t });
         }
     }
-    DateTime::parse_from_rfc3339(input.trim()).map(|d| d.timestamp_millis()).ok()
+    DateTime::parse_from_rfc3339(input.trim())
+        .map(|d| d.timestamp_millis())
+        .ok()
         .or_else(|| NaiveDateTime::parse_from_str(input.trim(), "%Y-%m-%dT%H:%M:%S").ok().map(at_local))
         .ok_or_else(|| format!("can't read the date/time \"{input}\" (try 2026-10-31, tomorrow 9:30, fri, +2h)"))
 }

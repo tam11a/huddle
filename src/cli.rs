@@ -11,7 +11,8 @@ pub enum Out {
 }
 
 pub fn usage() -> String {
-    format!(r##"huddle [<command> [args]]   (prints JSON; board file: {})
+    format!(
+        r##"huddle [<command> [args]]   (prints JSON; board file: {})
   (no command, in a terminal)                 open the interactive board
   mcp                                         serve these commands as MCP tools over stdio (Claude connects to it)
   add "<title>" [--project p] [--due d] [--priority urgent|high|normal|low] [--status s] [--desc text]
@@ -30,11 +31,34 @@ pub fn usage() -> String {
   project list
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
-dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, +2h"##, board::db_file(), board::STATUSES.join(", "))
+dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, +2h"##,
+        board::db_file(),
+        board::STATUSES.join(", ")
+    )
 }
 
-const VALUES: [&str; 20] = ["project", "due", "priority", "status", "desc", "reason", "title", "query", "due-before", "kind", "task",
-    "sprint", "points", "parent", "every", "tags", "tag", "start", "end", "goal"];
+const VALUES: [&str; 20] = [
+    "project",
+    "due",
+    "priority",
+    "status",
+    "desc",
+    "reason",
+    "title",
+    "query",
+    "due-before",
+    "kind",
+    "task",
+    "sprint",
+    "points",
+    "parent",
+    "every",
+    "tags",
+    "tag",
+    "start",
+    "end",
+    "goal",
+];
 const FLAGS: [&str; 5] = ["delete", "restore", "help", "no-hook", "all"];
 
 /// Splits argv into positionals and --options, the way the Node version's parseArgs did.
@@ -77,22 +101,70 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
     let task = |t: board::Task| json(t.view());
 
     match if o("help").is_some() { Some("help") } else { arg(0) } {
-        Some("add") => task(board::add_task(db, &NewTask {
-            title: need(Some(rest), "title")?, project: o("project"), due: o("due"), priority: o("priority"), status: o("status"), description: o("desc"),
-            sprint: o("sprint"), points: o("points"), parent: o("parent"), recur: o("every"), tags: o("tags"),
-        }, now())?),
-        Some("move") => task(board::update_task(db, need(arg(1), "task id")?, &Patch {
-            status: Some(need(arg(2), "status")?), blocked_reason: o("reason"), ..Default::default()
-        }, now())?),
-        Some("update") => task(board::update_task(db, need(arg(1), "task id")?, &Patch {
-            title: o("title"), due: o("due"), priority: o("priority"), project: o("project"), status: o("status"),
-            blocked_reason: o("reason"), description: o("desc"), delete: o("delete").is_some(), restore: o("restore").is_some(),
-            sprint: o("sprint"), points: o("points"), parent: o("parent"), recur: o("every"), tags: o("tags"),
-        }, now())?),
-        Some("list") => json(board::list_tasks(db, &Filter {
-            status: o("status"), project: o("project"), query: o("query"), due_before: o("due-before"), limit: Some(50),
-            sprint: o("sprint"), tag: o("tag"), parent: o("parent"), ..Default::default()
-        }, now())?.iter().map(board::Task::view).collect()),
+        Some("add") => task(board::add_task(
+            db,
+            &NewTask {
+                title: need(Some(rest), "title")?,
+                project: o("project"),
+                due: o("due"),
+                priority: o("priority"),
+                status: o("status"),
+                description: o("desc"),
+                sprint: o("sprint"),
+                points: o("points"),
+                parent: o("parent"),
+                recur: o("every"),
+                tags: o("tags"),
+            },
+            now(),
+        )?),
+        Some("move") => task(board::update_task(
+            db,
+            need(arg(1), "task id")?,
+            &Patch { status: Some(need(arg(2), "status")?), blocked_reason: o("reason"), ..Default::default() },
+            now(),
+        )?),
+        Some("update") => task(board::update_task(
+            db,
+            need(arg(1), "task id")?,
+            &Patch {
+                title: o("title"),
+                due: o("due"),
+                priority: o("priority"),
+                project: o("project"),
+                status: o("status"),
+                blocked_reason: o("reason"),
+                description: o("desc"),
+                delete: o("delete").is_some(),
+                restore: o("restore").is_some(),
+                sprint: o("sprint"),
+                points: o("points"),
+                parent: o("parent"),
+                recur: o("every"),
+                tags: o("tags"),
+            },
+            now(),
+        )?),
+        Some("list") => json(
+            board::list_tasks(
+                db,
+                &Filter {
+                    status: o("status"),
+                    project: o("project"),
+                    query: o("query"),
+                    due_before: o("due-before"),
+                    limit: Some(50),
+                    sprint: o("sprint"),
+                    tag: o("tag"),
+                    parent: o("parent"),
+                    ..Default::default()
+                },
+                now(),
+            )?
+            .iter()
+            .map(board::Task::view)
+            .collect(),
+        ),
         Some("note") => json(board::add_note(db, need(Some(rest), "note text")?, o("kind"), o("task"), o("project"), now())?),
         Some("project") => match arg(1) {
             Some("add") => {
@@ -103,7 +175,15 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             _ => err(format!("project add|list\n\n{}", usage())),
         },
         Some("sprint") => match arg(1) {
-            Some("add") => json(board::add_sprint(db, need(Some(p.get(2..).unwrap_or_default().join(" ").as_str()), "sprint name")?, o("project"), o("start"), o("end"), o("goal"), now())?),
+            Some("add") => json(board::add_sprint(
+                db,
+                need(Some(p.get(2..).unwrap_or_default().join(" ").as_str()), "sprint name")?,
+                o("project"),
+                o("start"),
+                o("end"),
+                o("goal"),
+                now(),
+            )?),
             Some("list") => json(board::list_sprints(db, o("all").is_some(), now())?.into()),
             Some("show") => json(board::sprint_detail(db, arg(2).unwrap_or("current"), now())?),
             Some("close") => json(board::close_sprint(db, need(arg(2), "sprint id")?, now())?),

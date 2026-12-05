@@ -237,11 +237,27 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
             let or_none = |v: Option<String>| v.unwrap_or_else(|| "none".into());
             let (sprint, points) = (or_none(p.sprint_id.map(|i| i.to_string())), or_none(p.points.map(|n| n.to_string())));
             let (parent, recur, tags) = (or_none(p.parent_id.map(|i| i.to_string())), or_none(p.recur.clone()), p.tags.join(","));
-            let t = board::update_task(db, &p.id.to_string(), &Patch {
-                status: Some(&p.status), blocked_reason: p.blocked_reason.as_deref(), title: Some(&p.title), description: Some(&p.description),
-                priority: Some(&priority), due: Some(&due), project: Some(&project), restore: cur.deleted_at.is_some() && p.deleted_at.is_none(),
-                delete: false, sprint: Some(&sprint), points: Some(&points), parent: Some(&parent), recur: Some(&recur), tags: Some(&tags),
-            }, now)?;
+            let t = board::update_task(
+                db,
+                &p.id.to_string(),
+                &Patch {
+                    status: Some(&p.status),
+                    blocked_reason: p.blocked_reason.as_deref(),
+                    title: Some(&p.title),
+                    description: Some(&p.description),
+                    priority: Some(&priority),
+                    due: Some(&due),
+                    project: Some(&project),
+                    restore: cur.deleted_at.is_some() && p.deleted_at.is_none(),
+                    delete: false,
+                    sprint: Some(&sprint),
+                    points: Some(&points),
+                    parent: Some(&parent),
+                    recur: Some(&recur),
+                    tags: Some(&tags),
+                },
+                now,
+            )?;
             follow(s, db, t.id, now)?;
             s.msg = format!("{} {}: undone", fmt_id(t.id), t.title);
             s.flash = Some((t.id, Instant::now()));
@@ -339,10 +355,14 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.filter = v.to_string();
             Ok(())
         }
-        Action::Points(id) => change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v.is_empty() || v == "none" { "points cleared" } else { "points set" }, false, now),
+        Action::Points(id) => {
+            change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v.is_empty() || v == "none" { "points cleared" } else { "points set" }, false, now)
+        }
         Action::Tags(id) => change(s, db, id, &Patch { tags: Some(v), ..Default::default() }, if v.is_empty() { "tags cleared" } else { "tags set" }, false, now),
         Action::Description(id) => change(s, db, id, &Patch { description: Some(v), ..Default::default() }, "description saved", false, now),
-        Action::Project(id) => change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v.is_empty() { "project cleared" } else { "project set" }, false, now),
+        Action::Project(id) => {
+            change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v.is_empty() { "project cleared" } else { "project set" }, false, now)
+        }
         Action::Block(id) => {
             change(s, db, id, &Patch { status: Some("blocked"), blocked_reason: Some(v), ..Default::default() }, "→ blocked", false, now)?;
             s.sel = None; // like done: keep the cursor in this column
@@ -385,7 +405,10 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                 Some(p) => slugs.iter().skip_while(|x| **x != p).nth(1).copied(),
             };
             s.project = next.cloned();
-            s.msg = match &s.project { Some(p) => format!("showing project {p}"), None => "showing all projects".into() };
+            s.msg = match &s.project {
+                Some(p) => format!("showing project {p}"),
+                None => "showing all projects".into(),
+            };
         }
         "escape" if !s.filter.is_empty() || s.project.is_some() => {
             s.filter.clear();
@@ -439,7 +462,13 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                     change(s, db, t.id, &Patch { priority: Some(&p.to_string()), ..Default::default() }, &format!("priority {}", PRIORITY[p as usize]), false, now)?
                 }
                 "x" => {
-                    s.prompt = Some(Prompt { label: format!("Delete {} {}?", fmt_id(t.id), t.title), value: String::new(), confirm: true, opened: Instant::now(), action: Action::Delete(t.id) })
+                    s.prompt = Some(Prompt {
+                        label: format!("Delete {} {}?", fmt_id(t.id), t.title),
+                        value: String::new(),
+                        confirm: true,
+                        opened: Instant::now(),
+                        action: Action::Delete(t.id),
+                    })
                 }
                 _ => {}
             }
