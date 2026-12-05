@@ -106,6 +106,8 @@ enum Toml {
     Int(i64),
     Bool(bool),
     List(Vec<String>),
+    /// An unquoted word that isn't a number or true/false; each key says how to write it.
+    Bare(String),
 }
 
 impl Toml {
@@ -115,6 +117,7 @@ impl Toml {
             Toml::Int(_) => "a number",
             Toml::Bool(_) => "true or false",
             Toml::List(_) => "a list",
+            Toml::Bare(_) => "an unquoted word",
         }
     }
 }
@@ -141,11 +144,18 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
         let v = value_of(value.trim()).map_err(at)?;
         let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
         match (key, &v) {
-            ("db", Toml::Str(s)) => c.db = Some(db_path(s, home).map_err(at)?),
+            ("db" | "end_of_day" | "theme" | "colors", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
+            ("intro", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
+                return Err(at(format!("intro must be true or false in lower case: intro = {}", w.to_lowercase())));
+            }
+            ("intro", Toml::Bare(w)) => return Err(at(format!("intro must be true or false, not {w}"))),
+            ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
+            ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
+            ("db", Toml::Str(s)) => c.db = Some(board_path(s, home, cfg!(windows), "db").map_err(at)?),
             ("workdays", Toml::List(days)) => c.workdays = workdays(days).map_err(at)?,
             ("end_of_day", Toml::Str(s)) => c.end_of_day = hh_mm(s).ok_or_else(|| at(format!("end_of_day must be a time like \"18:00\", not \"{s}\"")))?,
             ("focus_minutes", Toml::Int(m)) if (1..=600).contains(m) => c.focus_minutes = *m as u64,
-            ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be 1 to 600, not {m}"))),
+            ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
             ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
             ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
             ("intro", Toml::Bool(b)) => c.intro = *b,
@@ -182,7 +192,7 @@ fn value_of(s: &str) -> std::result::Result<Toml, String> {
         let v = match word {
             "true" => Toml::Bool(true),
             "false" => Toml::Bool(false),
-            _ => Toml::Int(word.replace('_', "").parse().map_err(|_| format!("can't read the value \"{word}\" (quote text: \"{word}\")"))?),
+            _ => word.replace('_', "").parse().map_or_else(|_| Toml::Bare(word.into()), Toml::Int),
         };
         (v, &s[end..])
     };
@@ -214,18 +224,36 @@ fn string(s: &str) -> std::result::Result<(String, &str), String> {
     Err("a string is missing its closing quote".into())
 }
 
-/// The board file: absolute, or starting with `~/`. A relative path would mean a different board in every folder.
-fn db_path(s: &str, home: Option<&Path>) -> std::result::Result<String, String> {
-    let p = match s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
-        Some(rest) => home.ok_or("db starts with ~ but HOME isn't set")?.join(rest),
-        None => PathBuf::from(s),
+/// A board file as the config's `db` or SCRUM_DB names it: absolute, or starting with `~/`. A relative path would mean a
+/// different board in every folder. On Windows an absolute path has a drive letter (`C:\boards\scrum.db`) or is a
+/// network path (`\\server\share\scrum.db`); a Git Bash path like `/c/boards/scrum.db` is read as `C:\boards\scrum.db`, and
+/// any other path starting with `/` or `\` is refused, since Windows would put it on whichever drive is current.
+pub fn board_path(s: &str, home: Option<&Path>, windows: bool, what: &str) -> std::result::Result<String, String> {
+    let p: String = match s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        Some(rest) => home.ok_or(format!("{what} starts with ~ but HOME isn't set"))?.join(rest).to_string_lossy().into(),
+        None => s.into(),
     };
-    // `/x` counts as absolute everywhere, so a Git Bash style path works on Windows too
-    if p.is_absolute() || p.has_root() {
-        Ok(p.to_string_lossy().into())
-    } else {
-        Err(format!("db must be an absolute path or start with ~/ (\"{s}\" would mean a different board in every folder)"))
+    let relative = || format!("{what} must be an absolute path or start with ~/ (\"{s}\" would mean a different board in every folder)");
+    let sep = |b: u8| b == b'/' || b == b'\\';
+    let b = p.as_bytes();
+    if !windows {
+        return if p.starts_with('/') { Ok(p) } else { Err(relative()) };
     }
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && sep(b[2]);
+    let network = b.len() >= 2 && sep(b[0]) && sep(b[1]);
+    if drive || network {
+        return Ok(p);
+    }
+    if b.len() >= 2 && sep(b[0]) && b[1].is_ascii_alphabetic() && (b.len() == 2 || sep(b[2])) {
+        let rest = p[2..].replace('/', "\\");
+        return Ok(format!("{}:{}", (b[1] as char).to_ascii_uppercase(), if rest.is_empty() { "\\" } else { &rest }));
+    }
+    if b.first().is_some_and(|c| sep(*c)) {
+        return Err(format!(
+            "on Windows {what} needs a drive letter (C:\\boards\\scrum.db), a network path (\\\\server\\share\\scrum.db) or a Git Bash path (/c/boards/scrum.db); \"{s}\" would be on whichever drive is current"
+        ));
+    }
+    Err(relative())
 }
 
 fn workdays(days: &[String]) -> std::result::Result<[bool; 7], String> {
@@ -297,7 +325,8 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 
 # The board file. SCRUM_DB, if set, still wins. Set it here rather than only in Claude Code's settings, so the
 # git hook and the terminal board use the same board as Claude. Absolute, or starting with ~/.
-# Windows paths go in single quotes: db = 'C:\Users\me\boards\scrum.db'
+# Windows paths go in single quotes and need a drive letter: db = 'C:\Users\me\boards\scrum.db'
+# (a Git Bash path such as "/c/Users/me/boards/scrum.db" is read as C:\Users\me\boards\scrum.db).
 # db = "~/.local/share/huddle/scrum.db"
 
 # The days you work: streaks skip the others, and "weekdays" repeats land only on these.
@@ -372,19 +401,22 @@ mod tests {
         assert_eq!(c.workday_names(), ["mon", "tue", "wed", "thu", "fri"]);
     }
 
+    const HOME: &str = if cfg!(windows) { r"C:\Users\me" } else { "/home/me" };
+
     #[test]
     fn every_setting_reads() {
         let c = parse(
             "# mine\n\u{feff}db = \"~/boards/b.db\"  # a comment\nworkdays = [\"sun\", \"Monday\", 'tues',]\nend_of_day = \"17:30\"\nfocus_minutes = 50\ntheme = \"light\"\ncolors = '256'\nintro = false\n",
-            Some(Path::new("/home/me")),
+            Some(Path::new(HOME)),
         )
         .unwrap();
-        assert_eq!(c.db, Some(Path::new("/home/me").join("boards/b.db").to_string_lossy().into()));
+        assert_eq!(c.db, Some(Path::new(HOME).join("boards/b.db").to_string_lossy().into()));
         assert_eq!(c.workday_names(), ["mon", "tue", "sun"]);
         assert_eq!((c.end_of_day, c.focus_minutes, c.theme, c.colors, c.intro), ((17, 30), 50, "light", "256", false));
         assert_eq!(c.set.len(), 7);
         assert_eq!(parse(TEMPLATE, None).unwrap(), Config::default()); // the template changes nothing until a line is uncommented
-        assert_eq!(parse("db = '/b/c\\d.db'", None).unwrap().db.as_deref(), Some("/b/c\\d.db")); // single quotes are literal
+        let literal = if cfg!(windows) { r"D:\b\c\d.db" } else { r"/b/c\d.db" };
+        assert_eq!(parse(&format!("db = '{literal}'"), None).unwrap().db.as_deref(), Some(literal)); // single quotes are literal
     }
 
     #[test]
@@ -396,7 +428,10 @@ mod tests {
         fails("\n\nfocus_minuts = 5", "line 3: unknown setting \"focus_minuts\"");
         fails("[board]", "tables aren't used");
         fails("theme = \"blue\"", "theme must be one of dark, light, mono");
-        fails("theme = dark", "can't read the value \"dark\" (quote text");
+        fails("theme = dark", "theme must be a quoted string: theme = \"dark\"");
+        fails("intro = True", "intro must be true or false in lower case: intro = true");
+        fails("focus_minutes = 1.5", "focus_minutes must be a whole number from 1 to 600, not 1.5");
+        fails("focus_minutes = 99999999999999999999", "whole number from 1 to 600, not 99999999999999999999");
         fails("focus_minutes = \"25\"", "focus_minutes must be a whole number, not a string");
         fails("focus_minutes = 0", "1 to 600");
         fails("end_of_day = \"6pm\"", "a time like \"18:00\"");
@@ -406,12 +441,29 @@ mod tests {
         fails("db = \"boards/b.db\"", "absolute path or start with ~/");
         fails("db = \"~/b.db\"", "HOME isn't set");
         fails("db = \"C:\\boards\"", "single quotes");
-        fails("intro = yes", "can't read the value");
-        fails("intro = true false", "can't read the value \"true false\"");
+        fails("intro = yes", "intro must be true or false, not yes");
+        fails("intro = true false", "intro must be true or false, not true false");
         fails("theme = \"dark\" light", "unexpected \"light\" after the value");
         fails("theme = \"dark", "closing quote");
         fails("intro = true\nintro = false", "line 2: \"intro\" is set twice");
         fails("intro", "expected key = value");
+    }
+
+    #[test]
+    fn board_paths_need_a_drive_on_windows_and_git_bash_paths_are_translated() {
+        let win = |s: &str| board_path(s, Some(Path::new(r"C:\Users\me")), true, "db");
+        assert_eq!(win(r"C:\boards\b.db").unwrap(), r"C:\boards\b.db");
+        assert_eq!(win("d:/boards/b.db").unwrap(), "d:/boards/b.db");
+        assert_eq!(win(r"\\server\share\b.db").unwrap(), r"\\server\share\b.db");
+        assert_eq!(win("/c/hudtest/x.db").unwrap(), r"C:\hudtest\x.db"); // Git Bash style, not <current drive>:\c\hudtest
+        assert_eq!(win("~/b.db").unwrap(), Path::new(r"C:\Users\me").join("b.db").to_string_lossy());
+        assert!(win("/hudtest/x.db").unwrap_err().contains("drive letter"));
+        assert!(win(r"\boards\b.db").unwrap_err().contains("whichever drive is current"));
+        assert!(win("C:boards").unwrap_err().contains("absolute path"));
+        assert!(win("boards/b.db").unwrap_err().contains("absolute path"));
+        let unix = |s: &str| board_path(s, Some(Path::new("/home/me")), false, "db");
+        assert_eq!(unix("/c/hudtest/x.db").unwrap(), "/c/hudtest/x.db"); // only Windows translates
+        assert!(unix(r"C:\boards\b.db").is_err());
     }
 
     #[test]

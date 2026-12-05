@@ -75,15 +75,22 @@ pub fn db_file() -> Result<String> {
 
 /// The board file and what chose it: "SCRUM_DB", "config" or "default".
 pub fn db_source() -> Result<(String, &'static str)> {
-    db_file_from(|k| env::var_os(k), crate::config::get().db.as_deref())
+    db_file_from(|k| env::var_os(k), crate::config::get().db.as_deref(), cfg!(windows))
 }
 
 /// The board file from SCRUM_DB, the config file's `db`, XDG_DATA_HOME, HOME or USERPROFILE. With none of them it
 /// fails rather than fall back to a path relative to the current folder, which would quietly start a second board.
-fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option<&str>) -> Result<(String, &'static str)> {
+/// SCRUM_DB follows the config file's `db` rules (absolute, or `~/`; on Windows a drive letter, a network path or a Git
+/// Bash `/c/...` path), so a relative one can't start a board in every folder; ":memory:" is a board that lasts one run.
+fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option<&str>, windows: bool) -> Result<(String, &'static str)> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     if let Some(f) = var("SCRUM_DB") {
-        return Ok((f.to_string_lossy().into(), "SCRUM_DB"));
+        let f = f.to_string_lossy();
+        if f == ":memory:" {
+            return Ok((f.into(), "SCRUM_DB"));
+        }
+        let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);
+        return crate::config::board_path(&f, home.as_deref(), windows, "SCRUM_DB").map(|f| (f, "SCRUM_DB")).map_err(Error::invalid);
     }
     if let Some(f) = config {
         return Ok((f.into(), "config"));
@@ -2628,13 +2635,12 @@ mod tests {
     fn no_home_is_an_error_not_a_relative_path() {
         use std::ffi::OsString;
         let with_config = |vars: &'static [(&'static str, &'static str)], config: Option<&str>| {
-            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config).map(|(f, _)| f)
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config, false).map(|(f, _)| f)
         };
         let with = |vars| with_config(vars, None);
         assert!(with(&[]).unwrap_err().0.contains("HOME"));
         assert!(with(&[("HOME", "")]).is_err());
         assert!(with(&[("XDG_DATA_HOME", "relative/data")]).is_err()); // a relative XDG_DATA_HOME doesn't count
-        assert_eq!(with(&[("SCRUM_DB", "board.db")]).unwrap(), "board.db"); // asked for by name: fine
         let home = with(&[("USERPROFILE", "/u/me")]).unwrap();
         assert!(Path::new(&home).starts_with("/u/me") && home.ends_with("scrum.db"), "{home}");
     }
@@ -2643,12 +2649,30 @@ mod tests {
     fn the_config_file_chooses_the_board_unless_scrum_db_is_set() {
         use std::ffi::OsString;
         let with = |vars: &'static [(&'static str, &'static str)], config: Option<&str>| {
-            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config)
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config, false)
         };
         assert_eq!(with(&[("HOME", "/u/me")], Some("/b/mine.db")).unwrap(), ("/b/mine.db".to_string(), "config"));
         assert_eq!(with(&[], Some("/b/mine.db")).unwrap(), ("/b/mine.db".to_string(), "config")); // no HOME needed
         assert_eq!(with(&[("SCRUM_DB", "/b/env.db")], Some("/b/mine.db")).unwrap(), ("/b/env.db".to_string(), "SCRUM_DB"));
         assert_eq!(with(&[("HOME", "/u/me")], None).unwrap().1, "default");
+    }
+
+    #[test]
+    fn scrum_db_must_be_absolute_like_the_config_files_db() {
+        use std::ffi::OsString;
+        let with = |vars: &'static [(&'static str, &'static str)], windows: bool| {
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), None, windows).map(|(f, _)| f).map_err(|e| e.0)
+        };
+        // a relative SCRUM_DB would start a new board in every folder
+        assert!(with(&[("SCRUM_DB", "board.db"), ("HOME", "/u/me")], false).unwrap_err().contains("SCRUM_DB must be an absolute path"));
+        assert!(with(&[("SCRUM_DB", "boards/b.db")], true).unwrap_err().contains("absolute path"));
+        assert_eq!(with(&[("SCRUM_DB", ":memory:")], false).unwrap(), ":memory:"); // tests use a board that lasts one run
+        assert_eq!(with(&[("SCRUM_DB", "/b/env.db")], false).unwrap(), "/b/env.db");
+        assert!(with(&[("SCRUM_DB", "~/b.db"), ("HOME", "/u/me")], false).unwrap().ends_with("b.db"));
+        // on Windows: a drive letter or network path, a Git Bash path read as its drive, nothing on "the current drive"
+        assert_eq!(with(&[("SCRUM_DB", r"C:\b\env.db")], true).unwrap(), r"C:\b\env.db");
+        assert_eq!(with(&[("SCRUM_DB", "/c/hudtest/x.db")], true).unwrap(), r"C:\hudtest\x.db");
+        assert!(with(&[("SCRUM_DB", r"\boards\env.db")], true).unwrap_err().contains("drive letter"));
     }
 
     #[test]
