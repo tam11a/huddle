@@ -137,7 +137,7 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 Some(p) => std::path::absolute(p)?,
                 None => std::env::current_dir()?,
             };
-            crate::hooks::add_project(db, &need("slug")?, &path, a["hook"].as_bool() != Some(false))?
+            crate::hooks::add_project(db, &need("slug")?, &path, a["hook"].as_bool() != Some(false), a["replace"].as_bool() == Some(true))?
         }
         "list_projects" => board::list_projects(db)?.into_iter().map(|(slug, path)| json!({ "slug": slug, "path": path })).collect(),
         "facts" => board::facts(db, &need("period")?, n)?,
@@ -167,10 +167,10 @@ fn tools() -> Value {
     json!([
         {
             "name": "add_task",
-            "description": "Create a task on the board. Returns it with its id (#12).",
+            "description": "Create a task on the board. Returns it with its id (#12). Set project when the work belongs to a registered repo: only then do commits there naming #12 move it.",
             "inputSchema": { "type": "object", "required": ["title"], "properties": {
                 "title": text("Short, starts with a verb"),
-                "project": text("A registered project slug"),
+                "project": text("A registered project slug; set it when working in a registered repo"),
                 "due": text(DATES),
                 "priority": priority,
                 "status": { "type": "string", "enum": STATUSES, "description": "Defaults to todo" },
@@ -236,11 +236,12 @@ fn tools() -> Value {
         },
         {
             "name": "add_project",
-            "description": "Register a git repo so the user's commits there show up in stand-ups. It also adds a post-commit hook: a commit naming #12 starts that task, \"fixes #12\" finishes it.",
+            "description": "Register a git repo so the user's commits there show up in stand-ups. It also adds a post-commit hook: a commit naming #12 starts task 12, \"fixes #12\" finishes it, but only when task 12 belongs to this project; tasks with no project never move from commits, so GitHub issue numbers in other repos are safe. Fails if the slug is registered to another folder (unless replace) or the folder already has a slug.",
             "inputSchema": { "type": "object", "required": ["slug"], "properties": {
                 "slug": text("Short name: a-z, 0-9, . _ -"),
                 "path": text("The repo folder; defaults to the folder Claude is working in"),
                 "hook": { "type": "boolean", "description": "Add the post-commit hook; defaults to true" },
+                "replace": { "type": "boolean", "description": "Move an already registered slug to this folder; defaults to false" },
             }},
         },
         {

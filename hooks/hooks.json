@@ -3,9 +3,12 @@
   "hooks": {
     "SessionStart": [
       {
-        "hooks": [
-          { "type": "command", "command": "huddle hook session 2>/dev/null || huddle.cmd hook session 2>/dev/null || true", "timeout": 10 }
-        ]
+        "matcher": "startup",
+        "hooks": [{ "type": "command", "command": "huddle hook session startup", "timeout": 10 }]
+      },
+      {
+        "matcher": "resume|clear|compact|fork",
+        "hooks": [{ "type": "command", "command": "huddle hook session", "timeout": 10 }]
       }
     ]
   }

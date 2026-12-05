@@ -287,7 +287,9 @@ fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now
     Ok(())
 }
 
-pub fn add_project(db: &Connection, slug: &str, path: &str) -> Result<Value> {
+/// Registers a project for a repo folder. Moving a slug that's already registered to another folder needs `replace`;
+/// a folder already registered under another slug is refused, since its commits could only ever move one of them.
+pub fn add_project(db: &Connection, slug: &str, path: &str, replace: bool) -> Result<Value> {
     let slug = slug.trim().to_lowercase();
     let ok = slug.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
@@ -295,10 +297,26 @@ pub fn add_project(db: &Connection, slug: &str, path: &str) -> Result<Value> {
         return err(format!("project slug \"{slug}\" may only use a-z, 0-9, . _ -"));
     }
     tx(db, || {
+        for (s, p) in list_projects(db)? {
+            if s == slug && !same_path(&p, path) && !replace {
+                return err(format!("project \"{slug}\" is already registered for {p}; to move it to {path}, register it again with replace (--replace)"));
+            }
+            if s != slug && same_path(&p, path) {
+                return err(format!("{path} is already registered as project \"{s}\"; use that slug, or register this one with a different folder"));
+            }
+        }
         db.execute("INSERT INTO projects (slug, path) VALUES (?1, ?2) ON CONFLICT(slug) DO UPDATE SET path = excluded.path", params![slug, path])?;
         log_event(db, "project.add", None, json!({ "slug": slug, "path": path }), crate::time::now())?;
         Ok(json!({ "slug": slug, "path": path }))
     })
+}
+
+/// Two folder paths name the same folder: compared after resolving links, `..` and case where the folders exist.
+pub fn same_path(a: &str, b: &str) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 pub fn list_projects(db: &Connection) -> Result<Vec<(String, String)>> {
@@ -1218,6 +1236,20 @@ mod tests {
     }
 
     #[test]
+    fn registering_never_moves_or_doubles_a_project_silently() {
+        let db = db();
+        add_project(&db, "web", "/tmp/web", false).unwrap();
+        add_project(&db, "web", "/tmp/web", false).unwrap(); // again, same folder: fine
+        let e = add_project(&db, "web", "/tmp/web2", false).unwrap_err().0;
+        assert!(e.contains("already registered for /tmp/web") && e.contains("--replace"), "{e}");
+        let e = add_project(&db, "site", "/tmp/web", false).unwrap_err().0;
+        assert!(e.contains("already registered as project \"web\""), "{e}");
+        assert!(add_project(&db, "site", "/tmp/web", true).is_err()); // replace moves a slug; it doesn't share a folder
+        add_project(&db, "web", "/tmp/web2", true).unwrap();
+        assert_eq!(list_projects(&db).unwrap(), [("web".to_string(), "/tmp/web2".to_string())]);
+    }
+
+    #[test]
     fn parse_id_accepts_hash_bare_and_prefixed_ids() {
         assert_eq!(parse_id("#12").unwrap(), 12);
         assert_eq!(parse_id("12").unwrap(), 12);
@@ -1267,8 +1299,8 @@ mod tests {
     #[test]
     fn stats_count_done_per_day_and_per_project() {
         let db = db();
-        add_project(&db, "web", "/tmp/web").unwrap();
-        add_project(&db, "api", "/tmp/api").unwrap();
+        add_project(&db, "web", "/tmp/web", false).unwrap();
+        add_project(&db, "api", "/tmp/api", false).unwrap();
         let mon = at("2026-10-26T10:00");
         let wed = at("2026-10-28T10:00");
         add_task(&db, &NewTask { title: "A", status: Some("done"), project: Some("web"), ..Default::default() }, mon).unwrap();
@@ -1406,8 +1438,8 @@ mod tests {
     fn current_sprint_prefers_the_global_one_and_refuses_to_guess() {
         let db = db();
         let mon = at("2026-10-26T09:00");
-        add_project(&db, "web", "/tmp/web").unwrap();
-        add_project(&db, "api", "/tmp/api").unwrap();
+        add_project(&db, "web", "/tmp/web", false).unwrap();
+        add_project(&db, "api", "/tmp/api", false).unwrap();
         add_sprint(&db, "Web sprint", Some("web"), None, None, None, mon).unwrap(); // #1
         add_sprint(&db, "Team sprint", None, None, None, None, mon).unwrap(); // #2
         let web = project_id(&db, Some("web")).unwrap();
