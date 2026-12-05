@@ -44,10 +44,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compare versions
-        shell: python
-        run: |
-          import json, sys, tomllib
-          cargo = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
-          plugin = json.load(open(".claude-plugin/plugin.json"))["version"]
-          print(f"Cargo.toml {cargo}, plugin.json {plugin}")
-          sys.exit(0 if cargo == plugin else f"version mismatch: Cargo.toml {cargo} vs .claude-plugin/plugin.json {plugin}")
+        run: sh scripts/set-version.sh --check
