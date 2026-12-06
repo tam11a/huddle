@@ -137,12 +137,15 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle sprint show current` | Prints sprint progress and the burndown |
 | `huddle start 12` / `huddle stop` | Starts and stops the timer on a task |
 | `huddle project add <slug>` | Registers the current repo (from any of its folders) and installs its post-commit hook |
+| `huddle export --format md` | Prints the board as Markdown; `--format json` is everything, for `import`; `csv` is tasks; `--out file` writes a new file |
+| `huddle import board.json` | Restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids) |
+| `huddle backup` | Copies the board file safely, even while Claude is using it, to a dated file next to it (or `--out file`) |
 | `huddle config` | Prints the settings in force and where each came from; `config path` prints the file, `config init` writes a commented one |
 | `cargo build --release` | Builds the release binary |
 | `cargo test` | Runs the unit tests and the end-to-end tests |
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
 
-The commands print JSON, which is what Claude reads; only `--help`, `config path` and the hooks print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
+The commands print JSON, which is what Claude reads; only `--help`, `config path`, the hooks and `export` as CSV or Markdown print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
 
 - **A title or path with spaces goes in quotes,** or after `--` (`huddle add --due fri -- Fix the login`). A stray word or a short option such as `-p` is an error rather than part of the title.
 

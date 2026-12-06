@@ -18,6 +18,7 @@ Part of the [huddle documentation](../README.md).
 | [ADR-10](#adr-10-soft-delete) | Soft delete | Accepted |
 | [ADR-11](#adr-11-human-friendly-json) | Human-friendly JSON | Under review |
 | [ADR-12](#adr-12-one-config-file-read-by-every-entry-point) | One config file, read by every entry point | Accepted |
+| [ADR-13](#adr-13-export-as-a-raw-dump-import-keeps-ids-only-into-an-empty-board) | Export as a raw dump; import keeps ids only into an empty board | Accepted |
 
 ## ADR-1: One binary, in Rust
 
@@ -114,3 +115,11 @@ Part of the [huddle documentation](../README.md).
 **Why.** Claude Code passes its `env` settings to the MCP server and the session hook, but not to the git post-commit hook or to a `huddle` typed in a terminal, so `SCRUM_DB` set there split the board in two (NFR-PRIV-3). A file every process reads has no such gap. Rejecting unknown keys catches typos such as `focus_minuts` instead of silently ignoring them. A hand-written parser adds no dependency (the `toml` crate would bring serde and several parser crates for seven flat keys).
 
 **Cost.** Only a subset of TOML is accepted: no tables, no multi-line strings or arrays, no dates. A config written for a newer huddle with a new key stops an older binary until the key is removed. The theme and colour depth are read once when the board opens.
+
+## ADR-13: Export as a raw dump; import keeps ids only into an empty board
+
+**Decision.** `huddle export --format json` writes every table's rows as they are stored (ids, epoch milliseconds, the event log), each task carrying its tags, with a format version (`huddle_export: 1`) and the schema version. `huddle import` reads it back in one transaction. Into an empty board every row keeps its id. A board with anything on it is refused unless `--merge`, which adds every row with a new id, points references at the new ids, and treats a project whose slug is already registered as the same project. `huddle backup` is a separate `VACUUM INTO` copy of the SQLite file.
+
+**Why.** A raw dump round-trips exactly, so a restore loses nothing (history, time entries, deleted tasks), and keeping ids means "#12" in old commits and notes still names the same task. Refusing a non-empty board by default means an import can never quietly mix two boards; `--merge` is the explicit way to do it, and it never overwrites a row. Column names are checked against the live schema, so an export from a newer huddle is refused rather than half-read. `VACUUM INTO` gives a consistent copy while Claude or the board is writing, which a file copy of a WAL database does not.
+
+**Cost.** The JSON follows the schema, so a future migration that renames a column needs import to map the old name. A merge doesn't rewrite task ids written inside event payloads or note text. The CSV and Markdown exports are one-way.

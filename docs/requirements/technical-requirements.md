@@ -47,7 +47,7 @@ Adding a dependency needs a reason that the standard library and these four can'
 | ID | Requirement | Status |
 |---|---|---|
 | TR-CLI-1 | `huddle` with no arguments opens the terminal board only when both stdin and stdout are terminals; otherwise it prints the usage | Done |
-| TR-CLI-2 | On success, print one JSON value (or plain text for `help`, `hook` and `config path`) on stdout and exit 0. A list cut short by its page also says so on stderr (`huddle: showing tasks 1-50 of 73; add --offset 50 …`) | Done |
+| TR-CLI-2 | On success, print one JSON value (or plain text for `help`, `hook`, `config path`, and `export` as CSV or Markdown) on stdout and exit 0. A list cut short by its page also says so on stderr (`huddle: showing tasks 1-50 of 73; add --offset 50 …`) | Done |
 | TR-CLI-3 | On failure, print `Error: <message>` on stderr and exit 1 | Done |
 | TR-CLI-4 | Options take `--name value` or `--name=value`; `--` ends options; `-h` means `--help`. Any other single-dash word (`-p`), an option the command doesn't take and a word past the command's arguments are errors | Done |
 | TR-CLI-5 | A title, sprint name, note or path is one argument (quoted), or for titles, names and notes the words after `--` joined by spaces; unquoted words are refused with the quoted form in the message | Done |
@@ -74,6 +74,9 @@ Adding a dependency needs a reason that the standard library and these four can'
 | `report [period]` | `today` (default), `week` | report object |
 | `hook <commit\|session>` | — | plain text |
 | `mcp` | — | runs the MCP server |
+| `export` | `--format` (`json` default, `csv`, `md`) `--out` | json: `{huddle_export: 1, huddle_version, schema, exported_at, exported_iso, projects, sprints, tasks (each with tags), notes, time_entries, reminders, events}` with raw rows and ids; csv: live tasks, one row each; md: a readable summary. With `--out`: `{file, format, bytes}`; an existing file is never overwritten |
+| `import <file.json>` | `--merge` | `{imported: {<table>: count}, merged, ids_kept}`. Into an empty board ids are kept; a board in use is refused unless `--merge`, which adds rows with new ids, keeps their links and matches projects by slug. One transaction |
+| `backup` | `--out` | `{file, bytes, tasks}`; a `VACUUM INTO` copy, by default `<board>-backup-<YYYYMMDD-HHMMSS>.db` next to the board; never overwrites |
 | `config` | — | `{file, file_from, file_exists, settings: {<key>: {value, from}}}`; `from` is `default`, `config`, or for `db` also `SCRUM_DB` |
 | `config path` | — | the config file path, plain text |
 | `config init` | — | `{file, created}`; writes a commented default file only if there is none |

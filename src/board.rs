@@ -1738,6 +1738,358 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
     Ok(out)
 }
 
+// ---------- export, import, backup ----------
+
+/// The JSON export's format version; import refuses any other.
+pub const EXPORT_VERSION: i64 = 1;
+pub const EXPORT_FORMATS: [&str; 3] = ["json", "csv", "md"];
+/// Every table in the order import fills them: what a row points at comes before it. A task's tags travel inside it.
+const EXPORT_TABLES: [&str; 7] = ["projects", "sprints", "tasks", "notes", "time_entries", "reminders", "events"];
+/// The columns that hold another row's id, and that row's table. Import maps them to the ids the rows get.
+const REFS: [(&str, &str, &str); 10] = [
+    ("sprints", "project_id", "projects"),
+    ("tasks", "project_id", "projects"),
+    ("tasks", "sprint_id", "sprints"),
+    ("tasks", "parent_id", "tasks"),
+    ("tasks", "repeat_of", "tasks"),
+    ("notes", "project_id", "projects"),
+    ("notes", "task_id", "tasks"),
+    ("time_entries", "task_id", "tasks"),
+    ("reminders", "task_id", "tasks"),
+    ("events", "task_id", "tasks"),
+];
+
+fn sql_to_json(v: rusqlite::types::ValueRef) -> Value {
+    use rusqlite::types::ValueRef as V;
+    match v {
+        V::Null | V::Blob(_) => Value::Null,
+        V::Integer(i) => json!(i),
+        V::Real(f) => json!(f),
+        V::Text(t) => json!(String::from_utf8_lossy(t)),
+    }
+}
+
+/// Every row of a table, column by column, in id order. `table` is always one of EXPORT_TABLES.
+fn table_rows(db: &Connection, table: &str) -> Result<Vec<Map<String, Value>>> {
+    let mut q = db.prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))?;
+    let names: Vec<String> = q.column_names().map(String::from).collect();
+    let rows = q.query_map([], |r| (0..names.len()).map(|i| Ok((names[i].clone(), sql_to_json(r.get_ref(i)?)))).collect::<rusqlite::Result<Map<_, _>>>())?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The whole board as one JSON value that `import` reads back: every table's rows with their ids, each task with its
+/// tags, and a version.
+pub fn export_json(db: &Connection, now: i64) -> Result<Value> {
+    let schema: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let mut out = Map::new();
+    out.insert("huddle_export".into(), json!(EXPORT_VERSION));
+    out.insert("huddle_version".into(), json!(env!("CARGO_PKG_VERSION")));
+    out.insert("schema".into(), json!(schema));
+    out.insert("exported_at".into(), json!(now));
+    out.insert("exported_iso".into(), json!(iso_local(now)));
+    let mut tags: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    for row in db.prepare("SELECT task_id, tag FROM tags ORDER BY task_id, tag")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (task, tag) = row?;
+        tags.entry(task).or_default().push(tag);
+    }
+    for table in EXPORT_TABLES {
+        let mut rows = table_rows(db, table)?;
+        if table == "tasks" {
+            for r in &mut rows {
+                let id = r["id"].as_i64().unwrap_or(0);
+                r.insert("tags".into(), json!(tags.remove(&id).unwrap_or_default()));
+            }
+        }
+        out.insert(table.into(), Value::Array(rows.into_iter().map(Value::Object).collect()));
+    }
+    Ok(Value::Object(out))
+}
+
+/// One live task for CSV and Markdown: id, title, status, priority, project, sprint, parent, points, due, tags,
+/// repeat rule, created, done, description, blocked reason.
+type Row = (
+    i64,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Vec<String>,
+    Option<String>,
+    i64,
+    Option<i64>,
+    String,
+    Option<String>,
+);
+
+fn export_rows(db: &Connection) -> Result<Vec<Row>> {
+    let sql = "SELECT t.id, t.title, t.status, t.priority, p.slug, s.name, t.parent_id, t.points, t.due_at,
+                      (SELECT group_concat(tag, char(10)) FROM tags WHERE task_id = t.id), t.recur, t.created_at, t.done_at, t.description, t.blocked_reason
+               FROM tasks t LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN sprints s ON s.id = t.sprint_id
+               WHERE t.deleted_at IS NULL ORDER BY t.id";
+    let mut q = db.prepare(sql)?;
+    let rows = q.query_map([], |r| {
+        let mut tags: Vec<String> = r.get::<_, Option<String>>(9)?.map(|t| t.split('\n').map(String::from).collect()).unwrap_or_default();
+        tags.sort();
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            tags,
+            r.get(10)?,
+            r.get(11)?,
+            r.get(12)?,
+            r.get(13)?,
+            r.get(14)?,
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One CSV field: quoted when it holds a comma, quote or line break; a leading = + - @ gets a ' so a spreadsheet
+/// shows it as text instead of running it as a formula.
+fn csv_field(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+}
+
+/// Live tasks (not deleted) as CSV, one row each, with a header. Dates are local ISO with the offset.
+pub fn export_csv(db: &Connection) -> Result<String> {
+    let mut out = String::from("id,title,status,priority,project,sprint,parent,points,due,tags,repeats,created,done,blocked_reason,description\r\n");
+    let opt = |v: Option<i64>, f: fn(i64) -> String| v.map(f).unwrap_or_default();
+    for (id, title, status, prio, project, sprint, parent, points, due, tags, recur, created, done, desc, reason) in export_rows(db)? {
+        let fields = [
+            id.to_string(),
+            title,
+            status,
+            priority_name(prio).into(),
+            project.unwrap_or_default(),
+            sprint.unwrap_or_default(),
+            opt(parent, |p| p.to_string()),
+            opt(points, |p| p.to_string()),
+            opt(due, iso_local),
+            tags.join(";"),
+            recur.unwrap_or_default(),
+            iso_local(created),
+            opt(done, iso_local),
+            reason.unwrap_or_default(),
+            desc,
+        ];
+        out += &fields.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",");
+        out += "\r\n";
+    }
+    Ok(out)
+}
+
+/// The board as Markdown for reading: live tasks by status (done last), then sprints and projects.
+pub fn export_md(db: &Connection, now: i64) -> Result<String> {
+    let rows = export_rows(db)?;
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let open = rows.iter().filter(|r| r.2 != "done").count();
+    let mut out = format!("# huddle board\n\nExported {} ({}): {open} open, {} done.\n", fmt_when(now), iso_local(now), rows.len() - open);
+    for status in ["doing", "review", "blocked", "todo", "backlog", "done"] {
+        let these: Vec<&Row> = rows.iter().filter(|r| r.2 == status).collect();
+        if these.is_empty() {
+            continue;
+        }
+        out += &format!("\n## {} ({})\n\n", status[..1].to_uppercase() + &status[1..], these.len());
+        for (id, title, _, prio, project, sprint, parent, points, due, tags, recur, _, done, _, reason) in these {
+            let mut about = vec![];
+            about.extend(project.clone());
+            if *prio < 2 {
+                about.push(priority_name(*prio).to_string());
+            }
+            about.extend(due.map(|d| format!("due {}", fmt_when(d))));
+            about.extend(done.filter(|_| status == "done").map(|d| format!("done {}", fmt_day(d))));
+            about.extend(sprint.as_ref().map(|s| format!("sprint {}", one_line(s))));
+            about.extend(parent.map(|p| format!("subtask of {}", fmt_id(p))));
+            about.extend(points.map(|p| format!("{p} pt")));
+            about.extend(recur.as_ref().map(|r| format!("repeats {r}")));
+            about.extend(tags.iter().map(|t| format!("`{t}`")));
+            about.extend(reason.as_ref().filter(|_| status == "blocked").map(|r| format!("blocked: {}", one_line(r))));
+            let tick = if status == "done" { "x" } else { " " };
+            let about = if about.is_empty() { String::new() } else { format!(" ({})", about.join(", ")) };
+            out += &format!("- [{tick}] {} {}{about}\n", fmt_id(*id), one_line(title));
+        }
+    }
+    let sprints: Vec<(String, String, i64, i64, Option<i64>)> = db
+        .prepare("SELECT name, goal, starts_at, ends_at, closed_at FROM sprints ORDER BY starts_at, id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !sprints.is_empty() {
+        out += "\n## Sprints\n\n";
+        for (name, goal, start, end, closed) in sprints {
+            let goal = if goal.trim().is_empty() { String::new() } else { format!(": {}", one_line(&goal)) };
+            let closed = if closed.is_some() { ", closed" } else { "" };
+            out += &format!("- {} ({} to {}{closed}){goal}\n", one_line(&name), fmt_day(start), fmt_day(end - 1));
+        }
+    }
+    let projects = list_projects(db)?;
+    if !projects.is_empty() {
+        out += "\n## Projects\n\n";
+        for (slug, path) in projects {
+            out += &format!("- {slug}: `{path}`\n");
+        }
+    }
+    Ok(out)
+}
+
+fn json_to_sql(v: &Value, what: &str) -> Result<Sql> {
+    Ok(match v {
+        Value::Null => Sql::Null,
+        Value::Bool(b) => Sql::Integer(i64::from(*b)),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => Sql::Integer(i),
+            None => Sql::Real(n.as_f64().unwrap_or_default()),
+        },
+        Value::String(s) => Sql::Text(s.clone()),
+        _ => return err(format!("{what} must be a plain value, not a list or object")),
+    })
+}
+
+/// Counts of what an empty board would hold no rows of.
+fn board_is_empty(db: &Connection) -> Result<bool> {
+    for table in EXPORT_TABLES {
+        let any: bool = db.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |r| r.get(0))?;
+        if any {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Restores a JSON export. Into an empty board everything keeps its id, so "#12" still means the same task. A board
+/// with anything on it is refused unless `merge`: then every row is added alongside what's there with a new id
+/// (references follow), and a project whose slug is already registered is the same project. All or nothing.
+pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Value> {
+    let version = data.get("huddle_export").and_then(Value::as_i64);
+    if version != Some(EXPORT_VERSION) {
+        return err(match version {
+            None => "this isn't a huddle JSON export (no \"huddle_export\" version); make one with `huddle export --format json`".to_string(),
+            Some(v) => format!("this export is format {v}; this huddle reads format {EXPORT_VERSION}"),
+        });
+    }
+    let schema: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if data.get("schema").and_then(Value::as_i64).is_some_and(|s| s > schema) {
+        return err("this export was made by a newer huddle; update huddle first");
+    }
+    tx(db, || {
+        let empty = board_is_empty(db)?;
+        if !empty && !merge {
+            return err(
+                "the board isn't empty; import into a new board (set SCRUM_DB or db in the config file to a new file), or add --merge to add the export's rows alongside",
+            );
+        }
+        let keep_ids = empty;
+        let mut ids: std::collections::HashMap<&str, std::collections::HashMap<i64, i64>> = std::collections::HashMap::new();
+        let mut later: Vec<(i64, &str, i64)> = vec![]; // (task, column, old id it points at): set once every task has its id
+        let mut counts = Map::new();
+        for table in EXPORT_TABLES {
+            let rows = match data.get(table) {
+                None | Some(Value::Null) => &vec![],
+                Some(Value::Array(rows)) => rows,
+                Some(_) => return err(format!("\"{table}\" must be a list")),
+            };
+            let cols: Vec<String> =
+                db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let mut n = 0;
+            for row in rows {
+                let Some(row) = row.as_object() else { return err(format!("each of \"{table}\" must be an object")) };
+                let Some(old) = row.get("id").and_then(Value::as_i64) else { return err(format!("a row of \"{table}\" has no id")) };
+                if !keep_ids && table == "projects" {
+                    let slug = row.get("slug").and_then(Value::as_str).unwrap_or_default();
+                    if let Some(id) = db.query_row("SELECT id FROM projects WHERE slug = ?1", [slug], |r| r.get::<_, i64>(0)).optional()? {
+                        ids.entry(table).or_default().insert(old, id);
+                        continue;
+                    }
+                }
+                let (mut names, mut values) = (vec![], vec![]);
+                for (k, v) in row {
+                    if (table == "tasks" && k == "tags") || (k == "id" && !keep_ids) {
+                        continue;
+                    }
+                    if !cols.contains(k) {
+                        return err(format!("\"{table}\" has no column \"{k}\" here; was this export made by a newer huddle?"));
+                    }
+                    let mut v = json_to_sql(v, &format!("{table}.{k}"))?;
+                    if let (Some((_, _, to)), Sql::Integer(r)) = (REFS.iter().find(|(t, c, _)| *t == table && c == k), &v) {
+                        if table == "tasks" && *to == "tasks" {
+                            later.push((old, if k == "parent_id" { "parent_id" } else { "repeat_of" }, *r));
+                            v = Sql::Null;
+                        } else {
+                            // a reference to a row the export doesn't have becomes no reference
+                            v = ids.get(to).and_then(|m| m.get(r)).map_or(Sql::Null, |id| Sql::Integer(*id));
+                        }
+                    }
+                    names.push(k.as_str());
+                    values.push(v);
+                }
+                let marks = vec!["?"; names.len()].join(", ");
+                db.execute(&format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(", ")), params_from_iter(values))?;
+                let id = if keep_ids { old } else { db.last_insert_rowid() };
+                ids.entry(table).or_default().insert(old, id);
+                if table == "tasks" {
+                    for tag in row.get("tags").and_then(Value::as_array).into_iter().flatten() {
+                        let Some(tag) = tag.as_str() else { return err("a task's tags must be strings") };
+                        db.execute("INSERT OR IGNORE INTO tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+                    }
+                }
+                n += 1;
+            }
+            counts.insert(table.into(), json!(n));
+        }
+        let tasks = ids.remove("tasks").unwrap_or_default();
+        for (task, column, points_at) in later {
+            if let (Some(id), Some(to)) = (tasks.get(&task), tasks.get(&points_at)) {
+                db.execute(&format!("UPDATE tasks SET {column} = ?1 WHERE id = ?2"), params![to, id])?;
+            }
+        }
+        let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids });
+        log_event(db, "board.import", None, result.clone(), now)?;
+        Ok(result)
+    })
+}
+
+/// A consistent copy of the board in one SQLite file, taken with VACUUM INTO, so it is safe while Claude or the board
+/// is writing. By default it goes next to the board as `<name>-backup-<date>-<time>.db`; an existing file is never
+/// overwritten.
+pub fn backup(db: &Connection, out: Option<&str>, now: i64) -> Result<Value> {
+    let board = db.path().unwrap_or_default();
+    let file = match out {
+        Some(f) => PathBuf::from(f),
+        None if board == ":memory:" || board.is_empty() => return err("this board is in memory; give --out <file>"),
+        None => {
+            let p = Path::new(board);
+            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scrum".into());
+            p.with_file_name(format!("{stem}-backup-{}.db", crate::time::stamp(now)))
+        }
+    };
+    if file.exists() {
+        return err(format!("{} already exists; give another --out", file.display()));
+    }
+    if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    db.execute("VACUUM INTO ?1", [file.to_string_lossy()])?;
+    // read the copy back, so a backup that can't be opened is found now rather than when it's needed
+    let copy = Connection::open(&file)?;
+    let ok: String = copy.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    let tasks: i64 = copy.query_row("SELECT count(*) FROM tasks", [], |r| r.get(0))?;
+    if ok != "ok" {
+        return err(format!("the backup at {} failed its check: {ok}", file.display()));
+    }
+    Ok(json!({ "file": file.to_string_lossy(), "bytes": fs::metadata(&file)?.len(), "tasks": tasks }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2430,5 +2782,153 @@ mod tests {
         let sat = at("2026-10-31T12:00");
         assert_eq!(streak_in(&db, sat, &sun_to_thu).unwrap(), 2); // Wed, Thu; the quiet Tuesday breaks it
         assert_eq!(streak_in(&db, sat, &[true; 7]).unwrap(), 0); // with every day a workday, quiet Friday breaks it
+    }
+
+    /// A board with one of everything: a project, a sprint, tags, a subtask whose parent came later, a repeat and its
+    /// copy, notes, time, a deleted task, and the events all that left.
+    fn full_board(now: i64) -> Connection {
+        let db = db();
+        let dir = env::temp_dir();
+        add_project(&db, "web", &dir.to_string_lossy(), false).unwrap();
+        add_sprint(&db, "Sprint 1", Some("web"), Some("2026-10-26"), Some("+14d"), Some("Ship, then rest"), now).unwrap();
+        let child = add(&db, "Write tests", Some("todo"), Some("fri"), now);
+        let t = |title, p: NewTask| add_task(&db, &NewTask { title, ..p }, now).unwrap();
+        let parent =
+            t("Checkout, \"v2\"", NewTask { project: Some("web"), sprint: Some("current"), points: Some("3"), tags: Some("pay,=sum(a1)"), ..Default::default() });
+        update_task(&db, &child.id.to_string(), &Patch { parent: Some(&parent.id.to_string()), ..Default::default() }, now).unwrap();
+        let daily = t("Stand-up", NewTask { recur: Some("daily"), due: Some("today 9:30"), ..Default::default() });
+        update_task(&db, &daily.id.to_string(), &Patch { status: Some("done"), ..Default::default() }, now).unwrap(); // makes the copy
+        let gone = add(&db, "Old idea", None, None, now);
+        update_task(&db, &gone.id.to_string(), &Patch { delete: true, ..Default::default() }, now).unwrap();
+        t("Waiting", NewTask { status: Some("blocked"), blocked_reason: Some("design, then\nsign-off"), ..Default::default() });
+        add_note(&db, "Stripe, not Adyen", Some("decision"), Some(&parent.id.to_string()), Some("web"), now).unwrap();
+        start_timer(&db, &parent.id.to_string(), now).unwrap();
+        stop_timer(&db, now + 3_600_000).unwrap();
+        db
+    }
+
+    /// An export without the moment it was made, for comparing two boards.
+    fn dump(db: &Connection) -> Value {
+        let mut v = export_json(db, 0).unwrap();
+        v["events"] = json!(v["events"].as_array().unwrap().iter().filter(|e| e["type"] != "board.import").collect::<Vec<_>>());
+        v
+    }
+
+    #[test]
+    fn a_json_export_restores_into_an_empty_board_exactly() {
+        let now = at("2026-10-28T10:00");
+        let db = full_board(now);
+        let v = export_json(&db, now).unwrap();
+        assert_eq!((v["huddle_export"].as_i64(), v["schema"].as_i64()), (Some(EXPORT_VERSION), Some(MIGRATIONS.len() as i64)));
+        assert_eq!(v["tasks"].as_array().unwrap().len(), 6); // the deleted one and the repeat's copy included
+        assert_eq!(v["tasks"][1]["tags"], json!(["=sum(a1)", "pay"]));
+        let fresh = open_db(":memory:").unwrap();
+        // through text, as the CLI does
+        let r = import(&fresh, &serde_json::from_str(&v.to_string()).unwrap(), false, now).unwrap();
+        assert_eq!((r["imported"]["tasks"].as_i64(), r["ids_kept"].as_bool()), (Some(6), Some(true)));
+        assert_eq!(dump(&fresh), dump(&db));
+        assert_eq!(get_task(&fresh, 1).unwrap().parent_id, Some(2)); // a parent that came after its subtask
+        // importing again is refused: the board isn't empty any more
+        let again = import(&fresh, &v, false, now).unwrap_err().0;
+        assert!(again.contains("isn't empty") && again.contains("--merge"), "{again}");
+    }
+
+    #[test]
+    fn merging_adds_rows_with_new_ids_and_keeps_their_links() {
+        let now = at("2026-10-28T10:00");
+        let v = export_json(&full_board(now), now).unwrap();
+        let db = db();
+        add_project(&db, "web", &env::temp_dir().to_string_lossy(), false).unwrap();
+        add(&db, "Already here", None, None, now);
+        let r = import(&db, &v, true, now).unwrap();
+        assert_eq!((r["merged"].as_bool(), r["ids_kept"].as_bool()), (Some(true), Some(false)));
+        assert_eq!(list_projects(&db).unwrap().len(), 1); // "web" is the same project
+        let tasks = list_tasks(&db, &Filter { status: Some("all"), limit: Some(100), ..Default::default() }, now).unwrap();
+        let find = |title: &str| tasks.iter().find(|t| t.title == title).unwrap().clone();
+        let (child, parent) = (find("Write tests"), find("Checkout, \"v2\""));
+        assert_eq!((child.id, child.parent_id), (2, Some(parent.id))); // new ids, same link
+        assert_eq!(parent.project.as_deref(), Some("web"));
+        assert!(parent.sprint_id.is_some() && parent.tags == ["=sum(a1)", "pay"]);
+        let standup = |status: &str| tasks.iter().find(|t| t.title == "Stand-up" && t.status == status).unwrap().id;
+        let repeat_of: Option<i64> = db.query_row("SELECT repeat_of FROM tasks WHERE id = ?1", [standup("todo")], |r| r.get(0)).unwrap();
+        assert_eq!(repeat_of, Some(standup("done"))); // the copy still knows which task it repeats
+        let note: i64 = db.query_row("SELECT task_id FROM notes", [], |r| r.get(0)).unwrap();
+        let spent: i64 = db.query_row("SELECT task_id FROM time_entries", [], |r| r.get(0)).unwrap();
+        assert_eq!((note, spent), (parent.id, parent.id));
+    }
+
+    #[test]
+    fn a_bad_export_is_refused_and_changes_nothing() {
+        let now = at("2026-10-28T10:00");
+        let db = db();
+        let fails = |v: Value, with: &str| {
+            let e = import(&db, &v, false, now).unwrap_err().0;
+            assert!(e.contains(with), "{e}");
+            assert!(board_is_empty(&db).unwrap(), "a failed import left rows behind");
+        };
+        fails(json!({ "tasks": [] }), "isn't a huddle JSON export");
+        fails(json!({ "huddle_export": 2 }), "format 2");
+        fails(json!({ "huddle_export": 1, "schema": 99 }), "newer huddle");
+        let good = json!({ "id": 1, "title": "A", "created_at": 1, "updated_at": 1 });
+        fails(json!({ "huddle_export": 1, "tasks": [good, { "id": 2, "title": "B", "created_at": 1, "updated_at": 1, "colour": "red" }] }), "no column \"colour\"");
+        fails(json!({ "huddle_export": 1, "tasks": [good, { "id": 2, "title": "B", "status": "someday", "created_at": 1, "updated_at": 1 }] }), "CHECK");
+        fails(json!({ "huddle_export": 1, "tasks": [{ "title": "No id" }] }), "has no id");
+        fails(json!({ "huddle_export": 1, "notes": {} }), "must be a list");
+    }
+
+    #[test]
+    fn csv_and_markdown_exports_read_well() {
+        let now = at("2026-10-28T10:00");
+        let db = full_board(now);
+        let csv = export_csv(&db).unwrap();
+        let lines: Vec<&str> = csv.trim_end().split("\r\n").collect(); // records end in CRLF; a line break inside a field is quoted
+        assert_eq!(lines[0], "id,title,status,priority,project,sprint,parent,points,due,tags,repeats,created,done,blocked_reason,description");
+        assert_eq!(lines.len(), 6); // the header and five live tasks; the deleted one is left out
+        assert!(lines[2].starts_with("2,\"Checkout, \"\"v2\"\"\",doing,normal,web,Sprint 1,,3,,'=sum(a1);pay,"), "{}", lines[2]);
+        assert!(lines[1].starts_with("1,Write tests,todo,normal,,,2,,2026-10-30T18:00:00.000"), "{}", lines[1]);
+        assert_eq!(csv_field("-1"), "'-1");
+        assert_eq!(csv_field("a\nb"), "\"a\nb\"");
+        let md = export_md(&db, now).unwrap();
+        for part in [
+            "# huddle board",
+            "4 open, 1 done",
+            "## Blocked (1)",
+            "## Doing (1)",
+            "## Todo (2)",
+            "blocked: design, then sign-off",
+            "- [ ] #2 Checkout, \"v2\" (web, sprint Sprint 1, 3 pt, `=sum(a1)`, `pay`)",
+            "- [x] #3 Stand-up",
+            "## Sprints",
+            "- Sprint 1 (Mon 26 Oct to Sun 8 Nov): Ship, then rest",
+            "## Projects",
+            "- web: `",
+        ] {
+            assert!(md.contains(part), "missing {part:?} in\n{md}");
+        }
+        assert!(!md.contains("Old idea"));
+    }
+
+    #[test]
+    fn backup_is_a_consistent_copy_that_never_overwrites() {
+        let now = at("2026-10-28T10:00");
+        let dir = env::temp_dir().join(format!("huddle-backup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let board = dir.join("scrum.db");
+        let db = open_db(&board.to_string_lossy()).unwrap();
+        add(&db, "Keep me", None, None, now);
+        let b = backup(&db, None, now).unwrap();
+        let file = PathBuf::from(b["file"].as_str().unwrap());
+        // next to the board, which SQLite names by its real path (/private/var on macOS for /var)
+        assert_eq!(file.file_name().unwrap().to_string_lossy(), format!("scrum-backup-{}.db", crate::time::stamp(now)));
+        assert_eq!(fs::canonicalize(file.parent().unwrap()).unwrap(), fs::canonicalize(&dir).unwrap());
+        assert_eq!(b["tasks"], 1);
+        assert_eq!(get_task(&open_db(&file.to_string_lossy()).unwrap(), 1).unwrap().title, "Keep me");
+        assert!(backup(&db, None, now).unwrap_err().0.contains("already exists"));
+        let named = dir.join("sub").join("mine.db");
+        assert_eq!(backup(&db, Some(&named.to_string_lossy()), now).unwrap()["tasks"], 1);
+        assert!(backup(&open_db(":memory:").unwrap(), None, now).unwrap_err().0.contains("--out"));
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

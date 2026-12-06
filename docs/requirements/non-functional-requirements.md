@@ -1,13 +1,13 @@
 # Non-functional requirements
 
-huddle meets 26 of 32 quality requirements in full and 4 in part; 2 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
+huddle meets 27 of 32 quality requirements in full and 4 in part; 1 is planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
 | Quality | Done | Partial | Planned |
 |---|---|---|---|
 | [Privacy](#privacy) | 3 | 0 | 0 |
-| [Reliability](#reliability) | 5 | 0 | 1 |
+| [Reliability](#reliability) | 6 | 0 | 0 |
 | [Performance](#performance) | 2 | 2 | 0 |
 | [Portability](#portability) | 3 | 0 | 0 |
 | [Usability](#usability) | 2 | 0 | 1 |
@@ -15,7 +15,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 3 | 0 | 0 |
-| **Total** | **26** | **4** | **2** |
+| **Total** | **27** | **4** | **1** |
 
 ## Privacy
 
@@ -34,7 +34,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | NFR-REL-3 | Upgrade older boards in place with append-only migrations tracked by `user_version`; never edit a shipped migration | Done | `board.rs:59`; test `migration_2_upgrades_an_existing_board_in_place` |
 | NFR-REL-4 | Never fail a stand-up because a repo is missing, isn't git or has no email; skip it | Done | `board.rs:1010` |
 | NFR-REL-5 | Time out `git` calls so a dead network mount can't hang a stand-up: 5 s a repo, then the call is killed and `facts` says which repo it left out; the board's stand-up reads commits off the UI thread | Done | `board.rs` (`GIT_TIMEOUT`), `tui.rs` |
-| NFR-REL-6 | Export, import and back up the board (JSON, Markdown, CSV) | Planned | — |
+| NFR-REL-6 | Export, import and back up the board (JSON, Markdown, CSV) | Done | `huddle export` (`--format` json, csv or md), `huddle import` (all or nothing; a board in use needs `--merge`), `huddle backup` (`VACUUM INTO`, then the copy is checked); tests `a_json_export_restores_into_an_empty_board_exactly`, `merging_adds_rows_with_new_ids_and_keeps_their_links`, `export_import_and_backup_round_trip_through_files` |
 
 ## Performance
 

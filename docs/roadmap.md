@@ -68,7 +68,7 @@ flowchart LR
 | **Done:** light theme, 256- and 16-colour fallbacks, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
 | Time: manual entries, edit or discard, idle cap, a gaps report | FR-TIME-4 |
 | Reports for a month or custom range, compared with the previous period | FR-FACT-3 |
-| Export and import (JSON, Markdown, CSV, GitHub issues); `huddle backup` | NFR-REL-6 |
+| **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`. Still to do: GitHub issues | NFR-REL-6 |
 | Reminders (the table already exists); scheduled stand-ups | — |
 | Version set in one place | NFR-MAINT-4 |
 
