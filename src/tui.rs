@@ -599,8 +599,8 @@ mod tests {
     #[test]
     fn search_project_filter_list_view_undo_and_focus() {
         let db = board::open_db(":memory:").unwrap();
-        board::add_project(&db, "web", "/tmp/web").unwrap();
-        board::add_project(&db, "api", "/tmp/api").unwrap();
+        board::add_project(&db, "web", "/tmp/web", false).unwrap();
+        board::add_project(&db, "api", "/tmp/api", false).unwrap();
         let add = |title, status, project| board::add_task(&db, &NewTask { title, status: Some(status), project, ..Default::default() }, now()).unwrap();
         add("Write docs", "todo", Some("web"));
         add("Fix login", "doing", Some("api"));

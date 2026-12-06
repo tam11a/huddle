@@ -26,8 +26,9 @@ pub fn usage() -> String {
   start <id>                   track time on a task (stops any running timer; backlog/todo moves to doing)
   stop                         stop the running timer
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
-  project add <slug> [path] [--no-hook]   (path defaults to the current folder; its git commits feed the stand-up,
-                               and a post-commit hook moves tasks named in commits: "#12" starts it, "fixes #12" finishes it)
+  project add <slug> [path] [--no-hook] [--replace]   (path defaults to the current folder; its repo's git commits feed the
+                               stand-up, and a post-commit hook moves this project's tasks named in commits: "#12" starts it,
+                               "fixes #12" finishes it; tasks with no project never move. --replace moves a slug to a new folder)
   project list
   facts last_workday|today|week
   report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
@@ -59,7 +60,7 @@ const VALUES: [&str; 20] = [
     "end",
     "goal",
 ];
-const FLAGS: [&str; 5] = ["delete", "restore", "help", "no-hook", "all"];
+const FLAGS: [&str; 6] = ["delete", "restore", "help", "no-hook", "all", "replace"];
 
 /// Splits argv into positionals and --options, the way the Node version's parseArgs did.
 fn parse(args: &[String]) -> Result<(Vec<String>, HashMap<String, String>)> {
@@ -169,7 +170,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         Some("project") => match arg(1) {
             Some("add") => {
                 let path = std::path::absolute(arg(3).unwrap_or("."))?;
-                json(crate::hooks::add_project(db, need(arg(2), "project slug")?, &path, o("no-hook").is_none())?)
+                json(crate::hooks::add_project(db, need(arg(2), "project slug")?, &path, o("no-hook").is_none(), o("replace").is_some())?)
             }
             Some("list") => json(board::list_projects(db)?.into_iter().map(|(slug, path)| serde_json::json!({ "slug": slug, "path": path })).collect()),
             _ => err(format!("project add|list\n\n{}", usage())),
@@ -193,7 +194,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         Some("stop") => json(board::stop_timer(db, now())?),
         Some("facts") => json(board::facts(db, need(arg(1), "period")?, now())?),
         Some("report") => json(board::report(db, arg(1).unwrap_or("today"), now())?),
-        Some("hook") => Ok(Out::Text(crate::hooks::run(db, arg(1), now())?)),
+        Some("hook") => Ok(Out::Text(crate::hooks::run(db, arg(1), arg(2), now())?)),
         Some("help") | None => Ok(Out::Text(usage())),
         Some(cmd) => err(format!("unknown command \"{cmd}\"\n\n{}", usage())),
     }
