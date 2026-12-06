@@ -39,9 +39,48 @@ jobs:
       - run: cargo test --locked
 
   versions:
-    name: plugin version matches Cargo.toml
+    name: plugin version and README badge match Cargo.toml
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Compare versions
         run: sh scripts/set-version.sh --check
+
+  release-workflow:
+    name: release workflow matches dist-workspace.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # the version dist-workspace.toml pins (cargo-dist-version), so CI checks with the dist that generated the workflow
+      - name: Read the pinned dist version
+        id: dist
+        run: |
+          version=$(sed -n 's/^cargo-dist-version = "\([^"]*\)".*/\1/p' dist-workspace.toml)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache dist
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/dist
+          key: dist-${{ steps.dist.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install dist ${{ steps.dist.outputs.version }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        # bash for pipefail, so a failed download fails the step
+        shell: bash
+        run: curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${{ steps.dist.outputs.version }}/cargo-dist-installer.sh" | sh
+      - name: Check the generated workflow is up to date
+        run: dist generate --check
+
+  actionlint:
+    name: workflows pass actionlint
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install actionlint ${{ env.ACTIONLINT_VERSION }}
+        shell: bash
+        run: bash <(curl --proto '=https' --tlsv1.2 -sSfL "https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash") "$ACTIONLINT_VERSION"
+      - name: Lint the workflows
+        run: ./actionlint -color

@@ -8,12 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const CLOSE: [&str; 10] = ["fix", "fixes", "fixed", "close", "closes", "closed", "resolve", "resolves", "resolved", "done"];
-/// The line huddle adds to a post-commit hook. Git for Windows runs hooks in its own sh, where `huddle` finds huddle.exe
-/// but a huddle.cmd can only run through cmd.exe (with MSYS path conversion off, so `/c` stays `/c`). huddle's own
-/// errors and a missing huddle show on stderr; the commit stands either way.
-pub const HOOK_LINE: &str = r#"if command -v huddle >/dev/null 2>&1; then huddle hook commit; elif command -v cmd.exe >/dev/null 2>&1; then MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /c huddle.cmd hook commit; else false; fi || echo "huddle: no tasks moved (huddle failed or isn't on PATH)" >&2  # added by huddle: moves board tasks named in commits"#;
-/// The line huddle 0.7 added; installing again swaps it for HOOK_LINE.
-const OLD_HOOK_LINE: &str = "huddle hook commit || true  # added by huddle: moves board tasks named in commits";
+/// The line huddle adds to a repo's own (untracked) post-commit hook. Git for Windows runs hooks in its own sh, where
+/// `huddle` finds huddle.exe but a huddle.cmd can only run through cmd.exe (with MSYS path conversion off, so `/c`
+/// stays `/c`); `where /q` asks first, so a missing huddle.cmd never prints cmd.exe's "is not recognized". huddle's own
+/// errors and a missing huddle show on stderr as one line; the commit stands either way.
+pub const HOOK_LINE: &str = r#"if command -v huddle >/dev/null 2>&1; then huddle hook commit; elif command -v cmd.exe >/dev/null 2>&1 && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /c where /q huddle.cmd >/dev/null 2>&1; then MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /c huddle.cmd hook commit; else false; fi || echo "huddle: no tasks moved (huddle failed or isn't on PATH)" >&2  # added by huddle: moves board tasks named in commits"#;
+/// The line to add by hand to a hook the repo tracks (husky's `.husky/post-commit`), which runs on teammates' machines
+/// too: where huddle isn't installed it does nothing and prints nothing; where it is, it works like HOOK_LINE.
+pub const SHARED_HOOK_LINE: &str = r#"if command -v huddle >/dev/null 2>&1; then huddle hook commit; elif command -v cmd.exe >/dev/null 2>&1 && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /c where /q huddle.cmd >/dev/null 2>&1; then MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /c huddle.cmd hook commit; fi || echo "huddle: no tasks moved (huddle failed)" >&2  # added by huddle: moves board tasks named in commits; does nothing where huddle isn't installed"#;
+/// Lines earlier huddles added; installing again swaps them for HOOK_LINE. The first is 0.7's; the second ran
+/// huddle.cmd without asking cmd.exe first, which printed "is not recognized" where there was none.
+const OLD_HOOK_LINES: [&str; 2] = [
+    "huddle hook commit || true  # added by huddle: moves board tasks named in commits",
+    r#"if command -v huddle >/dev/null 2>&1; then huddle hook commit; elif command -v cmd.exe >/dev/null 2>&1; then MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /c huddle.cmd hook commit; else false; fi || echo "huddle: no tasks moved (huddle failed or isn't on PATH)" >&2  # added by huddle: moves board tasks named in commits"#,
+];
 const MARK: &str = "# added by huddle";
 /// Shells whose hooks a line of sh can be added to.
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
@@ -164,7 +172,7 @@ pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
 
 /// What the commit hook prints: one line per moved task, with control characters (escape codes) taken out of titles.
 fn commit_lines(moved: &[Value]) -> String {
-    let s = |v: &Value| v.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>();
+    let s = |v: &Value| board::printable(v.as_str().unwrap_or(""), false);
     moved.iter().map(|m| format!("huddle: {} {} → {}", s(&m["id"]), s(&m["title"]), s(&m["to"]))).collect::<Vec<_>>().join("\n")
 }
 
@@ -177,7 +185,35 @@ fn interpreter(hook: &str) -> Option<String> {
     Some(if first == "env" { words.find(|w| !w.starts_with('-') && !w.contains('=')).map(name).unwrap_or_default() } else { first })
 }
 
-/// The hook with huddle's line added at the end, or before a closing `exit 0`; Err says why it can't be added.
+/// The commands a line of sh runs, roughly: split at `;`, `&&`, `||`, `|`, `&` and `(`, with a leading `then`, `do`,
+/// `else`, `{` or `!` taken off each. Quotes aren't parsed, so a word in a string can look like a command; that only
+/// makes huddle more careful.
+fn commands(line: &str) -> Vec<String> {
+    let line = line.split(" #").next().unwrap_or(line);
+    line.replace("&&", ";")
+        .replace("||", ";")
+        .replace(['|', '&', '('], ";")
+        .split(';')
+        .map(|c| {
+            let mut c = c.trim();
+            while let Some(rest) = ["then ", "do ", "else ", "{ ", "! "].iter().find_map(|k| c.strip_prefix(k)) {
+                c = rest.trim_start();
+            }
+            c.to_string()
+        })
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// Whether a command is `word` with or without arguments (`exit`, `exit 1`, `exit "$status"`).
+fn is(command: &str, word: &str) -> bool {
+    command.strip_prefix(word).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// The hook with huddle's line added at the end, or before a closing `exit` of any kind (`exit`, `exit 0`, `exit $?`,
+/// `exit "$status"`). When the end can't be read safely (an `exec`, an `exit` after other commands on the line, a line
+/// that continues onto the next, an unfinished here-document), the hook is left alone and Err gives the exact line to
+/// add by hand: a line that wouldn't run must never be reported as installed.
 fn with_hook_line(hook: &str) -> std::result::Result<String, String> {
     if let Some(sh) = interpreter(hook).filter(|i| !SHELLS.contains(&i.as_str())) {
         return Err(format!(
@@ -185,39 +221,109 @@ fn with_hook_line(hook: &str) -> std::result::Result<String, String> {
             if sh.is_empty() { "an unknown program" } else { &sh }
         ));
     }
+    let cant = |why: String| Err(format!("{why}, so a line added after it might never run; add this line yourself where it will run: {HOOK_LINE}"));
     let mut lines: Vec<&str> = hook.trim_end().lines().collect();
-    let last = lines.iter().rposition(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
-    match last.map(|i| (i, lines[i].trim())) {
-        Some((_, l)) if l == "exec" || l.starts_with("exec ") || l.starts_with("exec\t") => {
-            return Err(format!("ends with `exec`, so nothing after it runs; add this line before the exec: {HOOK_LINE}"));
+    // the lines that are commands: not blank, not comments, not inside a here-document
+    let mut code = vec![];
+    let mut heredoc: Option<String> = None;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if let Some(end) = &heredoc {
+            if l.trim_start_matches('\t') == end {
+                heredoc = None;
+            }
+            continue;
         }
-        Some((i, "exit 0" | "exit")) => lines.insert(i, HOOK_LINE),
-        _ => lines.push(HOOK_LINE),
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        code.push(i);
+        if let Some(at) = t.find("<<").filter(|at| !t[at + 2..].starts_with('<')) {
+            let word = t[at + 2..].trim_start_matches('-').trim_start();
+            let word: String = word.chars().take_while(|c| !c.is_whitespace() && !";|&)".contains(*c)).filter(|c| *c != '\'' && *c != '"').collect();
+            heredoc = (!word.is_empty()).then_some(word);
+        }
     }
+    if heredoc.is_some() {
+        return cant("it ends inside a here-document".into());
+    }
+    let continues = |l: &str| {
+        let l = l.split(" #").next().unwrap_or(l).trim_end();
+        l.ends_with('\\') || l.ends_with("&&") || l.ends_with("||") || l.ends_with('|')
+    };
+    let Some(&last) = code.last() else {
+        lines.push(HOOK_LINE);
+        return Ok(lines.join("\n") + "\n");
+    };
+    let l = lines[last].trim();
+    let cmds = commands(l);
+    if cmds.first().is_some_and(|c| is(c, "exec")) {
+        return Err(format!("ends with `exec`, so nothing after it runs; add this line before the exec: {HOOK_LINE}"));
+    }
+    if cmds.first().is_some_and(|c| is(c, "exit")) {
+        // a closing exit: the line goes just before it, unless the command before it carries on into the exit
+        if code.len() >= 2 && continues(lines[code[code.len() - 2]]) {
+            return cant(format!("its closing `{l}` is part of the command before it"));
+        }
+        lines.insert(last, HOOK_LINE);
+        return Ok(lines.join("\n") + "\n");
+    }
+    if let Some(c) = cmds.iter().find(|c| is(c, "exit") || is(c, "exec") || is(c, "return")) {
+        return cant(format!("its last line, `{l}`, can end the hook (`{c}`)"));
+    }
+    if continues(l) {
+        return cant(format!("its last line, `{l}`, carries on to the next"));
+    }
+    lines.push(HOOK_LINE);
     Ok(lines.join("\n") + "\n")
 }
 
-/// Adds the post-commit hook to a repo and says what it did. Uses `core.hooksPath` when it's inside the repo (husky's
-/// generated `.husky/_` means `.husky/post-commit`); a hooks folder shared with other repos is left alone.
+/// Adds the post-commit hook to a repo and says what it did. It writes only where the hook stays on this machine: the
+/// repo's own `.git/hooks` (or wherever `git rev-parse --git-path hooks` says), or a `core.hooksPath` inside the git
+/// folder or ignored by git. A `core.hooksPath` that git tracks or could track, such as husky's `.husky/` (its
+/// generated `.husky/_` runs `.husky/post-commit`), would carry the line to every teammate, and one outside the repo is
+/// shared with other repos: both are left alone, and the answer gives the line to add by hand.
 pub fn install_commit_hook(dir: &Path) -> Result<String> {
     let Some(r) = repo(dir) else { return Ok("not a git repo".into()) };
     let hooks = match git(&r.top, &["config", "--type=path", "core.hooksPath"]).filter(|p| !p.is_empty()) {
         Some(p) => {
             let p = abs(&r.top, &p);
             let husky = p.file_name().is_some_and(|n| n == "_") && p.parent().and_then(Path::file_name).is_some_and(|n| n == ".husky");
-            if !within(&p, &r.top) && !within(&p, &r.git_dir) {
+            if within(&p, &r.git_dir) {
+                p
+            } else if !within(&p, &r.top) {
                 return Ok(format!(
                     "not installed: core.hooksPath is {}, outside this repo, so other repos share it. To use it anyway, add this line to its post-commit: {HOOK_LINE}",
                     p.display()
                 ));
+            } else {
+                let user = if husky { p.parent().map_or(p.clone(), Path::to_path_buf) } else { p.clone() };
+                let file = user.join("post-commit");
+                // a path git ignores (and doesn't already track) stays on this machine like .git/hooks
+                let rel = file.strip_prefix(&r.top).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+                let ignored = !husky && git(&r.top, &["check-ignore", "-q", &rel]).is_some();
+                if !ignored {
+                    if fs::read_to_string(&file).is_ok_and(|s| s.contains(MARK) || s.contains("huddle hook commit")) {
+                        return Ok(format!("already installed: {} (a hook this repo tracks, so it runs for everyone who clones it)", file.display()));
+                    }
+                    return Ok(format!(
+                        "not installed: core.hooksPath is {}, inside this repo where git tracks it, so a line written there would be committed and run on \
+                         every teammate's machine, and git doesn't run .git/hooks while core.hooksPath is set. To share it anyway, add this line to {} \
+                         (it does nothing where huddle isn't installed): {SHARED_HOOK_LINE}",
+                        p.display(),
+                        file.display()
+                    ));
+                }
+                user
             }
-            if husky { p.parent().map_or(p.clone(), Path::to_path_buf) } else { p }
         }
         None => abs(&r.top, &git(&r.top, &["rev-parse", "--git-path", "hooks"]).unwrap_or(".git/hooks".into())),
     };
     let file = hooks.join("post-commit");
     let (text, said) = match fs::read_to_string(&file) {
-        Ok(s) if s.contains(OLD_HOOK_LINE) => (s.replace(OLD_HOOK_LINE, HOOK_LINE), "updated huddle's line in the post-commit hook"),
+        Ok(s) if OLD_HOOK_LINES.iter().any(|o| s.contains(o)) => {
+            (OLD_HOOK_LINES.iter().fold(s, |s, o| s.replace(o, HOOK_LINE)), "updated huddle's line in the post-commit hook")
+        }
         Ok(s) if s.contains(MARK) || s.contains("huddle hook commit") => return Ok("already installed".into()),
         Ok(s) => match with_hook_line(&s) {
             Ok(t) => (t, "added to the existing post-commit hook"),
@@ -251,14 +357,20 @@ pub fn session_summary(db: &Connection, dir: &Path, source: Option<&str>, now: i
     let open = board::list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?;
     let today = start_of_day(now);
     let title = |t: &Task| {
-        let clean: String = t.title.chars().filter(|c| !c.is_control()).collect();
+        let clean = board::printable(&t.title, false);
         if clean.chars().count() > 80 { clean.chars().take(79).collect::<String>() + "…" } else { clean }
     };
     let name = |t: &Task| format!("{} {}", fmt_id(t.id), title(t));
     let line = |label: &str, ts: Vec<String>| (!ts.is_empty()).then(|| format!("- {label}: {}", capped(ts).join("; ")));
     let lines: Vec<String> = [
         line("doing", open.iter().filter(|t| t.status == "doing").map(name).collect()),
-        line("blocked", open.iter().filter(|t| t.status == "blocked").map(|t| format!("{} ({})", name(t), t.blocked_reason.as_deref().unwrap_or(""))).collect()),
+        line(
+            "blocked",
+            open.iter()
+                .filter(|t| t.status == "blocked")
+                .map(|t| format!("{} ({})", name(t), board::printable(t.blocked_reason.as_deref().unwrap_or(""), false)))
+                .collect(),
+        ),
         line("review", open.iter().filter(|t| t.status == "review").map(name).collect()),
         line("overdue", open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).map(name).collect()),
     ]
@@ -386,13 +498,23 @@ mod tests {
     }
 
     #[test]
-    fn hooks_path_is_resolved_and_a_shared_one_left_alone() {
+    fn hooks_path_is_resolved_and_a_shared_or_tracked_one_left_alone() {
         let dir = repo("hookspath");
+        // a hooks folder in the working tree that git tracks or could track: the line would reach every teammate (IC-4)
         git(&dir, &["config", "core.hooksPath", "githooks"]).unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
+        let said = install_commit_hook(&dir.join("src")).unwrap();
+        assert!(said.starts_with("not installed: core.hooksPath") && said.contains("teammate") && said.contains(SHARED_HOOK_LINE), "{said}");
+        assert!(!dir.join("githooks").exists() && !dir.join("src/githooks").exists());
+        // one git ignores stays on this machine, so huddle may write there
+        fs::write(dir.join(".gitignore"), "local-hooks/\n").unwrap();
+        git(&dir, &["config", "core.hooksPath", "local-hooks"]).unwrap();
         assert!(install_commit_hook(&dir.join("src")).unwrap().starts_with("installed"));
-        assert!(fs::read_to_string(dir.join("githooks/post-commit")).unwrap().contains(HOOK_LINE));
-        assert!(!dir.join("src/githooks").exists());
+        assert!(fs::read_to_string(dir.join("local-hooks/post-commit")).unwrap().contains(HOOK_LINE));
+        // and so does one inside the git folder
+        git(&dir, &["config", "core.hooksPath", ".git/my-hooks"]).unwrap();
+        assert!(install_commit_hook(&dir).unwrap().starts_with("installed"));
+        assert!(dir.join(".git/my-hooks/post-commit").exists());
 
         let shared = std::env::temp_dir().join(format!("huddle-shared-hooks-{}", std::process::id()));
         git(&dir, &["config", "core.hooksPath", &shared.to_string_lossy()]).unwrap();
@@ -404,10 +526,19 @@ mod tests {
         assert!(install_commit_hook(&dir).unwrap().starts_with("not installed")); // ~ is the home folder, not a folder named ~
         assert!(!dir.join("~").exists());
 
+        // husky: .husky/_ runs the tracked .husky/post-commit, so huddle gives the line to add there and writes nothing
+        fs::create_dir_all(dir.join(".husky/_")).unwrap();
+        fs::write(dir.join(".husky/_/.gitignore"), "*\n").unwrap();
+        fs::write(dir.join(".husky/post-commit"), "npx lint-staged\n").unwrap();
         git(&dir, &["config", "core.hooksPath", ".husky/_"]).unwrap();
-        assert!(install_commit_hook(&dir).unwrap().starts_with("installed"));
-        assert!(fs::read_to_string(dir.join(".husky/post-commit")).unwrap().contains(HOOK_LINE));
+        let said = install_commit_hook(&dir).unwrap();
+        assert!(said.starts_with("not installed") && said.contains(&format!("{}", Path::new(".husky").join("post-commit").display())), "{said}");
+        assert!(said.ends_with(SHARED_HOOK_LINE), "{said}");
+        assert_eq!(fs::read_to_string(dir.join(".husky/post-commit")).unwrap(), "npx lint-staged\n");
         assert!(!dir.join(".husky/_/post-commit").exists());
+        // once the user has added it, huddle says so
+        fs::write(dir.join(".husky/post-commit"), format!("npx lint-staged\n{SHARED_HOOK_LINE}\n")).unwrap();
+        assert!(install_commit_hook(&dir).unwrap().starts_with("already installed"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -420,6 +551,29 @@ mod tests {
         assert!(with_hook_line("#!/usr/bin/node\n").unwrap_err().contains("node"));
         let e = with_hook_line("#!/bin/sh\nexec lefthook run post-commit \"$@\"\n# end\n").unwrap_err();
         assert!(e.contains("exec") && e.contains(HOOK_LINE), "{e}");
+        // any closing exit, with any status, gets the line before it (IC-1)
+        for exit in ["exit $?", "exit 1", "exit \"$status\"", "exit", "exit 0 # done", "  exit $rc"] {
+            let hook = format!("#!/bin/sh\nnpx lint\n{exit}\n");
+            assert_eq!(with_hook_line(&hook).unwrap(), format!("#!/bin/sh\nnpx lint\n{HOOK_LINE}\n{exit}\n"), "{exit}");
+        }
+        // an exit inside a block that ends the file isn't the end: the line goes after the block
+        assert!(with_hook_line("#!/bin/sh\nif [ -z \"$X\" ]; then\n  exit 0\nfi\n").unwrap().ends_with(&format!("fi\n{HOOK_LINE}\n")));
+        // an end that can't be read safely is left alone, with the exact line to add
+        for hook in [
+            "#!/bin/sh\nnpx lint; exit $?\n",
+            "#!/bin/sh\nnpx lint || exit 1\n",
+            "#!/bin/sh\nnpx lint && exec other\n",
+            "#!/bin/sh\nnpx lint &&\nexit 0\n",
+            "#!/bin/sh\nnpx lint \\\n  --fix\\\n",
+            "#!/bin/sh\ncat <<EOF\nexit 0\n",
+            "#!/bin/bash\nrun() { :; }\nrun && return 0\n",
+        ] {
+            let e = with_hook_line(hook).unwrap_err();
+            assert!(e.contains("might never run") && e.ends_with(HOOK_LINE), "{hook:?}: {e}");
+        }
+        // a here-document that ends is read past, and an exit inside it isn't the hook's
+        let heredoc = "#!/bin/sh\ncat <<'EOF'\nexit 0\nEOF\n";
+        assert_eq!(with_hook_line(heredoc).unwrap(), format!("{heredoc}{HOOK_LINE}\n"));
 
         let dir = repo("existing");
         let file = dir.join(".git/hooks/post-commit");
@@ -427,9 +581,20 @@ mod tests {
         let said = install_commit_hook(&dir).unwrap();
         assert!(said.starts_with("not changed") && said.contains("huddle hook commit"), "{said}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "#!/usr/bin/env python3\nprint('hi')\n");
-        fs::write(&file, format!("#!/bin/sh\necho hi\n{OLD_HOOK_LINE}\nexit 0\n")).unwrap();
-        assert!(install_commit_hook(&dir).unwrap().starts_with("updated"));
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!("#!/bin/sh\necho hi\n{HOOK_LINE}\nexit 0\n"));
+        for old in OLD_HOOK_LINES {
+            fs::write(&file, format!("#!/bin/sh\necho hi\n{old}\nexit 0\n")).unwrap();
+            assert!(install_commit_hook(&dir).unwrap().starts_with("updated"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), format!("#!/bin/sh\necho hi\n{HOOK_LINE}\nexit 0\n"));
+        }
+        // a hook ending in `exit $?` gets the line before it, not after where it would never run
+        fs::write(&file, "#!/bin/sh\nnpx lint\nexit $?\n").unwrap();
+        assert!(install_commit_hook(&dir).unwrap().starts_with("added"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("#!/bin/sh\nnpx lint\n{HOOK_LINE}\nexit $?\n"));
+        // one whose end can't be read is left as it is, and nothing claims it was installed
+        fs::write(&file, "#!/bin/sh\nnpx lint || exit 1\n").unwrap();
+        let said = install_commit_hook(&dir).unwrap();
+        assert!(said.starts_with("not changed") && said.ends_with(HOOK_LINE), "{said}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "#!/bin/sh\nnpx lint || exit 1\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -476,6 +641,14 @@ mod tests {
         // no huddle anywhere: the commit still happens, and stderr says why nothing moved
         let (ok, stderr) = commit_with_hook(&dir, &bin);
         assert!(ok && stderr.contains("huddle: no tasks moved"), "{stderr}");
+        assert!(!stderr.contains("not recognized") && !stderr.contains("huddle.cmd"), "cmd.exe noise: {stderr}"); // IC-4
+        // the line for a hook the repo tracks says nothing at all where huddle isn't installed
+        let hook = dir.join(".git/hooks/post-commit");
+        let own = fs::read_to_string(&hook).unwrap();
+        fs::write(&hook, format!("#!/bin/sh\n{SHARED_HOOK_LINE}\n")).unwrap();
+        let (ok, stderr) = commit_with_hook(&dir, &bin);
+        assert!(ok && stderr.trim().is_empty(), "{stderr}");
+        fs::write(&hook, own).unwrap();
         // a stand-in huddle that records its arguments: huddle.cmd on Windows, huddle elsewhere
         let called = dir.join("called.txt");
         if cfg!(windows) {
@@ -506,6 +679,12 @@ echo \"$@\" > '{}'
                 fs::set_permissions(bin.join("huddle"), fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
+        let (ok, stderr) = commit_with_hook(&dir, &bin);
+        assert!(ok && !stderr.contains("huddle:"), "{stderr}");
+        assert_eq!(fs::read_to_string(&called).unwrap().trim(), "hook commit");
+        // and the shared line runs it too where it is installed
+        fs::remove_file(&called).unwrap();
+        fs::write(dir.join(".git/hooks/post-commit"), format!("#!/bin/sh\n{SHARED_HOOK_LINE}\n")).unwrap();
         let (ok, stderr) = commit_with_hook(&dir, &bin);
         assert!(ok && !stderr.contains("huddle:"), "{stderr}");
         assert_eq!(fs::read_to_string(&called).unwrap().trim(), "hook commit");
@@ -560,6 +739,15 @@ echo \"$@\" > '{}'
         board::update_task(&db, "2", &Patch { status: Some("blocked"), blocked_reason: Some("no AWS keys"), ..Default::default() }, 1).unwrap();
         let s = session_summary(&db, &dir, Some("startup"), 2).unwrap();
         assert!(s.contains("- doing: #1 Ship it") && s.contains("- blocked: #2 Keys (no AWS keys)"), "{s}");
+        // a blocked reason can't carry an escape code into Claude's context or a terminal (IC-5)
+        add_task(
+            &db,
+            &NewTask { title: "Evil\u{1b}]0;x\u{7}", status: Some("blocked"), blocked_reason: Some("wait\u{1b}[2J\r\nfor\u{9b}31m it"), ..Default::default() },
+            1,
+        )
+        .unwrap();
+        let s = session_summary(&db, &dir, Some("startup"), 2).unwrap();
+        assert!(s.contains("#3 Evil]0;x (wait[2J for31m it)") && !s.chars().any(|c| c.is_control() && c != '\n'), "{s:?}");
     }
 
     #[test]

@@ -453,7 +453,7 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
                 &p.id.to_string(),
                 &Patch {
                     status: status.as_deref(),
-                    blocked_reason: if on("status") { p.blocked_reason.as_deref() } else { None },
+                    blocked_reason: if on("status") && p.status == "blocked" { p.blocked_reason.as_deref() } else { None },
                     title: title.as_deref(),
                     description: description.as_deref(),
                     priority: priority.as_deref(),

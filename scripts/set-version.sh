@@ -1,6 +1,6 @@
 #!/bin/sh
-# Keeps huddle's version in one place: Cargo.toml's [package] version is the source, and this copies it to Cargo.lock
-# and .claude-plugin/plugin.json. Runs in sh, bash, zsh and Git Bash on Windows.
+# Keeps huddle's version in one place: Cargo.toml's [package] version is the source, and this copies it to Cargo.lock,
+# .claude-plugin/plugin.json and the version badge in README.md. Runs in sh, bash, zsh and Git Bash on Windows.
 #
 #   scripts/set-version.sh 0.8.0   set the version to 0.8.0 everywhere
 #   scripts/set-version.sh         copy Cargo.toml's version to the others (after editing it by hand)
@@ -15,16 +15,33 @@ cargo_version() {
 plugin_version() {
     sed -n 's/^[[:space:]]*"version": "\([^"]*\)".*/\1/p' .claude-plugin/plugin.json | head -n 1
 }
+# The README badge: <img alt="version 1.2.3" src="https://img.shields.io/badge/version-1.2.3-8839EF?...">. shields.io
+# reads `-` as a separator, so a pre-release's `-rc.1` is written `--rc.1` in the URL.
+badge_version() {
+    sed -n 's/.*<img alt="version \([^"]*\)" src="https:\/\/img\.shields\.io\/badge\/version-.*/\1/p' README.md | head -n 1
+}
+badge_url_version() {
+    sed -n 's/.*src="https:\/\/img\.shields\.io\/badge\/version-\(.*\)-8839EF?.*/\1/p' README.md | head -n 1
+}
+shields() {
+    printf '%s\n' "$1" | sed 's/-/--/g'
+}
 
 case "${1:-}" in
 --check)
     cargo=$(cargo_version)
     plugin=$(plugin_version)
+    badge=$(badge_version)
+    badge_url=$(badge_url_version)
     if [ "$cargo" != "$plugin" ]; then
         echo "version mismatch: Cargo.toml $cargo, .claude-plugin/plugin.json $plugin; run scripts/set-version.sh" >&2
         exit 1
     fi
-    echo "huddle $cargo: Cargo.toml and .claude-plugin/plugin.json agree"
+    if [ "$cargo" != "$badge" ] || [ "$(shields "$cargo")" != "$badge_url" ]; then
+        echo "version mismatch: Cargo.toml $cargo, README.md badge \"$badge\" ($badge_url); run scripts/set-version.sh" >&2
+        exit 1
+    fi
+    echo "huddle $cargo: Cargo.toml, .claude-plugin/plugin.json and the README badge agree"
     exit 0
     ;;
 -*)
@@ -55,4 +72,11 @@ else
 fi
 sed "s/^\([[:space:]]*\"version\": \"\)[^\"]*\"/\1$version\"/" .claude-plugin/plugin.json >.claude-plugin/plugin.json.tmp
 mv .claude-plugin/plugin.json.tmp .claude-plugin/plugin.json
-echo "huddle $version: Cargo.toml, Cargo.lock and .claude-plugin/plugin.json"
+if [ -z "$(badge_version)" ]; then
+    echo "error: README.md has no version badge (<img alt=\"version …\" src=\"https://img.shields.io/badge/version-…-8839EF?…\">)" >&2
+    exit 1
+fi
+url=$(shields "$version")
+sed -e "s/\(<img alt=\"version \)[^\"]*\(\" src=\"https:\/\/img\.shields\.io\/badge\/version-\).*\(-8839EF?\)/\1$version\2$url\3/" README.md >README.md.tmp
+mv README.md.tmp README.md
+echo "huddle $version: Cargo.toml, Cargo.lock, .claude-plugin/plugin.json and the README badge"

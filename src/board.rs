@@ -63,6 +63,19 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// Board text made safe to print on a terminal or into a file a terminal may show: control characters (escape codes,
+/// bells, carriage returns, C1 codes) are taken out, so a title can't move the cursor, retitle the window or clear the
+/// screen. With `lines`, for a format that can hold them (a CSV cell, an error message), `\n` and `\t` stay; without,
+/// every run of whitespace, line breaks included, becomes one space. The one sanitiser for everything huddle prints
+/// as plain text: exports, hook output and errors (JSON escapes control characters itself; ratatui drops them).
+pub fn printable(s: &str, lines: bool) -> String {
+    if lines {
+        return s.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+    }
+    let spaced: String = s.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn err<T>(msg: impl Into<String>) -> Result<T> {
     Err(Error::invalid(msg))
 }
@@ -428,6 +441,9 @@ pub fn add_project(db: &Connection, slug: &str, path: &str, replace: bool) -> Re
     if !ok {
         return err(format!("project slug \"{slug}\" may only use a-z, 0-9, . _ -"));
     }
+    if slug == "none" {
+        return err("\"none\" can't be a project slug: it means no project when a task's project is set");
+    }
     tx(db, || {
         for (s, p) in list_projects(db)? {
             if s == slug && !same_path(&p, path) && !replace {
@@ -455,6 +471,18 @@ pub fn list_projects(db: &Connection) -> Result<Vec<(String, String)>> {
     let mut q = db.prepare("SELECT slug, path FROM projects ORDER BY slug")?;
     let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     Ok(rows)
+}
+
+/// Whether a field's new value means "clear it": "none" (any case) or nothing. The same for project, due, sprint,
+/// points, parent and repeats, on every surface.
+pub fn clears(v: &str) -> bool {
+    let v = v.trim();
+    v.is_empty() || v.eq_ignore_ascii_case("none")
+}
+
+/// The project a task is put in: a slug, or "none" / "" for no project.
+fn task_project(db: &Connection, slug: &str) -> Result<Option<i64>> {
+    if clears(slug) { Ok(None) } else { project_id(db, Some(slug)) }
 }
 
 fn project_id(db: &Connection, slug: Option<&str>) -> Result<Option<i64>> {
@@ -507,7 +535,7 @@ const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
 /// "daily", "weekdays", "weekly", "monthly"; "none" or "" clears.
 fn check_recur(r: &str) -> Result<Option<&'static str>> {
     match r.trim().to_lowercase().as_str() {
-        "" | "none" => Ok(None),
+        r if clears(r) => Ok(None),
         r => RECUR.iter().find(|x| **x == r).copied().map(Some).ok_or_else(|| Error::invalid(format!("repeat must be one of {} or none; got \"{r}\"", RECUR.join(", ")))),
     }
 }
@@ -517,7 +545,7 @@ pub const MAX_POINTS: i64 = 1000;
 /// Story points: a whole number 0-1000 (so sprint totals can't overflow), or "none" / "" to clear.
 fn parse_points(p: &str) -> Result<Option<i64>> {
     match p.trim() {
-        "" | "none" => Ok(None),
+        p if clears(p) => Ok(None),
         p => p
             .parse::<i64>()
             .ok()
@@ -546,7 +574,7 @@ fn set_tags(db: &Connection, id: i64, tags: &[String]) -> Result<()> {
 /// A sprint by id ("3", "#3"), "current" (the open sprint running now, in the project when one is given), or "none".
 fn sprint_ref(db: &Connection, r: &str, project: Option<i64>, now: i64) -> Result<Option<i64>> {
     match r.trim() {
-        "" | "none" => Ok(None),
+        r if clears(r) => Ok(None),
         "current" => current_sprint(db, project, now).map(Some),
         r => {
             let id = parse_id(r)?;
@@ -604,7 +632,7 @@ fn current_sprint(db: &Connection, project: Option<i64>, now: i64) -> Result<i64
 /// The parent for `child` (None while it's being created): a live task that isn't the child or one of its subtasks.
 fn parent_ref(db: &Connection, r: &str, child: Option<i64>) -> Result<Option<i64>> {
     let parent = match r.trim() {
-        "" | "none" => return Ok(None),
+        r if clears(r) => return Ok(None),
         r => get_row(db, parse_id(r)?)?,
     };
     if parent.deleted_at.is_some() {
@@ -705,16 +733,19 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
         return err("a task needs a title");
     }
     let status = check_status(t.status.filter(|s| !s.is_empty()).unwrap_or("todo"))?;
-    let reason = t.blocked_reason.map(str::trim).filter(|b| !b.is_empty() && status == "blocked");
+    let reason = t.blocked_reason.map(str::trim).filter(|b| !b.is_empty());
     if status == "blocked" && reason.is_none() {
         return err("a blocked task needs a reason");
     }
+    if status != "blocked" && reason.is_some() {
+        return err(format!("a reason is only kept for a blocked task, and this one would be {status}; add it with status blocked, or leave the reason out"));
+    }
     let priority = t.priority.filter(|p| !p.is_empty()).map(parse_priority).transpose()?.unwrap_or(2);
-    let due = t.due.filter(|d| !d.is_empty()).map(|d| parse_when(d, now)).transpose()?;
+    let due = t.due.filter(|d| !clears(d)).map(|d| parse_when(d, now)).transpose()?;
     let points = t.points.map(parse_points).transpose()?.flatten();
     let recur = t.recur.map(check_recur).transpose()?.flatten();
     tx(db, || {
-        let project = project_id(db, t.project)?;
+        let project = t.project.map(|p| task_project(db, p)).transpose()?.flatten();
         let parent = t.parent.map(|p| parent_ref(db, p, None)).transpose()?.flatten();
         let sprint = t.sprint.map(|s| sprint_ref(db, s, project, now)).transpose()?.flatten();
         db.execute(
@@ -825,7 +856,7 @@ fn withdraw_copies(db: &Connection, id: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// A change to a task; `due: Some("none")` clears the due date.
+/// A change to a task. "none" or "" clears project, due, sprint, points, parent and repeats (`clears`).
 #[derive(Default)]
 pub struct Patch<'a> {
     pub status: Option<&'a str>,
@@ -857,6 +888,14 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
         if p.status == Some("blocked") && !given(p.blocked_reason) && !given(cur.blocked_reason.as_deref()) {
             return err("blocking a task needs a reason");
         }
+        // a reason belongs to a blocked task only, so one given for any other status would be kept for nothing
+        let to = p.status.map(str::trim).unwrap_or(&cur.status);
+        if given(p.blocked_reason.map(str::trim)) && to != "blocked" {
+            return err(format!(
+                "a reason is only kept for a blocked task, and {} would be {to}; move it to blocked with the reason, or leave the reason out",
+                fmt_id(id)
+            ));
+        }
         let mut set: Vec<(&str, Sql)> = vec![];
         let mut put = |k: &'static str, v: Sql| match set.iter().position(|(x, _)| *x == k) {
             Some(i) => set[i].1 = v,
@@ -874,7 +913,7 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             put("priority", Sql::Integer(parse_priority(pr)?));
         }
         let new_due = match p.due {
-            Some(d) => Some(if d.is_empty() || d == "none" { None } else { Some(parse_when(d, now)?) }),
+            Some(d) => Some(if clears(d) { None } else { Some(parse_when(d, now)?) }),
             None => None,
         };
         if let Some(due) = new_due.filter(|d| *d != cur.due_at) {
@@ -893,9 +932,9 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             put("recur_day", day_of(due));
         }
         if let Some(pj) = p.project {
-            put("project_id", project_id(db, Some(pj))?.map_or(Sql::Null, Sql::Integer));
+            put("project_id", task_project(db, pj)?.map_or(Sql::Null, Sql::Integer));
         }
-        if let Some(b) = p.blocked_reason.filter(|b| !b.is_empty()) {
+        if let Some(b) = p.blocked_reason.map(str::trim).filter(|b| !b.is_empty()) {
             put("blocked_reason", Sql::Text(b.into()));
         }
         if let Some(s) = p.sprint {
@@ -1939,7 +1978,8 @@ fn export_rows(db: &Connection) -> Result<Vec<Row>> {
 /// One CSV field: quoted when it holds a comma, quote or line break; a leading = + - @ gets a ' so a spreadsheet
 /// shows it as text instead of running it as a formula.
 fn csv_field(s: &str) -> String {
-    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    let s = printable(s, true);
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s };
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
@@ -1975,7 +2015,7 @@ pub fn export_csv(db: &Connection) -> Result<String> {
 /// The board as Markdown for reading: live tasks by status (done last), then sprints and projects.
 pub fn export_md(db: &Connection, now: i64) -> Result<String> {
     let rows = export_rows(db)?;
-    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one_line = |s: &str| printable(s, false);
     let open = rows.iter().filter(|r| r.2 != "done").count();
     let mut out = format!("# huddle board\n\nExported {} ({}): {open} open, {} done.\n", fmt_when(now), iso_local(now), rows.len() - open);
     for status in ["doing", "review", "blocked", "todo", "backlog", "done"] {
@@ -1996,7 +2036,7 @@ pub fn export_md(db: &Connection, now: i64) -> Result<String> {
             about.extend(parent.map(|p| format!("subtask of {}", fmt_id(p))));
             about.extend(points.map(|p| format!("{p} pt")));
             about.extend(recur.as_ref().map(|r| format!("repeats {r}")));
-            about.extend(tags.iter().map(|t| format!("`{t}`")));
+            about.extend(tags.iter().map(|t| format!("`{}`", one_line(t))));
             about.extend(reason.as_ref().filter(|_| status == "blocked").map(|r| format!("blocked: {}", one_line(r))));
             let tick = if status == "done" { "x" } else { " " };
             let about = if about.is_empty() { String::new() } else { format!(" ({})", about.join(", ")) };
@@ -2019,7 +2059,7 @@ pub fn export_md(db: &Connection, now: i64) -> Result<String> {
     if !projects.is_empty() {
         out += "\n## Projects\n\n";
         for (slug, path) in projects {
-            out += &format!("- {slug}: `{path}`\n");
+            out += &format!("- {slug}: `{}`\n", one_line(&path));
         }
     }
     Ok(out)
@@ -2411,6 +2451,94 @@ mod tests {
         assert!(add_task(&db, &NewTask { title: "x", points: Some("lots"), ..Default::default() }, 1).is_err());
         let cleared = update_task(&db, "1", &Patch { points: Some("none"), tags: Some(""), ..Default::default() }, 3).unwrap();
         assert_eq!((cleared.points, cleared.tags.len()), (None, 0));
+    }
+
+    #[test]
+    fn none_and_empty_both_clear_every_clearable_field() {
+        let db = db();
+        let now = at("2026-11-02T10:00");
+        add_project(&db, "web", "/web", false).unwrap();
+        add_sprint(&db, "S1", None, None, None, None, now).unwrap();
+        add_task(&db, &NewTask { title: "Parent", ..Default::default() }, now).unwrap();
+        for clear in ["none", "", "None"] {
+            let full = NewTask {
+                title: "Full",
+                project: Some("web"),
+                due: Some("fri"),
+                sprint: Some("1"),
+                points: Some("3"),
+                parent: Some("1"),
+                recur: Some("weekly"),
+                ..Default::default()
+            };
+            let id = add_task(&db, &full, now).unwrap().id.to_string();
+            let p =
+                Patch { project: Some(clear), due: Some(clear), sprint: Some(clear), points: Some(clear), parent: Some(clear), recur: Some(clear), ..Default::default() };
+            let t = update_task(&db, &id, &p, now).unwrap();
+            assert_eq!((t.project, t.due_at, t.sprint_id, t.points, t.parent_id, t.recur), (None, None, None, None, None, None), "{clear:?}");
+            // and when adding: "none" means not set, never an unknown project or a date that can't be read
+            let n = NewTask {
+                title: "Bare",
+                project: Some(clear),
+                due: Some(clear),
+                sprint: Some(clear),
+                points: Some(clear),
+                parent: Some(clear),
+                recur: Some(clear),
+                ..Default::default()
+            };
+            let t = add_task(&db, &n, now).unwrap();
+            assert_eq!((t.project, t.due_at, t.sprint_id), (None, None, None), "{clear:?}");
+        }
+        assert!(add_project(&db, "none", "/none", false).unwrap_err().0.contains("can't be a project slug"));
+        // a project filter of "none" is still a slug, not "every project"
+        assert!(list_tasks(&db, &Filter { project: Some("none"), ..Default::default() }, now).is_err());
+    }
+
+    #[test]
+    fn printable_drops_control_characters_and_exports_use_it() {
+        assert_eq!(printable("a\u{1b}[2Jb\u{7}\r\n\tc\u{9b}d", false), "a[2Jb cd");
+        assert_eq!(printable("a\u{1b}[2Jb\r\n\tc\u{0}", true), "a[2Jb\n\tc");
+        let db = db();
+        add_project(&db, "web", "/web", false).unwrap();
+        let evil = "Evil\u{1b}]0;pwned\u{7}\u{1b}[2J title";
+        add_task(
+            &db,
+            &NewTask { title: evil, project: Some("web"), description: Some("line one\u{1b}[31m\nline two\r"), tags: Some("x\u{1b}y"), ..Default::default() },
+            1,
+        )
+        .unwrap();
+        add_task(&db, &NewTask { title: "Stuck", status: Some("blocked"), blocked_reason: Some("no\u{1b}[5m keys"), ..Default::default() }, 1).unwrap();
+        add_sprint(&db, "S\u{1b}[1m1", None, None, None, Some("goal\u{7}"), 1).unwrap();
+        let md = export_md(&db, 2).unwrap();
+        let csv = export_csv(&db).unwrap();
+        for (what, text) in [("md", &md), ("csv", &csv)] {
+            assert!(!text.chars().any(|c| c.is_control() && c != '\n' && c != '\r'), "{what}: {text:?}");
+        }
+        assert!(md.contains("Evil]0;pwned[2J title") && md.contains("blocked: no[5m keys") && md.contains("S[1m1"), "{md}");
+        assert!(csv.contains("\"line one[31m\nline two\""), "{csv}"); // a CSV cell keeps its line break
+    }
+
+    #[test]
+    fn a_reason_is_kept_only_for_a_blocked_task() {
+        let db = db();
+        let e = add_task(&db, &NewTask { title: "x", status: Some("doing"), blocked_reason: Some("why"), ..Default::default() }, 1).unwrap_err().0;
+        assert!(e.contains("only kept for a blocked task") && e.contains("doing"), "{e}");
+        add_task(&db, &NewTask { title: "x", ..Default::default() }, 1).unwrap();
+        let e = update_task(&db, "1", &Patch { blocked_reason: Some("waiting"), ..Default::default() }, 2).unwrap_err().0;
+        assert!(e.contains("#1 would be todo"), "{e}");
+        let e = update_task(&db, "1", &Patch { status: Some("review"), blocked_reason: Some("waiting"), ..Default::default() }, 2).unwrap_err().0;
+        assert!(e.contains("would be review"), "{e}");
+        assert_eq!(get_task(&db, 1).unwrap().blocked_reason, None);
+        // blocked with a reason, then a new reason while it stays blocked, then unblocked: the reason goes
+        update_task(&db, "1", &Patch { status: Some("blocked"), blocked_reason: Some("waiting"), ..Default::default() }, 3).unwrap();
+        assert_eq!(
+            update_task(&db, "1", &Patch { blocked_reason: Some("still waiting"), ..Default::default() }, 4).unwrap().blocked_reason.as_deref(),
+            Some("still waiting")
+        );
+        assert_eq!(update_task(&db, "1", &Patch { status: Some("doing"), ..Default::default() }, 5).unwrap().blocked_reason, None);
+        // an empty reason is no reason at all
+        assert!(update_task(&db, "1", &Patch { status: Some("todo"), blocked_reason: Some(" "), ..Default::default() }, 6).is_ok());
     }
 
     #[test]
@@ -2814,9 +2942,8 @@ mod tests {
         assert!(e.contains("reason"), "{e}");
         let t = add_task(&db, &NewTask { title: "Stuck", status: Some("blocked"), blocked_reason: Some("no keys"), ..Default::default() }, 1).unwrap();
         assert_eq!(t.blocked_reason.as_deref(), Some("no keys"));
-        // a reason on a task that isn't blocked isn't kept
-        let t = add_task(&db, &NewTask { title: "Fine", blocked_reason: Some("no keys"), ..Default::default() }, 1).unwrap();
-        assert_eq!(t.blocked_reason, None);
+        // a reason on a task that isn't blocked is refused rather than dropped (IC-7)
+        assert!(add_task(&db, &NewTask { title: "Fine", blocked_reason: Some("no keys"), ..Default::default() }, 1).is_err());
     }
 
     #[test]
