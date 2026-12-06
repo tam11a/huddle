@@ -17,6 +17,7 @@ Part of the [huddle documentation](../README.md).
 | [ADR-9](#adr-9-the-terminal-board-polls-the-database) | The terminal board polls the database | Accepted |
 | [ADR-10](#adr-10-soft-delete) | Soft delete | Accepted |
 | [ADR-11](#adr-11-human-friendly-json) | Human-friendly JSON | Under review |
+| [ADR-12](#adr-12-one-config-file-read-by-every-entry-point) | One config file, read by every entry point | Accepted |
 
 ## ADR-1: One binary, in Rust
 
@@ -105,3 +106,11 @@ Part of the [huddle documentation](../README.md).
 **Why.** Claude can quote values straight into a stand-up without converting them.
 
 **Cost.** No year in dates, which is ambiguous near New Year; priority is still a number. **Under review:** the plan for 0.8 adds ISO dates and priority names next to the display forms rather than replacing them.
+
+## ADR-12: One config file, read by every entry point
+
+**Decision.** Settings live in one TOML file: `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `~/.config/huddle/config.toml`. `main.rs` reads it before anything else, so the CLI, the MCP server, both hooks and the terminal board see the same values. It holds `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors` and `intro`. `SCRUM_DB` still wins over `db`. A missing file means the defaults; a mistake (an unknown key, a bad value, a table) stops every command with the file and line, except `huddle config path` and `huddle config init`. The file is read by a small parser in `src/config.rs` that takes flat `key = value` lines only.
+
+**Why.** Claude Code passes its `env` settings to the MCP server and the session hook, but not to the git post-commit hook or to a `huddle` typed in a terminal, so `SCRUM_DB` set there split the board in two (NFR-PRIV-3). A file every process reads has no such gap. Rejecting unknown keys catches typos such as `focus_minuts` instead of silently ignoring them. A hand-written parser adds no dependency (the `toml` crate would bring serde and several parser crates for seven flat keys).
+
+**Cost.** Only a subset of TOML is accepted: no tables, no multi-line strings or arrays, no dates. A config written for a newer huddle with a new key stops an older binary until the key is removed. The theme and colour depth are read once when the board opens.

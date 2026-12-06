@@ -65,7 +65,7 @@ brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
 hooks/            SessionStart hook that shows Claude what's in flight
 skills/scrum/     the skill: the tools, rules and rituals Claude follows
-src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks
+src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks, config file
 tests/            end-to-end tests of the built binary
 Cargo.toml        crate manifest: version, four dependencies, lints, release profile
 rustfmt.toml      formatting settings for cargo fmt
@@ -107,7 +107,8 @@ huddle
 |---|---|
 | See the board | Run `huddle` in a terminal (it refreshes every 2 s, so you can watch Claude change it) |
 | Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
-| Find your data | `~/.local/share/huddle/scrum.db`, or the file in `SCRUM_DB` ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
+| Find your data | `~/.local/share/huddle/scrum.db`, or the `db` in your config file; `huddle config` says which ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
+| Change settings | `huddle config init` writes a commented config file (`huddle config path` says where): board file, work week, end of day, focus length, light or mono theme, 256 colours, intro on/off ([TR-DATA-8](docs/requirements/technical-requirements.md#data-storage)) |
 | Read a whole task | Press `enter` on it: description, subtasks, time and history; `esc` closes |
 | Change priority, or see older done work | `p` or `+` raises, `-` lowers; `D` switches done between today and the last 7 days |
 | See what went wrong | `?` lists the keys and the last 20 errors |
@@ -136,15 +137,16 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle sprint show current` | Prints sprint progress and the burndown |
 | `huddle start 12` / `huddle stop` | Starts and stops the timer on a task |
 | `huddle project add <slug>` | Registers the current repo (from any of its folders) and installs its post-commit hook |
+| `huddle config` | Prints the settings in force and where each came from; `config path` prints the file, `config init` writes a commented one |
 | `cargo build --release` | Builds the release binary |
 | `cargo test` | Runs the unit tests and the end-to-end tests |
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
 
-The commands print JSON, which is what Claude reads; only `--help` and the hooks print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
+The commands print JSON, which is what Claude reads; only `--help`, `config path` and the hooks print plain text. The MCP server also offers the rituals (stand-up, plan today, end of day, weekly review, report, sprint planning and review) as prompts. Four things to know:
 
 - **A title or path with spaces goes in quotes,** or after `--` (`huddle add --due fri -- Fix the login`). A stray word or a short option such as `-p` is an error rather than part of the title.
 
-- **`SCRUM_DB` set only in Claude Code's settings** isn't seen by the git hook or the terminal board, so they use the default file. Set it in your shell as well ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)).
+- **Choose a board in the config file,** not only in Claude Code's `env` settings: `db = "~/boards/work.db"` in `huddle config path`'s file is read by Claude's MCP server, the session hook, the git commit hook and the terminal board alike. `SCRUM_DB` still works and wins over the file, but the git hook and a terminal only see it if your shell sets it too ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)).
 - **The board takes the mouse** (a click picks a task, the wheel scrolls), so selecting text needs your terminal's override, usually shift-drag. `HUDDLE_NO_MOUSE=1 huddle` leaves the mouse alone ([FR-TUI-8](docs/requirements/functional-requirements.md#terminal-board)).
 - **To change the logo,** edit `brand/tools/build_logo.py` and run it; don't edit the SVGs in `brand/logo/` ([brand guide](brand/README.md)).
 

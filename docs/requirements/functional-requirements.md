@@ -118,7 +118,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TUI-3 | Filter by text as you type and by project; switch to a single list view | Done | `tui.rs:140` |
 | FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24; a panel that can't fit everything says how much more there is ("↓ 3 more") | Done | `ui.rs:479` |
 | FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:440`, `ui.rs:603` |
-| FR-TUI-6 | Run a 25-minute focus timer on the selected task that records its time. The header shows any running timer, wherever it was started; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
+| FR-TUI-6 | Run a focus timer (25 minutes, or `focus_minutes` in the config file) on the selected task that records its time. The header shows any running timer, wherever it was started; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
 | FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear | Done | `tui.rs:437` |
 | FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, notes, history); fold columns on screens under 90 columns; edit prompts at a cursor (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:185`, `tui.rs:464`, `ui.rs:305` |
 
@@ -134,7 +134,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | `x` | delete (asks) | `u` | undo the last change |
 | `/` | search as you type | `P` | cycle one project at a time |
 | `tab` | columns ↔ list | `esc` | clear filters |
-| `f` | 25-minute focus, or stop it | `s` / `r` / `S` | stand-up / report / sprint |
+| `f` | focus (25 min or `focus_minutes`), or stop it | `s` / `r` / `S` | stand-up / report / sprint |
 | `D` | done: today or the last 7 days | `?` | help and recent errors |
 | `q`, ctrl-c | quit (stops a focus timer) | | |
 | `enter` | open the task page | click, wheel | pick a task, scroll |

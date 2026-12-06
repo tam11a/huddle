@@ -77,7 +77,7 @@ These targets are proposals for the maintainer to confirm. huddle collects no te
 |---|---|---|
 | Installing needs a Rust toolchain | Few people try it | Ship prebuilt binaries ([roadmap](../roadmap.md) 0.8) |
 | Claude writes a stand-up item with no fact behind it | Trust is lost | Rule in the skill and MCP instructions; facts-only tool output |
-| Two board files in use without the user knowing (`SCRUM_DB` set only for Claude) | Stand-ups miss commits and moves | A config file read by every entry point (roadmap 0.8) |
+| Two board files in use without the user knowing (`SCRUM_DB` set only for Claude) | Stand-ups miss commits and moves | A config file read by every entry point (done: `db` in `huddle config path`'s file; ADR-12) |
 | Claude Code changes its hook or plugin formats | Session context or install breaks | Keep hooks thin; check against current docs each release |
 | A board grows past 1,000 tasks | The terminal board hides tasks | Paging and FTS5 search (noted in the code) |
 

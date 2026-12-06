@@ -1,5 +1,6 @@
 // Drawing the board: a btop-style dashboard with a little motion.
-// Colours are truecolor (Catppuccin Mocha); NO_COLOR turns them off.
+// Colours are Catppuccin Mocha (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR or the mono theme
+// turns them off. The theme and colour depth come from the config file.
 use crate::board::{STATUSES, Task, fmt_id, fmt_minutes};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
 use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, State, TaskPage, listed, selected, shown};
@@ -51,13 +52,135 @@ pub struct View<'a> {
     pub file: &'a str,
 }
 
+/// The light theme: each Mocha colour above and its Catppuccin Latte counterpart (DIM takes Latte's subtext0
+/// rather than overlay1, which is too faint on a light background).
+const LATTE: [(Rgb, Rgb); 14] = [
+    (TEXT, (76, 79, 105)),
+    (DIM, (108, 111, 133)),
+    (SUBTLE, (188, 192, 204)),
+    (SURFACE, (204, 208, 218)),
+    (BASE, (239, 241, 245)),
+    (RED, (210, 15, 57)),
+    (PEACH, (254, 100, 11)),
+    (YELLOW, (223, 142, 29)),
+    (GREEN, (64, 160, 43)),
+    (TEAL, (23, 146, 153)),
+    (BLUE, (30, 102, 245)),
+    (MAUVE, (136, 57, 239)),
+    (PINK, (234, 118, 203)),
+    (OVERLAY, (124, 127, 147)),
+];
+
+/// How many colours the terminal shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Depth {
+    True,
+    X256,
+    X16,
+}
+
+/// The theme and colour depth, from the config file and the terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    theme: &'static str,
+    depth: Depth,
+}
+
+/// "auto" is truecolor when COLORTERM says so or in Windows Terminal, else 256 colours (Terminal.app and older
+/// consoles get xterm-256 colours rather than wrong ones).
+fn depth(colors: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Depth {
+    match colors {
+        "truecolor" => Depth::True,
+        "256" => Depth::X256,
+        "16" => Depth::X16,
+        _ => {
+            let colorterm = var("COLORTERM").map(|v| v.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if colorterm == "truecolor" || colorterm == "24bit" || var("WT_SESSION").is_some_and(|v| !v.is_empty()) { Depth::True } else { Depth::X256 }
+        }
+    }
+}
+
+fn look() -> Look {
+    static LOOK: OnceLock<Look> = OnceLock::new();
+    *LOOK.get_or_init(|| {
+        let c = crate::config::get();
+        Look { theme: c.theme, depth: depth(c.colors, |k| std::env::var_os(k)) }
+    })
+}
+
+/// NO_COLOR, or the mono theme: no colour at all, and reverse video where colour carried the selection.
 fn no_color() -> bool {
     static NO: OnceLock<bool> = OnceLock::new();
-    *NO.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()))
+    *NO.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) || look().theme == "mono")
+}
+
+/// A palette colour in the theme's own colours. Colours that aren't in the palette (blends) pass through.
+fn tone(rgb: Rgb, theme: &str) -> Rgb {
+    match theme {
+        "light" => LATTE.iter().find(|(dark, _)| *dark == rgb).map_or(rgb, |(_, light)| *light),
+        _ => rgb,
+    }
+}
+
+/// A colour as the terminal can show it.
+fn paint(rgb: Rgb, l: Look) -> Color {
+    let rgb = tone(rgb, l.theme);
+    match l.depth {
+        Depth::True => Color::Rgb(rgb.0, rgb.1, rgb.2),
+        Depth::X256 => Color::Indexed(xterm256(rgb)),
+        Depth::X16 => ansi16(rgb),
+    }
+}
+
+/// The nearest of xterm's 256 colours: the 6×6×6 cube or the 24-step grey ramp, whichever is closer.
+fn xterm256(rgb: Rgb) -> u8 {
+    const STEPS: [i32; 6] = [0, 95, 135, 175, 215, 255];
+    let near = |v: u8| (0..6).min_by_key(|&i| (STEPS[i] - v as i32).abs()).unwrap_or(0);
+    let (r, g, b) = (near(rgb.0), near(rgb.1), near(rgb.2));
+    let dist = |c: (i32, i32, i32)| (c.0 - rgb.0 as i32).pow(2) + (c.1 - rgb.1 as i32).pow(2) + (c.2 - rgb.2 as i32).pow(2);
+    let cube = (STEPS[r], STEPS[g], STEPS[b]);
+    let k = ((rgb.0 as i32 + rgb.1 as i32 + rgb.2 as i32) / 3 - 8).clamp(0, 230) / 10;
+    let k = (k..=(k + 1).min(23)).min_by_key(|&k| dist((8 + 10 * k, 8 + 10 * k, 8 + 10 * k))).unwrap_or(k);
+    let grey = 8 + 10 * k;
+    if dist((grey, grey, grey)) < dist(cube) { 232 + k as u8 } else { 16 + (36 * r + 6 * g + b) as u8 }
+}
+
+/// The nearest of the 16 ANSI colours by hue, so pastels keep their hue instead of all turning grey; greys go by
+/// lightness. The terminal's own palette decides the exact shade.
+fn ansi16(rgb: Rgb) -> Color {
+    let (r, g, b) = (rgb.0 as f64 / 255.0, rgb.1 as f64 / 255.0, rgb.2 as f64 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let (chroma, light) = (max - min, (max + min) / 2.0);
+    if chroma < 0.18 {
+        return match light {
+            l if l < 0.15 => Color::Black,
+            l if l < 0.45 => Color::DarkGray,
+            l if l < 0.8 => Color::Gray,
+            _ => Color::White,
+        };
+    }
+    let hue = if max == r {
+        60.0 * ((g - b) / chroma)
+    } else if max == g {
+        60.0 * ((b - r) / chroma + 2.0)
+    } else {
+        60.0 * ((r - g) / chroma + 4.0)
+    }
+    .rem_euclid(360.0);
+    let bright = light > 0.6;
+    let pick = |dark: Color, lit: Color| if bright { lit } else { dark };
+    match hue {
+        h if !(15.0..330.0).contains(&h) => pick(Color::Red, Color::LightRed),
+        h if h < 75.0 => pick(Color::Yellow, Color::LightYellow),
+        h if h < 150.0 => pick(Color::Green, Color::LightGreen),
+        h if h < 200.0 => pick(Color::Cyan, Color::LightCyan),
+        h if h < 260.0 => pick(Color::Blue, Color::LightBlue),
+        _ => pick(Color::Magenta, Color::LightMagenta),
+    }
 }
 
 fn c(rgb: Rgb) -> Color {
-    if no_color() { Color::Reset } else { Color::Rgb(rgb.0, rgb.1, rgb.2) }
+    if no_color() { Color::Reset } else { paint(rgb, look()) }
 }
 
 fn fg(rgb: Rgb) -> Style {
@@ -68,7 +191,13 @@ fn bold(rgb: Rgb) -> Style {
     fg(rgb).add_modifier(Modifier::BOLD)
 }
 
+/// A blend of two palette colours, in the theme's own colours.
 fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    let theme = look().theme;
+    blend(tone(a, theme), tone(b, theme), t)
+}
+
+fn blend(a: Rgb, b: Rgb, t: f64) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
@@ -1172,5 +1301,49 @@ mod tests {
         assert_eq!(clip("e\u{301}tude", 3), "e\u{301}t…"); // é written as e + accent stays whole
         assert_eq!(clip("👍🏽 ok", 3), "👍🏽…");
         assert_eq!(pad("日本", 6), "日本  ");
+    }
+
+    #[test]
+    fn the_light_theme_swaps_every_palette_colour_for_latte() {
+        let dark = Look { theme: "dark", depth: Depth::True };
+        let light = Look { theme: "light", depth: Depth::True };
+        assert_eq!(paint(MAUVE, dark), Color::Rgb(203, 166, 247));
+        assert_eq!(paint(MAUVE, light), Color::Rgb(136, 57, 239)); // brand Violet, #8839EF
+        assert_eq!(paint(BASE, light), Color::Rgb(239, 241, 245));
+        for c in [TEXT, DIM, SUBTLE, SURFACE, BASE, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY] {
+            assert!(LATTE.iter().any(|(d, _)| *d == c), "{c:?} has no Latte colour");
+        }
+        // a Latte colour is never also a Mocha one, so a blend already in Latte isn't swapped twice
+        assert!(LATTE.iter().all(|(_, l)| LATTE.iter().all(|(d, _)| d != l)));
+    }
+
+    #[test]
+    fn fewer_colours_map_to_the_nearest_the_terminal_has() {
+        use Color::*;
+        assert_eq!(xterm256((0, 0, 0)), 16);
+        assert_eq!(xterm256((255, 255, 255)), 231);
+        assert_eq!(xterm256((255, 0, 0)), 196);
+        assert_eq!(xterm256((128, 128, 128)), 244); // grey ramp: 8 + 10 × 12 = 128
+        assert_eq!(xterm256(BASE), 235); // Mocha's background is a near-black grey
+        assert_eq!(xterm256(BLUE), 111); // (135, 175, 255)
+        assert_eq!(paint(RED, Look { theme: "dark", depth: Depth::X256 }), Indexed(xterm256(RED)));
+        let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(ansi16);
+        assert_eq!(hues, [LightRed, LightYellow, LightYellow, LightGreen, LightCyan, LightBlue, LightMagenta, LightMagenta]);
+        assert_eq!([TEXT, DIM, SURFACE, BASE].map(ansi16), [White, Gray, DarkGray, Black]);
+        let latte = |c| tone(c, "light");
+        assert_eq!([RED, GREEN, BLUE, MAUVE].map(|c| ansi16(latte(c))), [Red, Green, Blue, Magenta]);
+    }
+
+    #[test]
+    fn auto_colours_are_truecolor_only_where_the_terminal_says_so() {
+        use std::ffi::OsString;
+        let with = |vars: &'static [(&'static str, &'static str)]| move |k: &str| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1));
+        assert_eq!(depth("auto", with(&[("COLORTERM", "truecolor")])), Depth::True);
+        assert_eq!(depth("auto", with(&[("COLORTERM", "24bit")])), Depth::True);
+        assert_eq!(depth("auto", with(&[("WT_SESSION", "abc")])), Depth::True);
+        assert_eq!(depth("auto", with(&[("TERM_PROGRAM", "Apple_Terminal")])), Depth::X256);
+        assert_eq!(depth("auto", with(&[])), Depth::X256);
+        assert_eq!(depth("16", with(&[("COLORTERM", "truecolor")])), Depth::X16); // asked for by name: wins
+        assert_eq!(depth("truecolor", with(&[])), Depth::True);
     }
 }

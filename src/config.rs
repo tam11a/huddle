@@ -1,0 +1,438 @@
+// Settings from one small TOML file, read the same way by every entry point: the CLI, the MCP server, the hooks and
+// the terminal board. Only flat `key = value` lines are needed, so a few dozen lines of parser replace a TOML crate.
+use crate::board::{Error, Result, err};
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub const KEYS: [&str; 7] = ["db", "workdays", "end_of_day", "focus_minutes", "theme", "colors", "intro"];
+const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
+pub const COLORS: [&str; 4] = ["auto", "truecolor", "256", "16"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// The config file, whether or not it exists, and what chose it: "HUDDLE_CONFIG" or "default".
+    pub file: PathBuf,
+    pub file_from: &'static str,
+    pub file_exists: bool,
+    /// The board file named in the config file, `~` expanded; SCRUM_DB still wins over it.
+    pub db: Option<String>,
+    /// Monday first.
+    pub workdays: [bool; 7],
+    pub end_of_day: (u32, u32),
+    pub focus_minutes: u64,
+    pub theme: &'static str,
+    pub colors: &'static str,
+    pub intro: bool,
+    /// The keys the file set, for `huddle config`.
+    pub set: Vec<&'static str>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            file: PathBuf::new(),
+            file_from: "default",
+            file_exists: false,
+            db: None,
+            workdays: [true, true, true, true, true, false, false],
+            end_of_day: (18, 0),
+            focus_minutes: 25,
+            theme: "dark",
+            colors: "auto",
+            intro: true,
+            set: vec![],
+        }
+    }
+}
+
+static CURRENT: OnceLock<Config> = OnceLock::new();
+
+/// Reads the config once, for the whole process; a bad file is an error that names the file and line.
+pub fn init() -> Result<&'static Config> {
+    if let Some(c) = CURRENT.get() {
+        return Ok(c);
+    }
+    let c = load(|k| std::env::var_os(k), cfg!(windows))?;
+    Ok(CURRENT.get_or_init(|| c))
+}
+
+/// The settings in force. Unit tests always get the defaults, whatever is on the machine.
+pub fn get() -> &'static Config {
+    CURRENT.get_or_init(|| if cfg!(test) { Config::default() } else { load(|k| std::env::var_os(k), cfg!(windows)).unwrap_or_default() })
+}
+
+/// Where the config file is: `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else on
+/// Windows `%APPDATA%\huddle\config.toml`; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when HOME is unset).
+pub fn path_from(var: impl Fn(&str) -> Option<OsString>, windows: bool) -> Result<(PathBuf, &'static str)> {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    if let Some(f) = var("HUDDLE_CONFIG") {
+        return Ok((PathBuf::from(f), "HUDDLE_CONFIG"));
+    }
+    let dir = match var("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(d) => d,
+        None => match (windows, var("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute())) {
+            (true, Some(d)) => d,
+            _ => match var("HOME").or_else(|| var("USERPROFILE")) {
+                Some(home) => PathBuf::from(home).join(".config"),
+                None => return err("can't find the config file: set HOME (or USERPROFILE on Windows), or HUDDLE_CONFIG to the file"),
+            },
+        },
+    };
+    Ok((dir.join("huddle").join("config.toml"), "default"))
+}
+
+pub fn load(var: impl Fn(&str) -> Option<OsString>, windows: bool) -> Result<Config> {
+    let (file, file_from) = path_from(&var, windows)?;
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return err(format!("can't read the config file {}: {e}", file.display())),
+    };
+    let home = var("HOME").or_else(|| var("USERPROFILE")).filter(|v| !v.is_empty());
+    let mut c = match &text {
+        Some(t) => parse(t, home.as_deref().map(Path::new)).map_err(|e| Error::invalid(format!("config file {}: {}", file.display(), e.0)))?,
+        None => Config::default(),
+    };
+    (c.file, c.file_from, c.file_exists) = (file, file_from, text.is_some());
+    Ok(c)
+}
+
+#[derive(Debug, PartialEq)]
+enum Toml {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+    List(Vec<String>),
+}
+
+impl Toml {
+    fn kind(&self) -> &'static str {
+        match self {
+            Toml::Str(_) => "a string",
+            Toml::Int(_) => "a number",
+            Toml::Bool(_) => "true or false",
+            Toml::List(_) => "a list",
+        }
+    }
+}
+
+/// The settings in a config file's text. Unknown keys, tables and repeated keys are errors, so a typo can't be
+/// silently ignored.
+pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
+    let mut c = Config::default();
+    for (n, raw) in text.lines().enumerate() {
+        let at = |m: String| Error::invalid(format!("line {}: {m}", n + 1));
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            return Err(at("tables aren't used; write each setting as key = value at the top level".into()));
+        }
+        let Some((key, value)) = line.split_once('=') else { return Err(at(format!("expected key = value, got \"{line}\""))) };
+        let key = key.trim().trim_matches('"');
+        let Some(&key) = KEYS.iter().find(|k| **k == key) else { return Err(at(format!("unknown setting \"{key}\" (known: {})", KEYS.join(", ")))) };
+        if c.set.contains(&key) {
+            return Err(at(format!("\"{key}\" is set twice")));
+        }
+        let v = value_of(value.trim()).map_err(at)?;
+        let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
+        match (key, &v) {
+            ("db", Toml::Str(s)) => c.db = Some(db_path(s, home).map_err(at)?),
+            ("workdays", Toml::List(days)) => c.workdays = workdays(days).map_err(at)?,
+            ("end_of_day", Toml::Str(s)) => c.end_of_day = hh_mm(s).ok_or_else(|| at(format!("end_of_day must be a time like \"18:00\", not \"{s}\"")))?,
+            ("focus_minutes", Toml::Int(m)) if (1..=600).contains(m) => c.focus_minutes = *m as u64,
+            ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be 1 to 600, not {m}"))),
+            ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
+            ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
+            ("intro", Toml::Bool(b)) => c.intro = *b,
+            ("db" | "end_of_day" | "theme" | "colors", _) => return Err(want("a quoted string")),
+            ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
+            ("focus_minutes", _) => return Err(want("a whole number")),
+            _ => return Err(want("true or false")),
+        }
+        c.set.push(key);
+    }
+    Ok(c)
+}
+
+/// One value: "text" or 'text', a whole number, true/false, or a one-line list of strings; then only a comment.
+fn value_of(s: &str) -> std::result::Result<Toml, String> {
+    let (v, rest) = if s.starts_with('"') || s.starts_with('\'') {
+        let (t, rest) = string(s)?;
+        (Toml::Str(t), rest)
+    } else if let Some(mut rest) = s.strip_prefix('[') {
+        let mut items = vec![];
+        loop {
+            rest = rest.trim_start();
+            if let Some(r) = rest.strip_prefix(']') {
+                break (Toml::List(items), r);
+            }
+            let (t, r) = string(rest).map_err(|_| "a list holds quoted strings and ends with ] on the same line".to_string())?;
+            items.push(t);
+            rest = r.trim_start();
+            rest = rest.strip_prefix(',').unwrap_or(rest);
+        }
+    } else {
+        let end = s.find('#').unwrap_or(s.len());
+        let word = s[..end].trim();
+        let v = match word {
+            "true" => Toml::Bool(true),
+            "false" => Toml::Bool(false),
+            _ => Toml::Int(word.replace('_', "").parse().map_err(|_| format!("can't read the value \"{word}\" (quote text: \"{word}\")"))?),
+        };
+        (v, &s[end..])
+    };
+    let rest = rest.trim();
+    if !rest.is_empty() && !rest.starts_with('#') {
+        return Err(format!("unexpected \"{rest}\" after the value"));
+    }
+    Ok(v)
+}
+
+/// A quoted string at the start of `s` and what follows it. Double quotes take \" \\ \n \t escapes; single quotes are literal.
+fn string(s: &str) -> std::result::Result<(String, &str), String> {
+    let q = s.chars().next().filter(|c| *c == '"' || *c == '\'').ok_or("expected a quoted string")?;
+    let mut out = String::new();
+    let mut chars = s[1..].char_indices();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            _ if ch == q => return Ok((out, &s[1 + i + 1..])),
+            '\\' if q == '"' => match chars.next().map(|(_, e)| e) {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                e => return Err(format!("unknown escape \\{} (write a Windows path in single quotes: 'C:\\boards\\scrum.db')", e.map(String::from).unwrap_or_default())),
+            },
+            _ => out.push(ch),
+        }
+    }
+    Err("a string is missing its closing quote".into())
+}
+
+/// The board file: absolute, or starting with `~/`. A relative path would mean a different board in every folder.
+fn db_path(s: &str, home: Option<&Path>) -> std::result::Result<String, String> {
+    let p = match s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        Some(rest) => home.ok_or("db starts with ~ but HOME isn't set")?.join(rest),
+        None => PathBuf::from(s),
+    };
+    // `/x` counts as absolute everywhere, so a Git Bash style path works on Windows too
+    if p.is_absolute() || p.has_root() {
+        Ok(p.to_string_lossy().into())
+    } else {
+        Err(format!("db must be an absolute path or start with ~/ (\"{s}\" would mean a different board in every folder)"))
+    }
+}
+
+fn workdays(days: &[String]) -> std::result::Result<[bool; 7], String> {
+    const FULL: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    let mut w = [false; 7];
+    for d in days {
+        let l = d.trim().to_lowercase();
+        // three or more letters of the day's name ("mon", "tues", "thursday"), so "month" isn't Monday
+        let i = FULL.iter().position(|f| l.len() >= 3 && f.starts_with(&l)).ok_or_else(|| format!("\"{d}\" isn't a day; use mon, tue, wed, thu, fri, sat, sun"))?;
+        w[i] = true;
+    }
+    if !w.contains(&true) {
+        return Err("workdays needs at least one day".into());
+    }
+    Ok(w)
+}
+
+/// "18:00" or "9:30" → (hour, minute).
+pub fn hh_mm(s: &str) -> Option<(u32, u32)> {
+    let (h, m) = s.trim().split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (h, m) = (h.parse().ok()?, m.parse().ok()?);
+    (h <= 23 && m <= 59).then_some((h, m))
+}
+
+fn one_of(s: &str, allowed: &[&'static str], key: &str) -> std::result::Result<&'static str, String> {
+    allowed.iter().find(|a| a.eq_ignore_ascii_case(s.trim())).copied().ok_or_else(|| format!("{key} must be one of {}, not \"{s}\"", allowed.join(", ")))
+}
+
+impl Config {
+    pub fn workday_names(&self) -> Vec<&'static str> {
+        DAYS.iter().zip(self.workdays).filter(|(_, on)| *on).map(|(d, _)| *d).collect()
+    }
+
+    fn from(&self, key: &str) -> &'static str {
+        if self.set.contains(&key) { "config" } else { "default" }
+    }
+
+    /// The settings in force and where each came from, for `huddle config`. `db` is the board file actually used.
+    pub fn view(&self, db: Result<(String, &'static str)>) -> Value {
+        let item = |v: Value, from: &str| json!({ "value": v, "from": from });
+        let db = match db {
+            Ok((f, from)) => item(json!(f), from),
+            Err(e) => json!({ "value": null, "from": "error", "error": e.0 }),
+        };
+        json!({
+            "file": self.file.to_string_lossy(),
+            "file_from": self.file_from,
+            "file_exists": self.file_exists,
+            "settings": {
+                "db": db,
+                "workdays": item(json!(self.workday_names()), self.from("workdays")),
+                "end_of_day": item(json!(format!("{:02}:{:02}", self.end_of_day.0, self.end_of_day.1)), self.from("end_of_day")),
+                "focus_minutes": item(json!(self.focus_minutes), self.from("focus_minutes")),
+                "theme": item(json!(self.theme), self.from("theme")),
+                "colors": item(json!(self.colors), self.from("colors")),
+                "intro": item(json!(self.intro), self.from("intro")),
+            }
+        })
+    }
+}
+
+/// What `huddle config init` writes: every setting, commented out at its default.
+pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this file: the terminal board, the CLI, the MCP server Claude uses,
+# the session hook and the git commit hook. Remove the # in front of a line to change it.
+# `huddle config` shows the settings in force and where each came from.
+
+# The board file. SCRUM_DB, if set, still wins. Set it here rather than only in Claude Code's settings, so the
+# git hook and the terminal board use the same board as Claude. Absolute, or starting with ~/.
+# Windows paths go in single quotes: db = 'C:\Users\me\boards\scrum.db'
+# db = "~/.local/share/huddle/scrum.db"
+
+# The days you work: streaks skip the others, and "weekdays" repeats land only on these.
+# workdays = ["mon", "tue", "wed", "thu", "fri"]
+
+# The time a date with no time means: "fri" is Friday at this time.
+# end_of_day = "18:00"
+
+# How long a focus session on the board lasts (f on a task).
+# focus_minutes = 25
+
+# The board's colours: "dark" (Catppuccin Mocha), "light" (Catppuccin Latte) or "mono" (no colour, like NO_COLOR).
+# theme = "dark"
+
+# Colour depth: "auto" (truecolor when COLORTERM says so or in Windows Terminal, else 256), "truecolor", "256" or "16".
+# colors = "auto"
+
+# The short greeting when the board opens.
+# intro = true
+"#;
+
+/// Writes TEMPLATE to the config file unless one is already there; true when it wrote one.
+pub fn init_file(file: &Path) -> Result<bool> {
+    if file.exists() {
+        return Ok(false);
+    }
+    if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    // create_new: never overwrite a file that appeared in the meantime
+    use std::io::Write;
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(file) {
+        Ok(mut f) => {
+            f.write_all(TEMPLATE.as_bytes())?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn the_file_is_found_in_one_documented_order() {
+        let at = |vars: &[(&str, &str)], windows| path_from(env(vars), windows);
+        let home = Path::new("/home/me");
+        let xdg = if cfg!(windows) { r"C:\xdg" } else { "/xdg" };
+        assert_eq!(at(&[("HUDDLE_CONFIG", "/x/h.toml"), ("XDG_CONFIG_HOME", xdg)], false).unwrap(), (PathBuf::from("/x/h.toml"), "HUDDLE_CONFIG"));
+        assert_eq!(at(&[("XDG_CONFIG_HOME", xdg), ("HOME", "/home/me")], false).unwrap().0, Path::new(xdg).join("huddle").join("config.toml"));
+        // a relative XDG_CONFIG_HOME doesn't count, as the XDG spec says
+        assert_eq!(at(&[("XDG_CONFIG_HOME", "rel"), ("HOME", "/home/me")], false).unwrap().0, home.join(".config").join("huddle").join("config.toml"));
+        let appdata = if cfg!(windows) { r"C:\Users\me\AppData\Roaming" } else { "/appdata" };
+        assert_eq!(at(&[("APPDATA", appdata), ("HOME", "/home/me")], true).unwrap().0, Path::new(appdata).join("huddle").join("config.toml"));
+        assert_eq!(at(&[("APPDATA", appdata), ("HOME", "/home/me")], false).unwrap().0, home.join(".config").join("huddle").join("config.toml")); // APPDATA is Windows only
+        assert_eq!(at(&[("USERPROFILE", "/home/me")], false).unwrap().0, home.join(".config").join("huddle").join("config.toml"));
+        assert!(at(&[], false).unwrap_err().0.contains("HUDDLE_CONFIG"));
+    }
+
+    #[test]
+    fn a_missing_file_means_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("huddle-config-missing-{}", std::process::id()));
+        let file = dir.join("nope.toml");
+        let c = load(env(&[("HUDDLE_CONFIG", file.to_str().unwrap())]), false).unwrap();
+        assert_eq!((c.file_exists, c.file_from, c.focus_minutes, c.theme, c.end_of_day), (false, "HUDDLE_CONFIG", 25, "dark", (18, 0)));
+        assert_eq!(c.workday_names(), ["mon", "tue", "wed", "thu", "fri"]);
+    }
+
+    #[test]
+    fn every_setting_reads() {
+        let c = parse(
+            "# mine\n\u{feff}db = \"~/boards/b.db\"  # a comment\nworkdays = [\"sun\", \"Monday\", 'tues',]\nend_of_day = \"17:30\"\nfocus_minutes = 50\ntheme = \"light\"\ncolors = '256'\nintro = false\n",
+            Some(Path::new("/home/me")),
+        )
+        .unwrap();
+        assert_eq!(c.db, Some(Path::new("/home/me").join("boards/b.db").to_string_lossy().into()));
+        assert_eq!(c.workday_names(), ["mon", "tue", "sun"]);
+        assert_eq!((c.end_of_day, c.focus_minutes, c.theme, c.colors, c.intro), ((17, 30), 50, "light", "256", false));
+        assert_eq!(c.set.len(), 7);
+        assert_eq!(parse(TEMPLATE, None).unwrap(), Config::default()); // the template changes nothing until a line is uncommented
+        assert_eq!(parse("db = '/b/c\\d.db'", None).unwrap().db.as_deref(), Some("/b/c\\d.db")); // single quotes are literal
+    }
+
+    #[test]
+    fn mistakes_name_the_line_and_the_fix() {
+        let fails = |text: &str, with: &str| {
+            let e = parse(text, None).unwrap_err().0;
+            assert!(e.contains(with), "{text:?}: {e}");
+        };
+        fails("\n\nfocus_minuts = 5", "line 3: unknown setting \"focus_minuts\"");
+        fails("[board]", "tables aren't used");
+        fails("theme = \"blue\"", "theme must be one of dark, light, mono");
+        fails("theme = dark", "can't read the value \"dark\" (quote text");
+        fails("focus_minutes = \"25\"", "focus_minutes must be a whole number, not a string");
+        fails("focus_minutes = 0", "1 to 600");
+        fails("end_of_day = \"6pm\"", "a time like \"18:00\"");
+        fails("workdays = [\"mon\", \"funday\"]", "\"funday\" isn't a day");
+        fails("workdays = []", "at least one day");
+        fails("workdays = [\"month\"]", "isn't a day");
+        fails("db = \"boards/b.db\"", "absolute path or start with ~/");
+        fails("db = \"~/b.db\"", "HOME isn't set");
+        fails("db = \"C:\\boards\"", "single quotes");
+        fails("intro = yes", "can't read the value");
+        fails("intro = true false", "can't read the value \"true false\"");
+        fails("theme = \"dark\" light", "unexpected \"light\" after the value");
+        fails("theme = \"dark", "closing quote");
+        fails("intro = true\nintro = false", "line 2: \"intro\" is set twice");
+        fails("intro", "expected key = value");
+    }
+
+    #[test]
+    fn init_writes_the_template_once_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("huddle-config-init-{}", std::process::id()));
+        let file = dir.join("sub").join("config.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(init_file(&file).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), TEMPLATE);
+        std::fs::write(&file, "intro = false\n").unwrap();
+        assert!(!init_file(&file).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "intro = false\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn view_says_where_each_value_came_from() {
+        let c = parse("focus_minutes = 40", None).unwrap();
+        let v = c.view(Ok(("/b.db".into(), "SCRUM_DB")));
+        assert_eq!(v["settings"]["focus_minutes"], json!({ "value": 40, "from": "config" }));
+        assert_eq!(v["settings"]["theme"], json!({ "value": "dark", "from": "default" }));
+        assert_eq!(v["settings"]["db"], json!({ "value": "/b.db", "from": "SCRUM_DB" }));
+    }
+}

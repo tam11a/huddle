@@ -60,8 +60,9 @@ pub fn fmt_hm(ms: i64) -> String {
     local(ms).format("%H:%M").to_string()
 }
 
-pub fn is_weekend(ms: i64) -> bool {
-    local(ms).weekday().num_days_from_monday() >= 5
+/// Whether the local day of `ms` is a workday in `days` (Monday first).
+pub fn is_workday_in(ms: i64, days: &[bool; 7]) -> bool {
+    days[local(ms).weekday().num_days_from_monday() as usize]
 }
 
 pub fn hour(ms: i64) -> u32 {
@@ -113,8 +114,13 @@ pub fn is_relative(input: &str) -> bool {
 }
 
 /// ISO ("2026-10-31", "2026-10-31T09:30"), "+30m" / "in 2h" / "+3d" / "+2w", "today", "tomorrow", weekday names and
-/// "next fri", each with an optional time ("9:30", "5pm").
+/// "next fri", each with an optional time ("9:30", "5pm"). A date with no time means the configured end of day.
 pub fn parse_when(input: &str, now: i64) -> Result<i64, String> {
+    parse_when_eod(input, now, crate::config::get().end_of_day)
+}
+
+/// parse_when, with a date that has no time meaning `eod` (hour, minute).
+pub fn parse_when_eod(input: &str, now: i64, eod: (u32, u32)) -> Result<i64, String> {
     let s = input.trim().to_lowercase();
     if let Some(r) = relative(&s, now) {
         return r.ok_or_else(|| format!("\"{input}\" is too far away")).and_then(|ms| in_range(ms, input));
@@ -156,7 +162,7 @@ pub fn parse_when(input: &str, now: i64) -> Result<i64, String> {
     let time = words.concat();
     if day.is_some() || !time.is_empty() {
         // a date with no time means "by end of the workday"
-        if let Some((h, m)) = if time.is_empty() { Some((18, 0)) } else { clock(&time) } {
+        if let Some((h, m)) = if time.is_empty() { Some(eod) } else { clock(&time) } {
             let date = day.unwrap_or(today);
             let t = at_local(date.and_hms_opt(h, m, 0).unwrap_or_default());
             // a bare time, or today's own weekday name, that has already gone by means its next turn
@@ -339,5 +345,25 @@ mod tests {
         assert_eq!(add_days_in(&Dst, ms("2026-10-24T09:00"), 1), Some(ms("2026-10-24T09:00") + 25 * h));
         // a time in the spring gap moves forward an hour
         assert_eq!(ms("2026-03-29T01:30"), ms("2026-03-29T02:30"));
+    }
+
+    #[test]
+    fn a_date_with_no_time_means_the_configured_end_of_day() {
+        let wed = at("2026-10-28T10:00");
+        assert_eq!(parse_when_eod("fri", wed, (17, 30)), Ok(at("2026-10-30T17:30")));
+        assert_eq!(parse_when_eod("2026-11-02", wed, (9, 0)), Ok(at("2026-11-02T09:00")));
+        assert_eq!(parse_when_eod("fri 8am", wed, (17, 30)), Ok(at("2026-10-30T08:00"))); // a time given wins
+        // "today" after an early end of day is still today; a weekday name that's today and gone by is next week's
+        assert_eq!(parse_when_eod("wed", wed, (9, 0)), Ok(at("2026-11-04T09:00")));
+        assert_eq!(parse_when("fri", wed), Ok(at("2026-10-30T18:00"))); // the default is 18:00
+    }
+
+    #[test]
+    fn workdays_follow_the_given_week() {
+        let (fri, sat, sun) = (at("2026-10-30T12:00"), at("2026-10-31T12:00"), at("2026-11-01T12:00"));
+        let default = crate::config::get().workdays;
+        assert!(is_workday_in(fri, &default) && !is_workday_in(sat, &default) && !is_workday_in(sun, &default)); // Mon–Fri by default
+        let sun_to_thu = [true, true, true, true, false, false, true];
+        assert!(!is_workday_in(fri, &sun_to_thu) && !is_workday_in(sat, &sun_to_thu) && is_workday_in(sun, &sun_to_thu));
     }
 }
