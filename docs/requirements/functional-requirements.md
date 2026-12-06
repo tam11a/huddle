@@ -6,7 +6,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | Area | Done | Partial | Planned |
 |---|---|---|---|
-| [Tasks](#tasks) | 4 | 5 | 3 |
+| [Tasks](#tasks) | 6 | 3 | 3 |
 | [Workflow](#workflow) | 4 | 0 | 0 |
 | [Projects and git](#projects-and-git) | 4 | 0 | 1 |
 | [Notes](#notes) | 2 | 0 | 1 |
@@ -14,24 +14,24 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Time](#time) | 3 | 0 | 1 |
 | [Facts and reports](#facts-and-reports) | 2 | 0 | 1 |
 | [MCP server](#mcp-server) | 4 | 0 | 1 |
-| [CLI](#cli) | 3 | 1 | 0 |
+| [CLI](#cli) | 4 | 0 | 0 |
 | [Terminal board](#terminal-board) | 3 | 4 | 1 |
 | [Hooks](#hooks) | 1 | 0 | 1 |
-| **Total** | **32** | **12** | **11** |
+| **Total** | **35** | **9** | **11** |
 
 ## Tasks
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-TASK-1 | Create a task with a required title and optional project, due date, priority, status (default todo), description, sprint, points, parent, repeat rule and tags; return it with its id (`#12`) | Done | `board.rs:461` |
+| FR-TASK-1 | Create a task with a required title and optional project, due date, priority, status (default todo), description, sprint, points (0–1000), parent, repeat rule and tags; return it with its id (`#12`). A task created blocked needs a reason | Done | `board.rs:579` |
 | FR-TASK-2 | Change any field of a task; `none` clears due, sprint, points, parent and repeat; an empty tag list clears tags | Done | `board.rs:523` |
 | FR-TASK-3 | Soft-delete and restore a task; deleted tasks never appear in lists. **Gap:** no way to list deleted tasks to find an id | Partial | `board.rs:588` |
-| FR-TASK-4 | Accept task ids as `#12`, `12` or with a letter prefix, `O-12` | Done | `board.rs:246` |
+| FR-TASK-4 | Accept task ids as `#12`, `12` or with a letter-hyphen prefix, `O-12`; "v2" or "Q4" is text, not an id | Done | `board.rs:276` |
 | FR-TASK-5 | Support four priorities: urgent, high, normal (default), low. **Gap:** output gives 0–3, not the name | Partial | `board.rs:260` |
 | FR-TASK-6 | Store tags lowercased, without `#`, deduplicated and sorted; filter lists by one tag | Done | `board.rs:370` |
-| FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. **Gap:** only self-parenting is refused, so A→B→A loops are accepted | Partial | `board.rs:566` |
-| FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past. **Gap:** undoing or re-finishing creates duplicates | Partial | `board.rs:488` |
-| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint, tag and parent, most urgent first. **Gap:** results stop at 50 with no sign that more exist | Partial | `board.rs:639` |
+| FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. Loops (A→B→A) and deleted parents are refused | Done | `board.rs:492` |
+| FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past, with the same parent and sprint (the current one if that sprint has closed). Monthly keeps its day (31 Jan → 28 Feb → 31 Mar). Reopening withdraws an untouched copy and finishing again reuses it, so undo never leaves duplicates | Done | `board.rs:628` |
+| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. **Gap:** results stop at 50 with no sign that more exist | Partial | `board.rs:850` |
 | FR-TASK-10 | Record that a task is blocked by others, and recommend the next ready task by an urgency score | Planned | — |
 | FR-TASK-11 | Hold acceptance criteria per task and refuse done until they are met (optional Definition of Done) | Planned | — |
 | FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
@@ -67,10 +67,10 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-SPR-1 | Create a sprint with a name, optional goal and project, a start (default today) and an end (default two weeks) | Done | `board.rs:716` |
+| FR-SPR-1 | Create a sprint with a name, optional goal and project, a start (default today) and an end: a last day, or a length (`+14d` is 14 days); default two weeks | Done | `board.rs:941` |
 | FR-SPR-2 | Put tasks in a sprint by id or as `current` | Done | `board.rs:386` |
 | FR-SPR-3 | Report progress in points (tasks when none have points), days left, and a daily burndown with an ideal line. **Gap:** scope added mid-sprint is drawn as if present from day one | Partial | `board.rs:740` |
-| FR-SPR-4 | List open or all sprints; close one and return what is unfinished. **Gap:** closing twice overwrites the close time; no edit or reopen | Partial | `board.rs:794` |
+| FR-SPR-4 | List open or all sprints, with a sprint past its end but not closed shown as `over` (in facts and reports too; `sprint current` names it); close one and return what is unfinished; closing a closed sprint is refused. **Gap:** no edit or reopen | Partial | `board.rs:1041` |
 | FR-SPR-5 | Roll unfinished work into the next sprint and suggest capacity from past velocity | Planned | — |
 
 ## Time
@@ -86,8 +86,8 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, decisions, commits, last report, time and running sprints | Done | `board.rs:1036` |
-| FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak, cycle time (median and average), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:908` |
+| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, decisions, commits, last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
+| FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak (weekdays only, no cap), cycle time (median and average, for tasks seen in doing), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:1191` |
 | FR-FACT-3 | Report on a month or a custom range and compare with the previous period | Planned | — |
 
 ## MCP server
@@ -106,7 +106,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-CLI-1 | Print results as JSON on stdout; print `Error: …` on stderr and exit non-zero on failure | Done | `main.rs:23` |
 | FR-CLI-2 | Accept `--name value` and `--name=value`; reject unknown options with the usage text | Done | `cli.rs:42` |
-| FR-CLI-3 | Read dates as ISO dates or times, today, tomorrow, weekday names, `+30m`, `+2h`, `+3d`, each with an optional time; a date with no time means 18:00. **Gap:** "month" reads as Monday; no weeks or "next fri"; "fri" on a Friday evening is already past | Partial | `time.rs:70` |
+| FR-CLI-3 | Read dates as ISO dates or times, today, tomorrow, whole weekday names, `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, each with an optional time; a date with no time means 18:00; today's weekday after its time means next week; out-of-range values are errors | Done | `time.rs:112` |
 | FR-CLI-4 | With no command and no terminal, print the usage instead of opening the board | Done | `main.rs:16` |
 
 ## Terminal board

@@ -1,6 +1,6 @@
 # Data model
 
-The board is one SQLite file with eight tables at schema version 2. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking.
+The board is one SQLite file with eight tables at schema version 3. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day.
 
 Part of the [huddle documentation](../README.md). Schema source: `src/board.rs:59`.
 
@@ -42,6 +42,8 @@ erDiagram
         int points "v2, >= 0"
         int parent_id FK "v2"
         text recur "v2: daily weekdays weekly monthly"
+        int repeat_of FK "v3: the task this is a repeat copy of"
+        int recur_day "v3: day of the month, 1-31"
     }
     sprints {
         int id PK
@@ -111,6 +113,7 @@ All times are INTEGER epoch milliseconds (UTC). All tables are `STRICT`.
 | `tasks.project_id` | `projects.id` | set null |
 | `tasks.sprint_id` | `sprints.id` | set null |
 | `tasks.parent_id` | `tasks.id` | set null |
+| `tasks.repeat_of` | `tasks.id` | set null |
 | `sprints.project_id` | `projects.id` | set null |
 | `tags.task_id` | `tasks.id` | cascade |
 | `time_entries.task_id` | `tasks.id` | cascade |
@@ -125,6 +128,7 @@ Tasks are soft-deleted, so the cascades only matter if a row is ever removed by 
 | `events_time` | `events(created_at)` | Facts and reports over a time window |
 | `tasks_sprint` | `tasks(sprint_id)` | Sprint detail and filters |
 | `tasks_parent` | `tasks(parent_id)` | Subtask counts |
+| `tasks_repeat_of` | `tasks(repeat_of)` | Finding a repeat's copy |
 | `time_task` | `time_entries(task_id)` | Time spent per task |
 
 ## Task lifecycle
@@ -149,6 +153,8 @@ stateDiagram-v2
     done --> [*]: repeating task: next copy created in todo
 ```
 
+A repeat's copy keeps the task's details, tags, parent and sprint (the sprint running now if the task's sprint has closed, else none) and points back with `repeat_of`. A monthly copy falls on `recur_day`, the day of the due date last set by hand, so 31 Jan → 28 Feb → 31 Mar. Reopening a finished repeating task soft-deletes its copy while nobody has touched it; finishing the task again restores that copy rather than making another.
+
 Any status can move to any other through `move` or `update`; the diagram shows the usual paths. The terminal board's `<` and `>` keys step along backlog → todo → doing → review → done, treating blocked as sitting beside doing. Deleting is separate from status: a deleted task keeps its status and comes back with it on restore.
 
 ## The event log
@@ -158,10 +164,10 @@ Every write appends one row. `source` is always `scrum`.
 | `type` | Written when | `payload` |
 |---|---|---|
 | `task.add` | A task is created, including a repeat's next copy | `{"title", "status"}`, plus `"repeats": "#12"` for a copy |
-| `task.status` | The status changes | `{"from", "to", "fields": [...]}` |
+| `task.status` | The status changes, even in the same change as a delete or restore (then it comes first) | `{"from", "to", "fields": [...]}` |
 | `task.update` | Other fields change | `{"fields": [...]}` |
-| `task.delete` | Soft-deleted | `{"fields": ["deleted_at"]}` |
-| `task.restore` | Restored | `{"fields": ["deleted_at"]}` |
+| `task.delete` | Soft-deleted | `{"fields": [...]}`, plus `"auto": "#12 reopened"` when a repeat's copy is taken back |
+| `task.restore` | Restored | `{"fields": [...]}`, plus `"auto": "#12 finished again"` when a repeat's copy comes back |
 | `note.add` | A note is saved | `{"kind"}` |
 | `project.add` | A project is registered or its path changes | `{"slug", "path"}` |
 | `sprint.add` | A sprint is created | `{"sprint", "name"}` |
@@ -175,7 +181,7 @@ Timer starts and stops are recorded in `time_entries`, not in `events`.
 |---|---|---|
 | Last workday | Latest event (or commit) before today, within 14 days | `facts last_workday` |
 | Moved | First `from` and last `to` per task among `task.status` events in the window | `facts` |
-| Cycle time | Earliest move into doing (or creation in doing) to `done_at` | `report` |
+| Cycle time | Earliest move into doing (or creation in doing) to `done_at`; tasks never in doing are left out | `report` |
 | Hours blocked | Pairs of `to: blocked` and `from: blocked` events, clipped to the window | `report` |
 | Sitting still | Time since a task's latest `task.status` event | `report` |
 
@@ -185,8 +191,9 @@ Timer starts and stops are recorded in `time_entries`, not in `events`.
 |---|---|---|
 | 1 | `projects`, `tasks`, `notes`, `reminders`, `events` | The original schema, never to be edited |
 | 2 | `sprints`, `tags`, `time_entries`; `tasks.sprint_id`, `points`, `parent_id`, `recur`; three indexes | huddle only |
+| 3 | `tasks.repeat_of`, `recur_day`; one index | huddle only |
 
-`open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. A board at version 1 (made before 0.7.0) upgrades to 2 the first time huddle opens it. New schema changes are added as migration 3 and onward; a shipped migration is never edited.
+`open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. An older board upgrades the first time huddle opens it; a repeating task from before version 3 keeps the day of its current due date. New schema changes are added as migration 4 and onward; a shipped migration is never edited.
 
 ## Sizes and limits
 

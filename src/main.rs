@@ -16,9 +16,9 @@ fn main() -> ExitCode {
     let out = if args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         tui::main().map(|_| None)
     } else if args == ["mcp"] {
-        board::open_db(&board::db_file()).and_then(|db| mcp::serve(&db)).map(|_| None)
+        board::db_file().and_then(|f| board::open_db(&f)).and_then(|db| mcp::serve(&db)).map(|_| None)
     } else {
-        board::open_db(&board::db_file()).and_then(|db| cli::run(&args, &db)).map(Some)
+        board::db_file().and_then(|f| board::open_db(&f)).and_then(|db| cli::run(&args, &db)).map(Some)
     };
     match out {
         Ok(None) => {}

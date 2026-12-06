@@ -33,12 +33,12 @@ Adding a dependency needs a reason that the standard library and these four can'
 
 | ID | Requirement | Status |
 |---|---|---|
-| TR-DATA-1 | All data lives in one SQLite file, found in this order: `$SCRUM_DB`; `$XDG_DATA_HOME/huddle/scrum.db`; `$HOME/.local/share/huddle/scrum.db` (`%USERPROFILE%` when `HOME` is unset). The folder is created if missing | Done |
+| TR-DATA-1 | All data lives in one SQLite file, found in this order: `$SCRUM_DB`; `$XDG_DATA_HOME/huddle/scrum.db` (when absolute); `$HOME/.local/share/huddle/scrum.db` (`%USERPROFILE%` when `HOME` is unset). With none of them set it fails with an error, never a relative path. The folder is created if missing | Done |
 | TR-DATA-2 | Every connection sets `journal_mode=WAL`, `busy_timeout=5000` and `foreign_keys=ON` | Done |
 | TR-DATA-3 | The schema version is `PRAGMA user_version`; migrations are an append-only array, each applied in its own transaction | Done |
 | TR-DATA-4 | Tables are `STRICT`; times are INTEGER epoch milliseconds (UTC); booleans and enums are checked by `CHECK` constraints | Done |
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
-| TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes) | Done |
+| TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes, also when made with a delete or restore). A failed `COMMIT` rolls back | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
 | TR-DATA-8 | A config file, read by every entry point, can set the board path | Planned |
 
@@ -144,10 +144,10 @@ Keys appear in this order; optional keys are left out when empty.
 
 | ID | Requirement | Status |
 |---|---|---|
-| TR-TIME-1 | Stored times are UTC epoch milliseconds; days start at local midnight, computed so DST gaps move forward an hour | Done |
-| TR-TIME-2 | Accepted input: `2026-10-31`, `2026-10-31T09:30`, RFC 3339, `today`, `tomorrow`/`tmrw`, weekday names (`fri`, `friday`), `+30m`, `+2h`, `+3d`, `in 2h`, each with an optional time (`9:30`, `5pm`, `at 9`) | Done |
-| TR-TIME-3 | A date with no time means 18:00; a time with no date means its next occurrence | Done |
-| TR-TIME-4 | Weekday names match whole words only; `next <weekday>`, weeks (`+2w`) and months are accepted | Planned |
+| TR-TIME-1 | Stored times are UTC epoch milliseconds; days start at local midnight, computed so DST gaps move forward an hour. Day counts (`+3d`, `+2w`, the week window, sprint lengths) are calendar days in local time, so a week across a DST change is still 7 days. Times Claude reads are local; window times are local ISO with offset | Done |
+| TR-TIME-2 | Accepted input: `2026-10-31`, `2026-10-31T09:30`, RFC 3339, `today`, `tomorrow`/`tmrw`, weekday names (`fri`, `friday`), `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, `in 2h`, each with an optional time (`9:30`, `5pm`, `at 9`). Results must fall in years 1000–9999; anything else is an error, never a wrapped or 1970 date | Done |
+| TR-TIME-3 | A date with no time means 18:00; a time with no date means its next occurrence; today's weekday name after its time means next week; `next fri` is Friday of next week (weeks start Monday) | Done |
+| TR-TIME-4 | Weekday names match whole words only; `next <weekday>` and weeks (`+2w`) are accepted. **Gap:** no months (`+1mo`), `eow` or `eom` | Partial |
 
 ## Terminal board
 

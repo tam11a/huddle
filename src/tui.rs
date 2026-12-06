@@ -506,7 +506,7 @@ fn key_name(e: &KeyEvent) -> String {
 }
 
 pub fn main() -> Result<()> {
-    let file = board::db_file();
+    let file = board::db_file()?;
     let db = board::open_db(&file)?;
     let mut s = State::new();
     s.intro = Some(Instant::now());
@@ -641,6 +641,22 @@ mod tests {
         tick(&mut s, &db, Instant::now(), now());
         assert!(board::get_task(&db, 1).unwrap().spent > 0 || board::running_timer(&db).unwrap().is_none());
         assert!(s.focus.is_none() && s.msg.starts_with("focus done: 25 min on #1"));
+    }
+
+    #[test]
+    fn undoing_done_on_a_repeating_task_leaves_one_open_task() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Weekly sync", status: Some("doing"), recur: Some("weekly"), ..Default::default() }, now()).unwrap();
+        let open = || board::list_tasks(&db, &Filter::default(), now()).unwrap().into_iter().map(|t| (t.id, t.status)).collect::<Vec<_>>();
+        let mut s = State::new(); // starts on doing
+        keys(&mut s, &db, &["d"]);
+        assert_eq!(open(), [(2, "todo".to_string())]); // the next copy
+        keys(&mut s, &db, &["u"]);
+        assert_eq!(open(), [(1, "doing".to_string())]); // back to one task, not two
+        keys(&mut s, &db, &["d"]);
+        assert_eq!(open(), [(2, "todo".to_string())]); // the same copy, not a third task
+        let total: i64 = db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)).unwrap();
+        assert_eq!(total, 2);
     }
 
     #[test]

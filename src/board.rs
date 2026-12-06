@@ -1,6 +1,6 @@
 // The board: tasks, notes, projects and stand-up facts in one SQLite file.
 // Migrations are append-only, so boards made by older versions open and upgrade in place.
-use crate::time::{DAY, fmt_day, fmt_when, iso, next_day, parse_when, start_of_day};
+use crate::time::{DAY, add_days, fmt_day, fmt_when, iso, iso_local, next_day, parse_when, start_of_day};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value, json};
@@ -44,19 +44,33 @@ pub fn err<T>(msg: impl Into<String>) -> Result<T> {
 
 // ---------- db ----------
 
-pub fn db_file() -> String {
-    if let Some(f) = env::var("SCRUM_DB").ok().filter(|f| !f.is_empty()) {
-        return f;
+pub fn db_file() -> Result<String> {
+    db_file_from(|k| env::var_os(k))
+}
+
+/// The board file from SCRUM_DB, XDG_DATA_HOME, HOME or USERPROFILE. With none of them it fails rather than
+/// fall back to a path relative to the current folder, which would quietly start a second board.
+fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<String> {
+    let var = |k: &str| var(k).filter(|v| !v.is_empty());
+    if let Some(f) = var("SCRUM_DB") {
+        return Ok(f.to_string_lossy().into());
     }
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
-    data.join("huddle/scrum.db").to_string_lossy().into()
+    // XDG_DATA_HOME must be absolute to count, as the XDG spec says
+    let data = match var("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(d) => d,
+        None => match var("HOME").or_else(|| var("USERPROFILE")) {
+            Some(home) => PathBuf::from(home).join(".local/share"),
+            None => return err("can't find the board: set HOME (or USERPROFILE on Windows), or SCRUM_DB to the board file"),
+        },
+    };
+    Ok(data.join("huddle/scrum.db").to_string_lossy().into())
 }
 
 // Append-only: never edit a shipped migration, add a new one.
 // Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
-// adds sprints, points, subtasks, recurring tasks, tags and time tracking.
-const MIGRATIONS: [&str; 2] = [
+// adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
+// it came from and keeps the day of the month a monthly repeat falls on.
+const MIGRATIONS: [&str; 3] = [
     "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -108,6 +122,11 @@ const MIGRATIONS: [&str; 2] = [
   ) STRICT;
   CREATE INDEX time_task ON time_entries(task_id);
 ",
+    "
+  ALTER TABLE tasks ADD COLUMN repeat_of INTEGER REFERENCES tasks(id) ON DELETE SET NULL;
+  ALTER TABLE tasks ADD COLUMN recur_day INTEGER CHECK (recur_day BETWEEN 1 AND 31);
+  CREATE INDEX tasks_repeat_of ON tasks(repeat_of);
+",
 ];
 
 pub fn open_db(file: &str) -> Result<Connection> {
@@ -132,10 +151,14 @@ fn tx<T>(db: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
     db.execute_batch("BEGIN IMMEDIATE")?;
     match f() {
-        Ok(v) => {
-            db.execute_batch("COMMIT")?;
-            Ok(v)
-        }
+        Ok(v) => match db.execute_batch("COMMIT") {
+            Ok(()) => Ok(v),
+            Err(e) => {
+                // a failed COMMIT leaves the transaction open; roll back so the next call doesn't join it
+                let _ = db.execute_batch("ROLLBACK");
+                Err(e.into())
+            }
+        },
         Err(e) => {
             let _ = db.execute_batch("ROLLBACK");
             Err(e)
@@ -249,12 +272,11 @@ pub fn fmt_id(id: i64) -> String {
     format!("#{id}")
 }
 
-/// "#42", "42", or an id with a letter prefix like "O-42" → 42.
+/// "#42", "42", or an id with a letter-hyphen prefix like "O-42" → 42. "v2" or "Q4" is not an id, so searches find them as text.
 pub fn parse_id(r: &str) -> Result<i64> {
     let s = r.trim();
     let s = match s.as_bytes() {
         [c, b'-', ..] if c.is_ascii_alphabetic() => &s[2..],
-        [c, ..] if c.is_ascii_alphabetic() => &s[1..],
         _ => s,
     };
     let s = s.strip_prefix('#').unwrap_or(s);
@@ -380,11 +402,18 @@ fn check_recur(r: &str) -> Result<Option<&'static str>> {
     }
 }
 
-/// Story points: a whole number, or "none" / "" to clear.
+pub const MAX_POINTS: i64 = 1000;
+
+/// Story points: a whole number 0-1000 (so sprint totals can't overflow), or "none" / "" to clear.
 fn parse_points(p: &str) -> Result<Option<i64>> {
     match p.trim() {
         "" | "none" => Ok(None),
-        p => p.parse::<i64>().ok().filter(|n| *n >= 0).map(Some).ok_or_else(|| Error(format!("points must be a whole number, got \"{p}\""))),
+        p => p
+            .parse::<i64>()
+            .ok()
+            .filter(|n| (0..=MAX_POINTS).contains(n))
+            .map(Some)
+            .ok_or_else(|| Error(format!("points must be a whole number from 0 to {MAX_POINTS}, got \"{p}\""))),
     }
 }
 
@@ -437,21 +466,62 @@ fn current_sprint(db: &Connection, project: Option<i64>, now: i64) -> Result<i64
             let list: Vec<String> = running.iter().map(|s| format!("{} ({})", fmt_id(s.0), s.2.as_deref().unwrap_or("all projects"))).collect();
             err(format!("several sprints are running: {}; give a sprint id or a project", list.join(", ")))
         }
-        None => err("no sprint is running now; start one with `sprint add`"),
+        None => {
+            // a sprint whose end has passed but that was never closed is the likely reason
+            let over: Option<(i64, String, i64)> = db
+                .query_row(
+                    "SELECT id, name, ends_at FROM sprints WHERE closed_at IS NULL AND ends_at <= ?1 AND (?2 IS NULL OR project_id IS NULL OR project_id = ?2)
+                     ORDER BY ends_at DESC, id DESC LIMIT 1",
+                    params![now, project],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            match over {
+                Some((id, name, ends)) => err(format!(
+                    "no sprint is running now: sprint {} \"{name}\" ended {} but isn't closed; close it with `sprint close {id}`, then start the next with `sprint add`",
+                    fmt_id(id),
+                    fmt_day(ends - 1)
+                )),
+                None => err("no sprint is running now; start one with `sprint add`"),
+            }
+        }
     }
 }
 
-fn parent_ref(db: &Connection, r: &str) -> Result<Option<i64>> {
-    match r.trim() {
-        "" | "none" => Ok(None),
-        r => Ok(Some(get_row(db, parse_id(r)?)?.id)),
+/// The parent for `child` (None while it's being created): a live task that isn't the child or one of its subtasks.
+fn parent_ref(db: &Connection, r: &str, child: Option<i64>) -> Result<Option<i64>> {
+    let parent = match r.trim() {
+        "" | "none" => return Ok(None),
+        r => get_row(db, parse_id(r)?)?,
+    };
+    if parent.deleted_at.is_some() {
+        return err(format!("{} is deleted, so it can't be a parent; restore it first", fmt_id(parent.id)));
     }
+    if let Some(child) = child {
+        // walk up from the new parent; meeting the child would close a loop (A → B → A)
+        let looped: bool = db.query_row(
+            "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT t.parent_id FROM tasks t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL)
+             SELECT EXISTS (SELECT 1 FROM up WHERE id = ?2)",
+            [parent.id, child],
+            |r| r.get(0),
+        )?;
+        if looped {
+            return err(if parent.id == child {
+                "a task can't be its own parent".to_string()
+            } else {
+                format!("{} is a subtask of {}, so it can't be its parent", fmt_id(parent.id), fmt_id(child))
+            });
+        }
+    }
+    Ok(Some(parent.id))
 }
 
-/// When a repeating task is due next, after `from`: keeps the time of day, and never lands in the past.
-pub fn next_due(rule: &str, from: i64, now: i64) -> i64 {
-    use chrono::{DateTime, Datelike, Duration as D, Months};
+/// When a repeating task is due next, after `from`: keeps the time of day, and never lands in the past. A monthly
+/// repeat falls on `day` of the month (the 31st stays the 31st, or the month's last day when it is shorter).
+pub fn next_due(rule: &str, from: i64, now: i64, day: Option<u32>) -> i64 {
+    use chrono::{DateTime, Datelike, Duration as D, NaiveDate};
     let mut t = DateTime::from_timestamp_millis(from).unwrap_or_default().with_timezone(&chrono::Local).naive_local();
+    let day = day.unwrap_or(t.day());
     loop {
         t = match rule {
             "daily" => t + D::days(1),
@@ -463,7 +533,11 @@ pub fn next_due(rule: &str, from: i64, now: i64) -> i64 {
                 n
             }
             "weekly" => t + D::days(7),
-            _ => t.checked_add_months(Months::new(1)).unwrap_or(t + D::days(30)),
+            _ => {
+                let (y, m) = if t.month() == 12 { (t.year() + 1, 1) } else { (t.year(), t.month() + 1) };
+                let date = (1..=day.clamp(1, 31)).rev().find_map(|d| NaiveDate::from_ymd_opt(y, m, d)).unwrap_or_default();
+                date.and_time(t.time())
+            }
         };
         let ms = crate::time::at_local(t);
         if ms > now {
@@ -488,6 +562,8 @@ pub struct NewTask<'a> {
     pub due: Option<&'a str>,
     pub priority: Option<&'a str>,
     pub status: Option<&'a str>,
+    /// why it's blocked; needed when status is blocked
+    pub blocked_reason: Option<&'a str>,
     pub description: Option<&'a str>,
     /// a sprint id, "current" or "none"
     pub sprint: Option<&'a str>,
@@ -506,18 +582,38 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
         return err("a task needs a title");
     }
     let status = check_status(t.status.filter(|s| !s.is_empty()).unwrap_or("todo"))?;
+    let reason = t.blocked_reason.map(str::trim).filter(|b| !b.is_empty() && status == "blocked");
+    if status == "blocked" && reason.is_none() {
+        return err("a blocked task needs a reason");
+    }
     let priority = t.priority.filter(|p| !p.is_empty()).map(parse_priority).transpose()?.unwrap_or(2);
     let due = t.due.filter(|d| !d.is_empty()).map(|d| parse_when(d, now)).transpose()?;
     let points = t.points.map(parse_points).transpose()?.flatten();
     let recur = t.recur.map(check_recur).transpose()?.flatten();
     tx(db, || {
         let project = project_id(db, t.project)?;
-        let parent = t.parent.map(|p| parent_ref(db, p)).transpose()?.flatten();
+        let parent = t.parent.map(|p| parent_ref(db, p, None)).transpose()?.flatten();
         let sprint = t.sprint.map(|s| sprint_ref(db, s, project, now)).transpose()?.flatten();
         db.execute(
-            "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, done_at, sprint_id, points, parent_id, recur)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![project, title, t.description.unwrap_or(""), status, priority, due, now, (status == "done").then_some(now), sprint, points, parent, recur],
+            "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, done_at, sprint_id, points, parent_id, recur,
+                blocked_reason, recur_day)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                project,
+                title,
+                t.description.unwrap_or(""),
+                status,
+                priority,
+                due,
+                now,
+                (status == "done").then_some(now),
+                sprint,
+                points,
+                parent,
+                recur,
+                reason,
+                due.map(crate::time::day_of_month)
+            ],
         )?;
         let id = db.last_insert_rowid();
         set_tags(db, id, &parse_tags(t.tags.unwrap_or("")))?;
@@ -526,19 +622,68 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
     })
 }
 
-/// Finishing a repeating task makes its next copy: same details, back in todo, due at the next turn of its rule.
+/// Finishing a repeating task makes its next copy: same details, parent and sprint, back in todo, due at the next turn
+/// of its rule. If the task's sprint has closed, the copy goes in the current sprint, or none. Finishing it again after
+/// it was reopened gives back the copy made the first time instead of making a second one.
 fn repeat(db: &Connection, t: &Task, now: i64) -> Result<i64> {
-    let rule = t.recur.as_deref().unwrap_or("daily");
-    let due = next_due(rule, t.due_at.unwrap_or_else(|| start_of_day(now) + 18 * 3_600_000), now);
+    let earlier: Option<(i64, Option<i64>)> =
+        db.query_row("SELECT id, deleted_at FROM tasks WHERE repeat_of = ?1 ORDER BY id DESC LIMIT 1", [t.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    match earlier {
+        Some((id, None)) => return Ok(id),
+        Some((id, Some(_))) if withdrawn(db, id)? => {
+            db.execute("UPDATE tasks SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now])?;
+            log_event(db, "task.restore", Some(id), json!({ "fields": ["deleted_at"], "auto": format!("{} finished again", fmt_id(t.id)) }), now)?;
+            return Ok(id);
+        }
+        _ => {}
+    }
+    let (project, sprint_closed, day): (Option<i64>, bool, Option<u32>) = db.query_row(
+        "SELECT t.project_id, COALESCE(s.closed_at IS NOT NULL, 0), t.recur_day FROM tasks t LEFT JOIN sprints s ON s.id = t.sprint_id WHERE t.id = ?1",
+        [t.id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let sprint = if sprint_closed { current_sprint(db, project, now).ok() } else { t.sprint_id };
+    let from = t.due_at.unwrap_or_else(|| start_of_day(now) + 18 * 3_600_000);
+    let day = day.unwrap_or_else(|| crate::time::day_of_month(from));
+    let due = next_due(t.recur.as_deref().unwrap_or("daily"), from, now, Some(day));
     db.execute(
-        "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, points, recur)
-         SELECT project_id, title, description, 'todo', priority, ?2, ?3, ?3, points, recur FROM tasks WHERE id = ?1",
-        params![t.id, due, now],
+        "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, points, recur, sprint_id, repeat_of, recur_day, parent_id)
+         SELECT project_id, title, description, 'todo', priority, ?2, ?3, ?3, points, recur, ?4, id, ?5,
+             (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL)
+         FROM tasks t WHERE id = ?1",
+        params![t.id, due, now, sprint, day],
     )?;
     let id = db.last_insert_rowid();
     set_tags(db, id, &t.tags)?;
     log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id) }), now)?;
     Ok(id)
+}
+
+/// The copy's last event is the delete made when its task was reopened, so nobody chose to delete it.
+fn withdrawn(db: &Connection, copy: i64) -> Result<bool> {
+    Ok(db
+        .query_row("SELECT type = 'task.delete' AND json_extract(payload, '$.auto') IS NOT NULL FROM events WHERE task_id = ?1 ORDER BY id DESC LIMIT 1", [copy], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Reopening a finished repeating task takes back the copy finishing it made, while nobody has touched that copy,
+/// so an undo leaves one open task, not two. The copy is soft-deleted, and finishing the task again restores it.
+fn withdraw_copies(db: &Connection, id: i64, now: i64) -> Result<()> {
+    let copies: Vec<i64> = db
+        .prepare(
+            "SELECT c.id FROM tasks c WHERE c.repeat_of = ?1 AND c.deleted_at IS NULL AND c.status = 'todo'
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = c.id AND e.type != 'task.add' AND json_extract(e.payload, '$.auto') IS NULL)",
+        )?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for c in copies {
+        db.execute("UPDATE tasks SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1", params![c, now])?;
+        log_event(db, "task.delete", Some(c), json!({ "fields": ["deleted_at"], "auto": format!("{} reopened", fmt_id(id)) }), now)?;
+    }
+    Ok(())
 }
 
 /// A change to a task; `due: Some("none")` clears the due date.
@@ -590,7 +735,12 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             put("priority", Sql::Integer(parse_priority(pr)?));
         }
         if let Some(d) = p.due {
-            put("due_at", if d.is_empty() || d == "none" { Sql::Null } else { Sql::Integer(parse_when(d, now)?) });
+            let due = if d.is_empty() || d == "none" { None } else { Some(parse_when(d, now)?) };
+            if due != cur.due_at {
+                put("due_at", due.map_or(Sql::Null, Sql::Integer));
+                // a due date set by hand is the day a monthly repeat keeps
+                put("recur_day", due.map_or(Sql::Null, |d| Sql::Integer(crate::time::day_of_month(d).into())));
+            }
         }
         if let Some(pj) = p.project {
             put("project_id", project_id(db, Some(pj))?.map_or(Sql::Null, Sql::Integer));
@@ -606,10 +756,9 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             put("points", parse_points(pts)?.map_or(Sql::Null, Sql::Integer));
         }
         if let Some(pa) = p.parent {
-            let parent = parent_ref(db, pa)?;
-            if parent == Some(id) {
-                return err("a task can't be its own parent");
-            }
+            // keeping the parent it has is always fine, so an undo can put it back even if that parent was deleted since
+            let same = cur.parent_id.is_some() && parse_id(pa).ok() == cur.parent_id;
+            let parent = if same { cur.parent_id } else { parent_ref(db, pa, Some(id))? };
             put("parent_id", parent.map_or(Sql::Null, Sql::Integer));
         }
         if let Some(r) = p.recur {
@@ -650,22 +799,30 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             fields.push("tags");
         }
 
-        let kind = if p.delete {
-            "task.delete"
-        } else if p.restore {
-            "task.restore"
-        } else if changes.contains_key("to") {
-            "task.status"
-        } else {
-            "task.update"
-        };
+        let moved = changes.contains_key("to");
         let finished = changes.get("to").is_some_and(|t| t == "done");
         if finished || p.delete {
             // time stops when the work does
             db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE task_id = ?1 AND ended_at IS NULL", params![id, now])?;
         }
-        changes.insert("fields".into(), fields.into());
-        log_event(db, kind, Some(id), Value::Object(changes), now)?;
+        changes.insert("fields".into(), fields.clone().into());
+        // a status change always gets its own event, even alongside a delete or restore, so cycle time and "moved" see it
+        if moved {
+            log_event(db, "task.status", Some(id), Value::Object(changes), now)?;
+        }
+        if p.delete || p.restore || !moved {
+            let kind = if p.delete {
+                "task.delete"
+            } else if p.restore {
+                "task.restore"
+            } else {
+                "task.update"
+            };
+            log_event(db, kind, Some(id), json!({ "fields": fields }), now)?;
+        }
+        if cur.status == "done" && moved {
+            withdraw_copies(db, id, now)?;
+        }
         let mut t = get_row(db, id)?;
         if finished && t.recur.is_some() {
             t.next = Some(repeat(db, &t, now)?);
@@ -683,7 +840,7 @@ pub struct Filter<'a> {
     pub due_before: Option<&'a str>,
     pub done_since: Option<i64>,
     pub limit: Option<i64>,
-    /// a sprint id or "current"
+    /// a sprint id, "current", or "none" for tasks in no sprint
     pub sprint: Option<&'a str>,
     pub tag: Option<&'a str>,
     /// subtasks of this task
@@ -710,9 +867,10 @@ pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
             wh.push("t.id = ?");
             args.push(Sql::Integer(id));
         } else {
-            // shortcut: LIKE scan, move to FTS5 if tasks pass ~5k rows
-            wh.push("(t.title LIKE ? OR t.description LIKE ?)");
-            args.extend([Sql::Text(format!("%{q}%")), Sql::Text(format!("%{q}%"))]);
+            // shortcut: LIKE scan, move to FTS5 if tasks pass ~5k rows. % and _ in the words are meant literally.
+            let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            wh.push(r"(t.title LIKE ? ESCAPE '\' OR t.description LIKE ? ESCAPE '\')");
+            args.extend([Sql::Text(like.clone()), Sql::Text(like)]);
         }
     }
     if let Some(d) = f.due_before {
@@ -724,8 +882,13 @@ pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
         args.push(Sql::Integer(t));
     }
     if let Some(s) = f.sprint.filter(|s| !s.is_empty()) {
-        wh.push("t.sprint_id = ?");
-        args.push(sprint_ref(db, s, project_id(db, f.project)?, now)?.map_or(Sql::Null, Sql::Integer));
+        match sprint_ref(db, s, project_id(db, f.project)?, now)? {
+            Some(id) => {
+                wh.push("t.sprint_id = ?");
+                args.push(Sql::Integer(id));
+            }
+            None => wh.push("t.sprint_id IS NULL"),
+        }
     }
     if let Some(tag) = f.tag.map(parse_tags).and_then(|t| t.into_iter().next()) {
         wh.push("EXISTS (SELECT 1 FROM tags g WHERE g.task_id = t.id AND g.tag = ?)");
@@ -780,11 +943,12 @@ pub fn add_sprint(db: &Connection, name: &str, project: Option<&str>, start: Opt
     if name.is_empty() {
         return err("a sprint needs a name");
     }
-    // a sprint starts at the beginning of its first day and ends at the end of its last
+    // a sprint starts at the beginning of its first day and ends at the end of its last; "+14d" is its length, so 14 days
     let starts = start.filter(|s| !s.is_empty()).map(|s| parse_when(s, now)).transpose()?.map_or(start_of_day(now), start_of_day);
     let ends = match end.filter(|e| !e.is_empty()) {
+        Some(e) if crate::time::is_relative(e) => start_of_day(parse_when(e, starts)?),
         Some(e) => next_day(parse_when(e, starts)?),
-        None => start_of_day(starts + 14 * DAY + 12 * 3_600_000),
+        None => add_days(starts, 14),
     };
     if ends <= starts {
         return err("a sprint has to end after it starts");
@@ -877,6 +1041,10 @@ pub fn list_sprints(db: &Connection, all: bool, now: i64) -> Result<Vec<Value>> 
 pub fn close_sprint(db: &Connection, r: &str, now: i64) -> Result<Value> {
     let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error("which sprint? give its id or \"current\"".into()))?;
     tx(db, || {
+        let closed: Option<i64> = db.query_row("SELECT closed_at FROM sprints WHERE id = ?1", [id], |r| r.get(0))?;
+        if let Some(at) = closed {
+            return err(format!("sprint {} was already closed on {}", fmt_id(id), fmt_when(at)));
+        }
         db.execute("UPDATE sprints SET closed_at = ?2 WHERE id = ?1", params![id, now])?;
         log_event(db, "sprint.close", None, json!({ "sprint": id }), now)?;
         Ok(())
@@ -890,8 +1058,9 @@ pub fn close_sprint(db: &Connection, r: &str, now: i64) -> Result<Value> {
     Ok(s)
 }
 
-fn running_sprints(db: &Connection, now: i64) -> Result<Vec<Value>> {
-    Ok(list_sprints(db, false, now)?.into_iter().filter(|s| s["state"] == "running").collect())
+/// Sprints running now, and those whose end has passed but that nobody closed ("over"), so a stand-up can say so.
+fn live_sprints(db: &Connection, now: i64) -> Result<Vec<Value>> {
+    Ok(list_sprints(db, false, now)?.into_iter().filter(|s| s["state"] == "running" || s["state"] == "over").collect())
 }
 
 // ---------- time ----------
@@ -989,17 +1158,27 @@ pub fn project_stats(db: &Connection, since: i64) -> Result<Vec<ProjectStat>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Workdays in a row, back from today, with at least one task done. A quiet weekend or a quiet today doesn't break it.
-fn streak(per_day: &[u64], days: &[i64]) -> u64 {
-    let mut n = 0;
-    for (i, (&d, &day)) in per_day.iter().zip(days).enumerate().rev() {
-        match d {
-            0 if i == per_day.len() - 1 || crate::time::is_weekend(day) => {}
-            0 => break,
-            _ => n += 1,
-        }
+/// Workdays in a row, back from today, with at least one task done. Weekends neither count nor break it, a quiet
+/// today doesn't break it, and there is no cap.
+fn streak(db: &Connection, now: i64) -> Result<u64> {
+    let mut days = std::collections::HashSet::new();
+    for at in
+        db.prepare("SELECT done_at FROM tasks WHERE deleted_at IS NULL AND done_at IS NOT NULL AND done_at < ?1")?.query_map([next_day(now)], |r| r.get::<_, i64>(0))?
+    {
+        days.insert(start_of_day(at?));
     }
-    n
+    let Some(&oldest) = days.iter().min() else { return Ok(0) };
+    let today = start_of_day(now);
+    let (mut n, mut day) = (0, today);
+    while day >= oldest {
+        if days.contains(&day) {
+            n += u64::from(!crate::time::is_weekend(day));
+        } else if day != today && !crate::time::is_weekend(day) {
+            break;
+        }
+        day = start_of_day(day - 1);
+    }
+    Ok(n)
 }
 
 fn median(mut xs: Vec<f64>) -> Option<f64> {
@@ -1013,23 +1192,23 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let today = start_of_day(now);
     let from = match period {
         "today" => today,
-        "week" => start_of_day(today - 6 * DAY),
+        "week" => add_days(today, -6),
         _ => return err("period must be today or week"),
     };
     let days = crate::time::last_days(14, now);
     let per_day = done_per_day(db, 14, now)?;
-    let long = done_per_day(db, 60, now)?;
-    let open = list_tasks(db, &Filter::default(), now)?;
+    let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?; // every open task, not a page
     let hours = |ms: i64| ms as f64 / 3_600_000.0;
     let round = |h: f64| (h * 10.0).round() / 10.0;
 
-    // cycle time: first move into doing (or creation) until done, for tasks finished in the window
+    // cycle time: first move into doing until done, for tasks finished in the window. A task never seen in doing
+    // (created done, or moved straight to done) has no start, so it's left out rather than counted as 0 h.
     let cycles: Vec<f64> = db
         .prepare(
-            "SELECT t.done_at - COALESCE((SELECT MIN(e.created_at) FROM events e WHERE e.task_id = t.id AND (
+            "SELECT done_at - started FROM (SELECT t.done_at, (SELECT MIN(e.created_at) FROM events e WHERE e.task_id = t.id AND (
              (e.type = 'task.status' AND json_extract(e.payload, '$.to') = 'doing') OR
-             (e.type = 'task.add' AND json_extract(e.payload, '$.status') = 'doing'))), t.created_at)
-         FROM tasks t WHERE t.deleted_at IS NULL AND t.done_at >= ?1 AND t.done_at < ?2",
+             (e.type = 'task.add' AND json_extract(e.payload, '$.status') = 'doing'))) AS started
+         FROM tasks t WHERE t.deleted_at IS NULL AND t.done_at >= ?1 AND t.done_at < ?2) WHERE started IS NOT NULL",
         )?
         .query_map([from, now], |r| r.get::<_, i64>(0))?
         .map(|d| d.map(|d| hours(d.max(0))))
@@ -1081,7 +1260,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         |a: i64| -> Result<i64> { Ok(db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND done_at >= ?1 AND done_at < ?2", [a, now], |r| r.get(0))?) };
     Ok(json!({
         "period": period,
-        "window": { "from": iso(from), "to": iso(now), "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) } },
+        "window": { "from": iso_local(from), "to": iso_local(now), "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) } },
         "totals": {
             "done": done_in(from)?,
             "added": db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND created_at >= ?1 AND created_at < ?2", [from, now], |r| r.get::<_, i64>(0))?,
@@ -1090,7 +1269,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
             "blocked": open.iter().filter(|t| t.status == "blocked").count(),
             "overdue": open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).count(),
         },
-        "streak_days": streak(&long, &crate::time::last_days(60, now)),
+        "streak_days": streak(db, now)?,
         "done_per_day": per_day.iter().zip(&days).map(|(n, d)| json!({ "day": fmt_day(*d), "done": n })).collect::<Value>(),
         "cycle_time_hours": { "tasks": cycles.len(), "median": median(cycles.clone()).map(round), "average": (!cycles.is_empty()).then(|| round(cycles.iter().sum::<f64>() / cycles.len() as f64)) },
         "blocked_hours": { "total": round(hours(blocked_ms)), "tasks": blocked_tasks.len() },
@@ -1098,7 +1277,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "sitting_still": aging.iter().take(8).map(|(id, title, status, days)| json!({ "id": fmt_id(*id), "title": title, "status": status, "days": round(*days) })).collect::<Value>(),
         "carry_over": open.iter().filter(|t| matches!(t.status.as_str(), "doing" | "review") || t.due_at.is_some_and(|d| d < tomorrow)).map(Task::brief).collect::<Value>(),
         "time": time_in(db, from, now)?,
-        "sprints": running_sprints(db, now)?,
+        "sprints": live_sprints(db, now)?,
     }))
 }
 
@@ -1163,10 +1342,10 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let tomorrow = next_day(today);
     let (from, to) = match period {
         "today" => (today, now),
-        "week" => (start_of_day(today - 6 * DAY), now),
+        "week" => (add_days(today, -6), now),
         _ => last_workday(db, now)?,
     };
-    let open = list_tasks(db, &Filter::default(), now)?;
+    let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?; // every open task, not a page
     let briefs = |keep: &dyn Fn(&Task) -> bool| open.iter().filter(|t| keep(t)).map(Task::brief).collect::<Value>();
     let live = |cond: &str| tasks(db, &format!("{TASK_SELECT} WHERE t.deleted_at IS NULL AND {cond}"), vec![Sql::Integer(from), Sql::Integer(to)]);
 
@@ -1200,8 +1379,8 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
     Ok(json!({
         "period": period,
         "window": {
-            "from": iso(from),
-            "to": iso(to),
+            "from": iso_local(from),
+            "to": iso_local(to),
             "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) },
         },
         "now": fmt_when(now),
@@ -1219,7 +1398,7 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "commits": commits(db, from, to).into_iter().map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
         "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "text": text })),
         "time": time_in(db, from, to)?,
-        "sprints": running_sprints(db, now)?,
+        "sprints": live_sprints(db, now)?,
     }))
 }
 
@@ -1324,7 +1503,7 @@ mod tests {
             old.execute("INSERT INTO tasks (title, created_at, updated_at) VALUES ('From before', 1, 1)", []).unwrap();
         }
         let db = open_db(&file.to_string_lossy()).unwrap();
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), MIGRATIONS.len() as i64);
         let t = update_task(&db, "1", &Patch { points: Some("3"), tags: Some("old, Kept"), ..Default::default() }, 2).unwrap();
         assert_eq!((t.title.as_str(), t.points, t.tags.clone()), ("From before", Some(3), vec!["kept".to_string(), "old".to_string()]));
         drop(db);
@@ -1365,9 +1544,9 @@ mod tests {
             (next.status.as_str(), next.due_at, next.recur.as_deref(), next.tags.clone()),
             ("todo", Some(at("2026-11-06T09:00")), Some("weekly"), vec!["ritual".to_string()])
         );
-        assert_eq!(next_due("weekdays", at("2026-10-30T18:00"), fri), at("2026-11-02T18:00")); // Friday → Monday
-        assert_eq!(next_due("monthly", at("2026-10-31T18:00"), fri), at("2026-11-30T18:00"));
-        assert_eq!(next_due("daily", at("2026-10-20T18:00"), fri), at("2026-10-30T18:00")); // done late: next lands after now
+        assert_eq!(next_due("weekdays", at("2026-10-30T18:00"), fri, None), at("2026-11-02T18:00")); // Friday → Monday
+        assert_eq!(next_due("monthly", at("2026-10-31T18:00"), fri, None), at("2026-11-30T18:00"));
+        assert_eq!(next_due("daily", at("2026-10-20T18:00"), fri, None), at("2026-10-30T18:00")); // done late: next lands after now
         assert!(add_task(&db, &NewTask { title: "x", recur: Some("hourly"), ..Default::default() }, fri).is_err());
     }
 
@@ -1507,7 +1686,9 @@ mod tests {
 
         let titles = |v: &Value| v.as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let y = facts(&db, "last_workday", wed).unwrap();
-        assert_eq!(y["window"]["from"], iso(start_of_day(mon))); // Tuesday was quiet, so Monday
+        assert_eq!(y["window"]["from"], iso_local(start_of_day(mon))); // Tuesday was quiet, so Monday
+        let from = y["window"]["from"].as_str().unwrap();
+        assert!(from.starts_with("2026-10-26T00:00:00.000") && !from.ends_with('Z'), "{from}"); // local, with its offset
         assert_eq!(titles(&y["done"]), ["Ship login"]);
 
         let t = facts(&db, "today", wed).unwrap();
@@ -1516,5 +1697,296 @@ mod tests {
         assert_eq!(titles(&t["due_today"]), ["Due today"]);
         assert_eq!(t["blocked"][0]["blocked_reason"], "no access");
         assert_eq!(t["last_report"]["text"], "Mon: login shipped");
+    }
+
+    #[test]
+    fn migration_3_upgrades_a_version_2_board_in_place() {
+        let file = env::temp_dir().join(format!("huddle-upgrade3-{}.db", std::process::id()));
+        let _ = fs::remove_file(&file);
+        {
+            let old = Connection::open(&file).unwrap();
+            old.execute_batch(&format!("{}\n{}\nPRAGMA user_version = 2;", MIGRATIONS[0], MIGRATIONS[1])).unwrap();
+            old.execute("INSERT INTO tasks (title, created_at, updated_at, recur, due_at) VALUES ('Pay rent', 1, 1, 'monthly', ?1)", [at("2026-01-31T18:00")]).unwrap();
+        }
+        let db = open_db(&file.to_string_lossy()).unwrap();
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+        // an old repeating task has no anchor day yet; it falls back to its due date's day
+        let t = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, at("2026-01-31T19:00")).unwrap();
+        let next = get_task(&db, t.next.unwrap()).unwrap();
+        assert_eq!(next.due_at, Some(at("2026-02-28T18:00")));
+        let (of, day): (Option<i64>, Option<i64>) =
+            db.query_row("SELECT repeat_of, recur_day FROM tasks WHERE id = ?1", [next.id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((of, day), (Some(1), Some(31)));
+        drop(db);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{ext}", file.to_string_lossy()));
+        }
+    }
+
+    #[test]
+    fn a_failed_commit_rolls_back() {
+        let db = db();
+        db.execute_batch("CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (a_id INTEGER REFERENCES a(id) DEFERRABLE INITIALLY DEFERRED);").unwrap();
+        // a deferred foreign key is only checked at COMMIT, so the COMMIT itself fails
+        assert!(tx(&db, || Ok(db.execute("INSERT INTO b VALUES (99)", [])?)).is_err());
+        assert!(db.is_autocommit()); // not left inside the failed transaction
+        add(&db, "Still works", None, None, 1);
+    }
+
+    #[test]
+    fn no_home_is_an_error_not_a_relative_path() {
+        use std::ffi::OsString;
+        let with = |vars: &'static [(&'static str, &'static str)]| db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)));
+        assert!(with(&[]).unwrap_err().0.contains("HOME"));
+        assert!(with(&[("HOME", "")]).is_err());
+        assert!(with(&[("XDG_DATA_HOME", "relative/data")]).is_err()); // a relative XDG_DATA_HOME doesn't count
+        assert_eq!(with(&[("SCRUM_DB", "board.db")]).unwrap(), "board.db"); // asked for by name: fine
+        let home = with(&[("USERPROFILE", "/u/me")]).unwrap();
+        assert!(Path::new(&home).starts_with("/u/me") && home.ends_with("scrum.db"), "{home}");
+    }
+
+    #[test]
+    fn facts_and_report_count_every_open_task() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        for i in 0..250 {
+            add(&db, &format!("Task {i}"), None, Some("2026-10-27"), now);
+        }
+        let f = facts(&db, "today", now).unwrap();
+        assert_eq!((f["todo_count"].as_u64(), f["overdue"].as_array().unwrap().len()), (Some(250), 250));
+        let r = report(&db, "today", now).unwrap();
+        assert_eq!((r["totals"]["open"].as_u64(), r["totals"]["overdue"].as_u64()), (Some(250), Some(250)));
+        assert_eq!(r["carry_over"].as_array().unwrap().len(), 250);
+    }
+
+    #[test]
+    fn cycle_time_leaves_out_tasks_never_seen_in_doing() {
+        let db = db();
+        let (mon, h) = (at("2026-10-26T10:00"), 3_600_000);
+        add(&db, "Created done", Some("done"), None, mon);
+        add(&db, "Straight to done", None, None, mon);
+        update_task(&db, "2", &Patch { status: Some("done"), ..Default::default() }, mon + h).unwrap();
+        add(&db, "Worked on", None, None, mon);
+        update_task(&db, "3", &Patch { status: Some("doing"), ..Default::default() }, mon + h).unwrap();
+        update_task(&db, "3", &Patch { status: Some("done"), ..Default::default() }, mon + 5 * h).unwrap();
+        let r = report(&db, "today", mon + 6 * h).unwrap();
+        assert_eq!(r["totals"]["done"], 3);
+        assert_eq!(r["cycle_time_hours"], json!({ "tasks": 1, "median": 4.0, "average": 4.0 }));
+    }
+
+    #[test]
+    fn search_reads_v2_q4_and_s3_as_text_and_escapes_wildcards() {
+        let db = db();
+        for t in ["Plan Q4", "Ship checkout v2", "Move to S3", "Cut 50% of cost", "rename user_id", "Plain"] {
+            add(&db, t, None, None, 1);
+        }
+        let find = |q| list_tasks(&db, &Filter { query: Some(q), ..Default::default() }, 2).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert_eq!(find("v2"), ["Ship checkout v2"]);
+        assert_eq!(find("Q4"), ["Plan Q4"]);
+        assert_eq!(find("s3"), ["Move to S3"]);
+        assert_eq!(find("#2"), ["Ship checkout v2"]);
+        assert_eq!(find("O-3"), ["Move to S3"]);
+        assert_eq!(find("50%"), ["Cut 50% of cost"]);
+        assert_eq!(find("%"), ["Cut 50% of cost"]);
+        assert_eq!(find("r_i"), ["rename user_id"]);
+        assert!(find("_").len() == 1 && find("\\").is_empty());
+        for not_id in ["v2", "Q4", "S3"] {
+            assert!(parse_id(not_id).is_err(), "{not_id}");
+        }
+    }
+
+    #[test]
+    fn sprint_none_lists_tasks_in_no_sprint() {
+        let db = db();
+        let mon = at("2026-10-26T09:00");
+        add_sprint(&db, "Sprint 1", None, None, None, None, mon).unwrap();
+        add_task(&db, &NewTask { title: "In sprint", sprint: Some("current"), ..Default::default() }, mon).unwrap();
+        add(&db, "Loose", None, None, mon);
+        let titles = list_tasks(&db, &Filter { sprint: Some("none"), ..Default::default() }, mon).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert_eq!(titles, ["Loose"]);
+    }
+
+    #[test]
+    fn week_windows_are_seven_calendar_days() {
+        let db = db();
+        let now = at("2026-11-04T10:00");
+        let f = facts(&db, "week", now).unwrap();
+        assert_eq!(f["window"]["from"], iso_local(at("2026-10-29T00:00")));
+        let r = report(&db, "week", now).unwrap();
+        assert_eq!(r["window"]["from"], iso_local(at("2026-10-29T00:00")));
+    }
+
+    #[test]
+    fn monthly_repeats_keep_their_day_of_the_month() {
+        let db = db();
+        add_task(&db, &NewTask { title: "Pay rent", recur: Some("monthly"), due: Some("2027-01-31"), ..Default::default() }, at("2027-01-01T10:00")).unwrap();
+        let mut id = 1;
+        let mut dues = vec![];
+        for done in ["2027-01-31T09:00", "2027-02-28T09:00", "2027-03-31T09:00"] {
+            id = update_task(&db, &id.to_string(), &Patch { status: Some("done"), ..Default::default() }, at(done)).unwrap().next.unwrap();
+            dues.push(get_task(&db, id).unwrap().due_at);
+        }
+        assert_eq!(dues, [Some(at("2027-02-28T18:00")), Some(at("2027-03-31T18:00")), Some(at("2027-04-30T18:00"))]);
+        // moving the due date by hand moves the day it keeps
+        update_task(&db, &id.to_string(), &Patch { due: Some("2027-05-15"), ..Default::default() }, at("2027-04-01T09:00")).unwrap();
+        let next = update_task(&db, &id.to_string(), &Patch { status: Some("done"), ..Default::default() }, at("2027-05-15T09:00")).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-06-15T18:00")));
+    }
+
+    #[test]
+    fn a_task_created_blocked_needs_a_reason() {
+        let db = db();
+        let e = add_task(&db, &NewTask { title: "Stuck", status: Some("blocked"), ..Default::default() }, 1).unwrap_err().0;
+        assert!(e.contains("reason"), "{e}");
+        let t = add_task(&db, &NewTask { title: "Stuck", status: Some("blocked"), blocked_reason: Some("no keys"), ..Default::default() }, 1).unwrap();
+        assert_eq!(t.blocked_reason.as_deref(), Some("no keys"));
+        // a reason on a task that isn't blocked isn't kept
+        let t = add_task(&db, &NewTask { title: "Fine", blocked_reason: Some("no keys"), ..Default::default() }, 1).unwrap();
+        assert_eq!(t.blocked_reason, None);
+    }
+
+    #[test]
+    fn repeat_copies_keep_their_parent_and_sprint() {
+        let db = db();
+        let mon = at("2026-10-26T09:00");
+        add_sprint(&db, "Sprint 1", None, Some("2026-10-26"), Some("2026-10-30"), None, mon).unwrap();
+        add(&db, "Release", None, None, mon);
+        add_task(&db, &NewTask { title: "Daily check", recur: Some("daily"), parent: Some("1"), sprint: Some("1"), ..Default::default() }, mon).unwrap();
+        let copy = update_task(&db, "2", &Patch { status: Some("done"), ..Default::default() }, mon).unwrap().next.unwrap();
+        let c = get_task(&db, copy).unwrap();
+        assert_eq!((c.parent_id, c.sprint_id), (Some(1), Some(1)));
+        // its sprint closed: the next copy goes in the sprint running now, or none
+        close_sprint(&db, "1", mon + DAY).unwrap();
+        let copy2 = update_task(&db, &copy.to_string(), &Patch { status: Some("done"), ..Default::default() }, mon + DAY).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, copy2).unwrap().sprint_id, None);
+        add_sprint(&db, "Sprint 2", None, None, None, None, mon + DAY).unwrap();
+        update_task(&db, &copy2.to_string(), &Patch { sprint: Some("1"), ..Default::default() }, mon + DAY).unwrap();
+        let copy3 = update_task(&db, &copy2.to_string(), &Patch { status: Some("done"), ..Default::default() }, mon + 2 * DAY).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, copy3).unwrap().sprint_id, Some(2));
+    }
+
+    #[test]
+    fn sprints_that_ended_unclosed_show_as_over() {
+        let db = db();
+        let mon = at("2026-10-26T09:00");
+        add_sprint(&db, "Sprint 1", None, Some("2026-10-26"), Some("2026-10-30"), None, mon).unwrap();
+        let next_mon = at("2026-11-02T09:00");
+        for v in [facts(&db, "today", next_mon).unwrap(), report(&db, "today", next_mon).unwrap()] {
+            assert_eq!((v["sprints"][0]["name"].as_str(), v["sprints"][0]["state"].as_str()), (Some("Sprint 1"), Some("over")));
+        }
+        assert_eq!(list_sprints(&db, false, next_mon).unwrap()[0]["state"], "over");
+        let e = sprint_detail(&db, "current", next_mon).unwrap_err().0;
+        assert!(e.contains("#1") && e.contains("isn't closed") && e.contains("sprint close 1"), "{e}");
+        close_sprint(&db, "1", next_mon).unwrap();
+        assert!(facts(&db, "today", next_mon).unwrap()["sprints"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn closing_a_closed_sprint_is_refused() {
+        let db = db();
+        let mon = at("2026-10-26T09:00");
+        add_sprint(&db, "Sprint 1", None, None, None, None, mon).unwrap();
+        close_sprint(&db, "1", mon).unwrap();
+        let e = close_sprint(&db, "1", mon + DAY).unwrap_err().0;
+        assert!(e.contains("already closed"), "{e}");
+        let closed: i64 = db.query_row("SELECT closed_at FROM sprints WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(closed, mon); // not overwritten
+    }
+
+    #[test]
+    fn streak_counts_workdays_only_and_has_no_cap() {
+        let db = db();
+        // something done every day, weekends too, for 100 days up to Wed 28 Oct
+        let now = at("2026-10-28T20:00");
+        let mut day = start_of_day(now);
+        let mut workdays = 0;
+        for _ in 0..100 {
+            add(&db, "Win", Some("done"), None, day + 10 * 3_600_000);
+            workdays += u64::from(!crate::time::is_weekend(day));
+            day = start_of_day(day - 1);
+        }
+        assert_eq!(report(&db, "today", now).unwrap()["streak_days"], workdays);
+        assert_eq!(workdays, 72);
+    }
+
+    #[test]
+    fn sprint_end_given_as_a_length_is_that_many_days() {
+        let db = db();
+        let mon = at("2026-10-26T09:00");
+        let s = add_sprint(&db, "Two weeks", None, Some("2026-10-26"), Some("+14d"), None, mon).unwrap();
+        assert_eq!((s["starts"].as_str(), s["ends"].as_str()), (Some("Mon 26 Oct"), Some("Sun 8 Nov")));
+        let s = add_sprint(&db, "Default", None, Some("2026-10-26"), None, None, mon).unwrap();
+        assert_eq!(s["ends"], "Sun 8 Nov");
+        let s = add_sprint(&db, "Date", None, Some("2026-10-26"), Some("2026-11-08"), None, mon).unwrap();
+        assert_eq!(s["ends"], "Sun 8 Nov");
+    }
+
+    #[test]
+    fn bad_values_give_errors_not_panics_or_1970() {
+        let db = db();
+        assert!(add_task(&db, &NewTask { title: "x", points: Some("1001"), ..Default::default() }, 1).unwrap_err().0.contains("0 to 1000"));
+        assert!(add_task(&db, &NewTask { title: "x", points: Some("99999999999999999999"), ..Default::default() }, 1).is_err());
+        assert!(add_task(&db, &NewTask { title: "x", due: Some("+999999999999d"), ..Default::default() }, 1).unwrap_err().0.contains("too far"));
+        assert!(add_sprint(&db, "x", None, None, Some("+999999999999d"), None, 1).is_err());
+        assert_eq!(add_task(&db, &NewTask { title: "x", points: Some("1000"), ..Default::default() }, 1).unwrap().points, Some(1000));
+    }
+
+    #[test]
+    fn a_status_change_with_delete_or_restore_is_still_a_status_event() {
+        let db = db();
+        add(&db, "A", None, None, 1);
+        update_task(&db, "1", &Patch { status: Some("doing"), delete: true, ..Default::default() }, 2).unwrap();
+        update_task(&db, "1", &Patch { status: Some("done"), restore: true, ..Default::default() }, 3).unwrap();
+        let kinds: Vec<(String, String)> = db
+            .prepare("SELECT type, payload FROM events WHERE task_id = 1 ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let kinds: Vec<&str> = kinds.iter().map(|k| k.0.as_str()).collect();
+        assert_eq!(kinds, ["task.add", "task.status", "task.delete", "task.status", "task.restore"]);
+    }
+
+    #[test]
+    fn subtask_loops_and_deleted_parents_are_refused() {
+        let db = db();
+        for t in ["A", "B", "C", "Gone"] {
+            add(&db, t, None, None, 1);
+        }
+        update_task(&db, "2", &Patch { parent: Some("1"), ..Default::default() }, 2).unwrap(); // B under A
+        update_task(&db, "3", &Patch { parent: Some("2"), ..Default::default() }, 2).unwrap(); // C under B
+        let e = update_task(&db, "1", &Patch { parent: Some("3"), ..Default::default() }, 2).unwrap_err().0; // A under C: a loop
+        assert!(e.contains("subtask"), "{e}");
+        assert!(update_task(&db, "1", &Patch { parent: Some("2"), ..Default::default() }, 2).is_err());
+        assert!(update_task(&db, "1", &Patch { parent: Some("1"), ..Default::default() }, 2).is_err());
+        update_task(&db, "4", &Patch { delete: true, ..Default::default() }, 2).unwrap();
+        assert!(update_task(&db, "1", &Patch { parent: Some("4"), ..Default::default() }, 2).unwrap_err().0.contains("deleted"));
+        assert!(add_task(&db, &NewTask { title: "D", parent: Some("4"), ..Default::default() }, 2).is_err());
+        // keeping the parent it has is fine, even after that parent is deleted (an undo does this)
+        update_task(&db, "2", &Patch { delete: true, ..Default::default() }, 3).unwrap();
+        assert_eq!(update_task(&db, "3", &Patch { parent: Some("2"), title: Some("C2"), ..Default::default() }, 3).unwrap().parent_id, Some(2));
+    }
+
+    #[test]
+    fn reopening_or_finishing_a_repeating_task_again_never_duplicates_it() {
+        let db = db();
+        let fri = at("2026-10-30T10:00");
+        add_task(&db, &NewTask { title: "Weekly sync", recur: Some("weekly"), due: Some("2026-10-30T09:00"), ..Default::default() }, fri).unwrap();
+        let open = || list_tasks(&db, &Filter::default(), fri).unwrap().into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let to = |status| update_task(&db, "1", &Patch { status: Some(status), ..Default::default() }, fri).unwrap();
+        let copy = to("done").next.unwrap();
+        assert_eq!(open(), [copy]);
+        to("doing"); // reopened (an undo does this): the untouched copy goes away
+        assert_eq!(open(), [1]);
+        assert_eq!(to("done").next, Some(copy)); // finished again: the same copy comes back
+        assert_eq!(open(), [copy]);
+        // once someone has worked on the copy, reopening leaves it alone, and finishing again reuses it
+        update_task(&db, &copy.to_string(), &Patch { priority: Some("high"), ..Default::default() }, fri).unwrap();
+        to("todo");
+        assert_eq!(open().len(), 2);
+        assert_eq!(to("done").next, Some(copy));
+        let total: i64 = db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)).unwrap();
+        assert_eq!(total, 2);
     }
 }
