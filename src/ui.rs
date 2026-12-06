@@ -2,13 +2,15 @@
 // Colours are truecolor (Catppuccin Mocha); NO_COLOR turns them off.
 use crate::board::{STATUSES, Task, fmt_id, fmt_minutes};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
-use crate::tui::{Action, Board, PRIORITY, Prompt, State, listed, selected, shown};
+use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, State, TaskPage, listed, selected, shown};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Bar, BarChart, BarGroup, Block, BorderType, Chart, Clear, Dataset, Gauge, GraphType, Padding, Paragraph, Wrap};
+use ratatui::widgets::{
+    Axis, Bar, BarChart, BarGroup, Block, BorderType, Chart, Clear, Dataset, Gauge, GraphType, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -144,11 +146,13 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     let cols = shown(b, s);
     let sel = selected(s, &cols);
     header(f, head, s, b, v);
+    let mut hits = vec![];
     if s.list {
-        list_view(f, body, s, &cols, v, sel.as_ref().map(|t| t.id));
+        list_view(f, body, s, &cols, v, sel.as_ref().map(|t| t.id), &mut hits);
     } else {
-        columns(f, body, s, &cols, v, sel.as_ref().map(|t| t.id));
+        columns(f, body, s, &cols, v, sel.as_ref().map(|t| t.id), &mut hits);
     }
+    s.hits = hits;
     if roomy {
         let [detail, chart, projects] = Layout::horizontal([Constraint::Fill(3), Constraint::Fill(3), Constraint::Fill(2)]).areas(info);
         task_panel(f, detail, sel.as_ref(), v.now);
@@ -156,17 +160,21 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         project_panel(f, projects, b);
     }
     footer(f, foot, s, v.t);
+    let sc = &mut s.scroll;
     if s.help {
-        help(f, area);
+        help(f, area, sc);
     }
     if let Some(sd) = &s.standup {
-        standup(f, area, sd);
+        standup(f, area, sd, sc);
     }
     if let Some((r, at)) = &s.report {
-        report(f, area, b, r, *at, v);
+        report(f, area, b, r, *at, v, sc);
     }
     if let Some((sp, at)) = &s.sprint_view {
-        sprint_screen(f, area, sp, *at, v.t);
+        sprint_screen(f, area, sp, *at, v.t, sc);
+    }
+    if let Some(p) = &s.task_page {
+        task_page(f, area, p, v.now, sc);
     }
     if let Some(p) = &s.prompt {
         prompt(f, area, p, v.t);
@@ -258,11 +266,35 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     f.render_widget(gauge, right);
 }
 
-fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, sel: Option<i64>) {
+/// Below this many columns six full columns are too narrow to read, so some fold up.
+const NARROW: u16 = 90;
+
+/// Which columns fold to a thin strip (name and count): on a narrow screen, backlog, done and any empty column,
+/// but never the selected one.
+fn folded(width: u16, cols: &[Vec<Task>], col: usize) -> Vec<bool> {
+    (0..cols.len()).map(|i| width < NARROW && i != col && (i == 0 || i == 5 || cols[i].is_empty())).collect()
+}
+
+/// A folded column: its name written downwards and its count, in a strip three cells wide.
+fn folded_column(f: &mut Frame, area: Rect, i: usize, n: usize) {
+    let color = COLUMN[i];
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(fg(SUBTLE));
+    let mut lines: Vec<Line> = STATUSES[i].chars().map(|ch| Line::styled(ch.to_string(), fg(color))).collect();
+    lines.extend([Line::raw(""), Line::styled(n.to_string(), bold(TEXT))]);
+    f.render_widget(Paragraph::new(lines).centered().block(block), area);
+}
+
+fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, sel: Option<i64>, hits: &mut Vec<(Rect, Hit)>) {
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
-    let areas = Layout::horizontal([Constraint::Ratio(1, 6); 6]).split(area);
+    let fold = folded(area.width, cols, s.col);
+    let areas = Layout::horizontal(fold.iter().map(|&f| if f { Constraint::Length(5) } else { Constraint::Fill(1) })).split(area);
     for (i, col) in cols.iter().enumerate() {
+        hits.push((areas[i], Hit::Column(i)));
+        if fold[i] {
+            folded_column(f, areas[i], i, col.len());
+            continue;
+        }
         let (on, color) = (i == s.col, COLUMN[i]);
         let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
             Span::styled(" ● ", fg(color)),
@@ -273,7 +305,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
         let fits = (inner.height / 2).max(1) as usize;
         let top = if on { (s.rows[i] as usize + 1).saturating_sub(fits) } else { 0 };
         if col.len() > top + fits {
-            block = block.title_bottom(Line::from(Span::styled(format!(" ↓ {} more ", col.len() - top - fits), fg(DIM))).right_aligned());
+            block = block.title_bottom(more(col.len() - top - fits));
         }
         f.render_widget(block, areas[i]);
         if col.is_empty() {
@@ -284,6 +316,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
         }
         for (r, t) in col.iter().skip(top).take(fits).enumerate() {
             let rect = Rect { y: inner.y + 2 * r as u16, height: 2.min(inner.height.saturating_sub(2 * r as u16)), ..inner };
+            hits.push((rect, Hit::Task(t.id)));
             f.render_widget(card(t, color, sel == Some(t.id), s.flash, v.t, today, tomorrow, inner.width as usize), rect);
         }
     }
@@ -356,7 +389,7 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
 }
 
 /// Every shown task as one list, most urgent first.
-fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, sel: Option<i64>) {
+fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, sel: Option<i64>, hits: &mut Vec<(Rect, Hit)>) {
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let all = listed(cols);
@@ -365,12 +398,14 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
         .border_style(bold(BLUE))
         .title_top(Line::from(vec![Span::styled(" ≡ all tasks ", bold(BLUE)), Span::styled(format!("{} ", all.len()), fg(DIM))]));
     let inner = block.inner(area);
-    f.render_widget(block, area);
     let fits = inner.height.saturating_sub(1) as usize;
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
+    let block = if all.len() > top + fits { block.title_bottom(more(all.len() - top - fits)) } else { block };
+    f.render_widget(block, area);
     let title_w = (inner.width as usize).saturating_sub(48);
     let mut lines = vec![Line::styled(format!("   {:<9}  {:<6} {:<w$}  {:<12} {}", "status", "id", "title", "project", "due", w = title_w), fg(DIM))];
-    for t in all.iter().skip(top).take(fits) {
+    for (r, t) in all.iter().skip(top).take(fits).enumerate() {
+        hits.push((Rect { y: inner.y + 1 + r as u16, height: 1, ..inner }, Hit::Task(t.id)));
         let on = sel == Some(t.id);
         let i = STATUSES.iter().position(|x| *x == t.status).unwrap_or(0);
         let due = t.due_at.map(|d| {
@@ -452,11 +487,13 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
     if !more.is_empty() {
         lines.push(Line::from(more));
     }
-    if !t.description.is_empty() {
-        lines.push(Line::styled(t.description.clone(), fg(DIM)));
-    }
+    lines.extend(t.description.lines().map(|l| Line::styled(l.to_string(), fg(DIM))));
     let block = panel(format!(" {} ", fmt_id(t.id)), COLUMN[i]).padding(Padding::horizontal(1));
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), area);
+    let p = Paragraph::new(lines).wrap(Wrap { trim: true });
+    let inner = block.inner(area);
+    let cut = p.line_count(inner.width).saturating_sub(inner.height as usize);
+    let block = if cut > 0 { block.title_bottom(Line::from(Span::styled(format!(" ↓ {cut} more · enter shows all "), fg(DIM))).right_aligned()) } else { block };
+    f.render_widget(p.block(block), area);
 }
 
 fn chart_panel(f: &mut Frame, area: Rect, grow: f64, b: &Board, now: i64) {
@@ -513,7 +550,32 @@ fn project_panel(f: &mut Frame, area: Rect, b: &Board) {
             ])
         })
         .collect();
+    let cut = lines.len().saturating_sub(block.inner(area).height as usize);
+    let block = if cut > 0 { block.title_bottom(more(cut)) } else { block };
     f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The "↓ N more" marker for the bottom border of anything cut short.
+fn more(n: usize) -> Line<'static> {
+    Line::from(Span::styled(format!(" ↓ {n} more "), fg(DIM))).right_aligned()
+}
+
+/// Draws lines in a box that scrolls: clamps the offset to the content, marks what's cut below ("↓ N more")
+/// and puts a scrollbar on the right border when anything is cut.
+fn scrolling(f: &mut Frame, area: Rect, block: Block<'static>, lines: Vec<Line<'static>>, sc: &mut Scroll) {
+    let inner = block.inner(area);
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let (total, h) = (p.line_count(inner.width), inner.height as usize);
+    sc.height = h;
+    sc.top = sc.top.min(total.saturating_sub(h));
+    let below = total.saturating_sub(sc.top + h);
+    let block = if below > 0 { block.title_bottom(Line::from(Span::styled(format!(" ↓ {below} more "), fg(DIM))).left_aligned()) } else { block };
+    f.render_widget(p.scroll((sc.top as u16, 0)).block(block), area);
+    if total > h {
+        let mut st = ScrollbarState::new(total - h + 1).position(sc.top).viewport_content_length(h);
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).begin_symbol(None).end_symbol(None).track_style(fg(SUBTLE)).thumb_style(fg(DIM));
+        f.render_stateful_widget(bar, area.inner(Margin { vertical: 1, horizontal: 0 }), &mut st);
+    }
 }
 
 fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
@@ -560,30 +622,72 @@ fn overlay(f: &mut Frame, area: Rect, title: &str, hint: &str, color: Rgb) -> (R
     (area, block)
 }
 
+/// The prompt's text as lines, with a block cursor on the character it sits before (a space at the end), and
+/// how many of the lines lead up to the cursor, so a long value can scroll to keep it in view.
+fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let chars: Vec<char> = p.value.chars().collect();
+    let at = p.cursor.min(chars.len());
+    let mut lines: Vec<Vec<Span<'static>>> = vec![vec![Span::styled("❯ ", bold(color))]];
+    let push = |lines: &mut Vec<Vec<Span<'static>>>, text: String, style: Style| {
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                lines.push(vec![Span::raw("  ")]);
+            }
+            if !part.is_empty() {
+                lines.last_mut().unwrap().push(Span::styled(part.to_string(), style));
+            }
+        }
+    };
+    push(&mut lines, chars[..at].iter().collect(), fg(TEXT));
+    let (under, rest) = match chars.get(at) {
+        Some(&ch) if ch != '\n' => (ch.to_string(), at + 1),
+        _ => (" ".to_string(), at),
+    };
+    let cursor = if !blink {
+        fg(TEXT)
+    } else if no_color() {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().fg(c(BASE)).bg(c(color))
+    };
+    lines.last_mut().unwrap().push(Span::styled(under, cursor));
+    let upto: Vec<Line> = lines.iter().cloned().map(Line::from).collect();
+    push(&mut lines, chars[rest..].iter().collect(), fg(TEXT));
+    (lines.into_iter().map(Line::from).collect(), upto)
+}
+
 fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
     let ease = 1.0 - (1.0 - progress(t, p.opened, POP)).powi(3); // pops open from 60% width
-    let r = centered(area, (64.0 * (0.6 + 0.4 * ease)) as u16, 6);
+    let w = (72.0 * (0.6 + 0.4 * ease)) as u16;
     let (color, hint) = match p.action {
         _ if p.confirm => (RED, "y delete · any other key keeps it"),
         Action::Search => (PINK, "type to filter · enter keeps it · esc clears"),
-        _ => (PINK, "enter save · esc cancel"),
+        Action::Description(_) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
+        _ => (PINK, "enter save · esc cancel · ctrl-u clears"),
     };
-    let (r, block) = overlay(f, r, &p.label, hint, color);
-    let lines = if p.confirm {
-        vec![Line::styled("It leaves the board; huddle update <id> --restore brings it back.", fg(TEXT))]
-    } else {
-        let room = r.width.saturating_sub(10) as usize;
-        let n = p.value.chars().count();
-        let tail: String = p.value.chars().skip(n.saturating_sub(room)).collect();
-        let blink = (t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
-        vec![Line::from(vec![Span::styled("❯ ", bold(color)), Span::styled(tail, fg(TEXT)), Span::styled(if blink { "▎" } else { " " }, fg(color))])]
-    };
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), r);
+    if p.confirm {
+        let (r, block) = overlay(f, centered(area, w, 6), &p.label, hint, color);
+        let lines = vec![Line::styled("It leaves the board; huddle update <id> --restore brings it back.", fg(TEXT))];
+        return f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), r);
+    }
+    let blink = (t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
+    let (lines, upto) = prompt_lines(p, color, blink);
+    let inner_w = w.min(area.width).saturating_sub(6);
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = text.line_count(inner_w);
+    let h = (rows as u16 + 5).max(6).min(area.height);
+    let (r, block) = overlay(f, centered(area, w, h), &p.label, hint, color);
+    // keep the cursor's row in view when the text is taller than the box
+    let fits = h.saturating_sub(3).max(1) as usize;
+    let at = Paragraph::new(upto).wrap(Wrap { trim: false }).line_count(inner_w).max(1) - 1;
+    let top = (at + 1).saturating_sub(fits);
+    f.render_widget(text.scroll((top as u16, 0)).block(block), r);
 }
 
-fn help(f: &mut Frame, area: Rect) {
+fn help(f: &mut Frame, area: Rect, sc: &mut Scroll) {
     let keys = [
         ("← → ↑ ↓   h j k l", "pick a task"),
+        ("enter", "open the task: everything about it"),
         ("<  >", "move it back or forward"),
         ("d", "mark it done"),
         ("b", "block it, or unblock it"),
@@ -605,13 +709,31 @@ fn help(f: &mut Frame, area: Rect) {
         ("S", "sprint: progress and burndown"),
         ("?", "this help"),
         ("q   ctrl-c", "quit"),
+        ("", ""),
+        ("on a screen", ""),
+        ("j k  ↑ ↓", "scroll a line"),
+        ("PgUp PgDn", "scroll a page"),
+        ("g G  Home End", "go to the top or the end"),
+        ("q  esc", "close it"),
+        ("", ""),
+        ("in a prompt", ""),
+        ("← →  Home End", "move the cursor"),
+        ("ctrl-w  ctrl-u", "delete a word, or everything"),
+        ("", ""),
+        ("mouse", "click picks, the wheel scrolls"),
     ];
-    let lines: Vec<Line> = keys.iter().map(|(k, d)| Line::from(vec![Span::styled(format!("{k:>17}"), bold(PINK)), Span::styled(format!("   {d}"), fg(TEXT))])).collect();
-    let (r, block) = overlay(f, centered(area, 56, keys.len() as u16 + 4), "keys", "any key closes", MAUVE);
-    f.render_widget(Paragraph::new(lines).block(block), r);
+    let lines: Vec<Line> = keys
+        .iter()
+        .map(|(k, d)| {
+            let style = if d.is_empty() { bold(MAUVE) } else { bold(PINK) };
+            Line::from(vec![Span::styled(format!("{k:>17}"), style), Span::styled(format!("   {d}"), fg(TEXT))])
+        })
+        .collect();
+    let (r, block) = overlay(f, centered(area, 60, keys.len() as u16 + 3), "keys", "j k scroll · q closes", MAUVE);
+    scrolling(f, r, block, lines, sc);
 }
 
-fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value)) {
+fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value), sc: &mut Scroll) {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     let items = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let item = |icon: &str, color: Rgb, text: String| Line::from(vec![Span::styled(format!("  {icon} "), fg(color)), Span::styled(text, fg(TEXT))]);
@@ -649,9 +771,10 @@ fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value)) {
         lines.extend([Line::raw(""), Line::styled("Last report", bold(MAUVE)), Line::styled(format!("  {r}"), fg(DIM))]);
     }
 
-    let h = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
-    let (r, block) = overlay(f, centered(area, 76, h), "stand-up", "any key closes", BLUE);
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block), r);
+    let w = 76.min(area.width);
+    let rows = Paragraph::new(lines.clone()).wrap(Wrap { trim: false }).line_count(w.saturating_sub(6));
+    let (r, block) = overlay(f, centered(area, w, rows as u16 + 3), "stand-up", "j k scroll · q closes", BLUE);
+    scrolling(f, r, block, lines, sc);
 }
 
 fn plural(n: i64, word: &str) -> String {
@@ -672,17 +795,29 @@ fn tile(f: &mut Frame, area: Rect, label: &str, value: String, sub: String, colo
     f.render_widget(Paragraph::new(lines).centered().block(block), area);
 }
 
+/// Two lists side by side that scroll together with the screen's offset; each says what it cuts.
+fn list_pair(f: &mut Frame, area: Rect, left: (Block<'static>, Vec<Line<'static>>), right: (Block<'static>, Vec<Line<'static>>), sc: &mut Scroll) {
+    let [a, b] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
+    let (mut sa, mut sb) = (*sc, *sc);
+    scrolling(f, a, left.0, left.1, &mut sa);
+    scrolling(f, b, right.0, right.1, &mut sb);
+    // the longer list sets how far the screen can scroll
+    *sc = Scroll { top: sa.top.max(sb.top), height: sa.height };
+}
+
 /// The week in numbers: tiles that count up, the charts, what's sitting still and what carries over.
-fn report(f: &mut Frame, area: Rect, b: &Board, r: &Value, at: Instant, v: &View) {
+fn report(f: &mut Frame, area: Rect, b: &Board, r: &Value, at: Instant, v: &View, sc: &mut Scroll) {
     let grow = 1.0 - (1.0 - progress(v.t, at, REPORT)).powi(3);
     let n = |v: &Value| v.as_i64().unwrap_or(0);
     let up = |v: &Value| ((n(v) as f64) * grow).round() as i64;
     let t = &r["totals"];
     let label = format!("report · this week · {}", r["window"]["label"].as_str().unwrap_or(""));
-    let (r_area, block) = overlay(f, area, &label, "any key closes", MAUVE);
+    let (r_area, block) = overlay(f, area, &label, "j k scroll the lists · q closes", MAUVE);
     let inner = block.inner(r_area);
     f.render_widget(block, r_area);
-    let [tiles, mid, low] = Layout::vertical([Constraint::Length(5), Constraint::Fill(1), Constraint::Fill(1)]).areas(inner);
+    // on a short screen the charts give their room to the lists
+    let charts = if inner.height >= 26 { Constraint::Fill(1) } else { Constraint::Length(0) };
+    let [tiles, mid, low] = Layout::vertical([Constraint::Length(5), charts, Constraint::Fill(1)]).areas(inner);
 
     let cells = Layout::horizontal([Constraint::Ratio(1, 5); 5]).spacing(1).split(tiles);
     let cycle = &r["cycle_time_hours"];
@@ -693,11 +828,12 @@ fn report(f: &mut Frame, area: Rect, b: &Board, r: &Value, at: Instant, v: &View
     tile(f, cells[3], "blocked", hours_text(blocked["total"].as_f64().filter(|h| *h > 0.0)), plural(n(&blocked["tasks"]), "task"), RED);
     tile(f, cells[4], "open", up(&t["open"]).to_string(), format!("{} doing · {} overdue", n(&t["doing"]), n(&t["overdue"])), YELLOW);
 
-    let [chart, projects] = Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(mid);
-    chart_panel(f, chart, grow, b, v.now);
-    project_panel(f, projects, b);
+    if mid.height > 0 {
+        let [chart, projects] = Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(mid);
+        chart_panel(f, chart, grow, b, v.now);
+        project_panel(f, projects, b);
+    }
 
-    let [still, carry] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(low);
     let status_color = |s: &str| COLUMN[STATUSES.iter().position(|x| *x == s).unwrap_or(0)];
     let still_lines: Vec<Line> = r["sitting_still"]
         .as_array()
@@ -737,23 +873,27 @@ fn report(f: &mut Frame, area: Rect, b: &Board, r: &Value, at: Instant, v: &View
         })
         .collect();
     let empty = |lines: Vec<Line<'static>>, text: &'static str| if lines.is_empty() { vec![Line::styled(text, fg(DIM))] } else { lines };
-    f.render_widget(
-        Paragraph::new(empty(still_lines, "nothing in doing, review or blocked")).block(panel(" sitting still ".into(), PEACH).padding(Padding::horizontal(1))),
-        still,
+    list_pair(
+        f,
+        low,
+        (panel(" sitting still ".into(), PEACH).padding(Padding::horizontal(1)), empty(still_lines, "nothing in doing, review or blocked")),
+        (panel(" carries over ".into(), BLUE).padding(Padding::horizontal(1)), empty(carry_lines, "nothing carries over")),
+        sc,
     );
-    f.render_widget(Paragraph::new(empty(carry_lines, "nothing carries over")).block(panel(" carries over ".into(), BLUE).padding(Padding::horizontal(1))), carry);
 }
 
 /// The running sprint: goal, progress, a burndown that draws itself in, and what's still open.
-fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant) {
+fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant, sc: &mut Scroll) {
     let grow = 1.0 - (1.0 - progress(t, at, REPORT)).powi(3);
     let str_ = |v: &Value| v.as_str().unwrap_or("").to_string();
     let n = |v: &Value| v.as_f64().unwrap_or(0.0);
     let title = format!("sprint {} · {} · {} – {}", str_(&sp["id"]), str_(&sp["name"]), str_(&sp["starts"]), str_(&sp["ends"]));
-    let (r, block) = overlay(f, area, &title, "any key closes", MAUVE);
+    let (r, block) = overlay(f, area, &title, "j k scroll · q closes", MAUVE);
     let inner = block.inner(r);
     f.render_widget(block, r);
-    let [top, gauge, chart, open] = Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Fill(2), Constraint::Fill(1)]).spacing(1).areas(inner);
+    // the burndown shares the room with the open list, and gives it up on a short screen
+    let chart_h = if inner.height >= 22 { Constraint::Fill(1) } else { Constraint::Length(0) };
+    let [top, gauge, chart, open] = Layout::vertical([Constraint::Length(2), Constraint::Length(1), chart_h, Constraint::Fill(1)]).spacing(1).areas(inner);
 
     let goal = str_(&sp["goal"]);
     f.render_widget(
@@ -777,21 +917,23 @@ fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant)
         gauge,
     );
 
-    let days = sp["burndown"].as_array().cloned().unwrap_or_default();
-    let shown = ((days.len() as f64) * grow).ceil() as usize;
-    let remaining: Vec<(f64, f64)> = days.iter().take(shown).enumerate().map(|(i, d)| (i as f64 + 1.0, n(&d["remaining"]))).collect();
-    let ideal: Vec<(f64, f64)> = std::iter::once((0.0, scope)).chain(days.iter().enumerate().map(|(i, d)| (i as f64 + 1.0, n(&d["ideal"])))).collect();
-    let remaining: Vec<(f64, f64)> = std::iter::once((0.0, scope)).chain(remaining).collect();
-    let span = (days.len() as f64).max(1.0);
-    let label = |d: Option<&Value>| Span::styled(d.map(|d| str_(&d["day"])).unwrap_or_default(), fg(DIM));
-    let chart_w = Chart::new(vec![
-        Dataset::default().name("ideal").marker(Marker::Braille).graph_type(GraphType::Line).style(fg(SUBTLE)).data(&ideal),
-        Dataset::default().name("remaining").marker(Marker::Braille).graph_type(GraphType::Line).style(bold(PINK)).data(&remaining),
-    ])
-    .block(panel(" burndown ".into(), PINK))
-    .x_axis(Axis::default().bounds([0.0, span]).style(fg(SUBTLE)).labels([label(days.first()), label(days.last())]))
-    .y_axis(Axis::default().bounds([0.0, scope]).style(fg(SUBTLE)).labels([Span::styled("0", fg(DIM)), Span::styled(format!("{scope}"), fg(DIM))]));
-    f.render_widget(chart_w, chart);
+    if chart.height > 0 {
+        let days = sp["burndown"].as_array().cloned().unwrap_or_default();
+        let shown = ((days.len() as f64) * grow).ceil() as usize;
+        let remaining: Vec<(f64, f64)> = days.iter().take(shown).enumerate().map(|(i, d)| (i as f64 + 1.0, n(&d["remaining"]))).collect();
+        let ideal: Vec<(f64, f64)> = std::iter::once((0.0, scope)).chain(days.iter().enumerate().map(|(i, d)| (i as f64 + 1.0, n(&d["ideal"])))).collect();
+        let remaining: Vec<(f64, f64)> = std::iter::once((0.0, scope)).chain(remaining).collect();
+        let span = (days.len() as f64).max(1.0);
+        let label = |d: Option<&Value>| Span::styled(d.map(|d| str_(&d["day"])).unwrap_or_default(), fg(DIM));
+        let chart_w = Chart::new(vec![
+            Dataset::default().name("ideal").marker(Marker::Braille).graph_type(GraphType::Line).style(fg(SUBTLE)).data(&ideal),
+            Dataset::default().name("remaining").marker(Marker::Braille).graph_type(GraphType::Line).style(bold(PINK)).data(&remaining),
+        ])
+        .block(panel(" burndown ".into(), PINK))
+        .x_axis(Axis::default().bounds([0.0, span]).style(fg(SUBTLE)).labels([label(days.first()), label(days.last())]))
+        .y_axis(Axis::default().bounds([0.0, scope]).style(fg(SUBTLE)).labels([Span::styled("0", fg(DIM)), Span::styled(format!("{scope}"), fg(DIM))]));
+        f.render_widget(chart_w, chart);
+    }
 
     let lines: Vec<Line> = sp["open"]
         .as_array()
@@ -805,7 +947,114 @@ fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant)
         })
         .collect();
     let lines = if lines.is_empty() { vec![Line::styled("everything in this sprint is done", fg(GREEN))] } else { lines };
-    f.render_widget(Paragraph::new(lines).block(panel(" still open ".into(), BLUE).padding(Padding::horizontal(1))), open);
+    scrolling(f, open, panel(" still open ".into(), BLUE).padding(Padding::horizontal(1)), lines, sc);
+}
+
+/// What one event on a task did, in a few words.
+fn happened(kind: &str, p: &Value) -> String {
+    let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
+    fn field(f: &str) -> Option<&str> {
+        match f {
+            "project_id" => Some("project"),
+            "due_at" => Some("due date"),
+            "sprint_id" => Some("sprint"),
+            "parent_id" => Some("parent"),
+            "blocked_reason" => Some("blocker"),
+            "recur_day" | "done_at" | "deleted_at" | "status" => None,
+            f => Some(f),
+        }
+    }
+    let fields: Vec<&str> = p["fields"].as_array().map(|f| f.iter().filter_map(Value::as_str).filter_map(field).collect()).unwrap_or_default();
+    let what = match kind {
+        "task.add" => format!("added to {}", s("status")),
+        "task.status" => format!("moved {} → {}", s("from"), s("to")),
+        "task.delete" => "deleted".into(),
+        "task.restore" => "restored".into(),
+        "task.update" => format!("changed {}", fields.join(", ")),
+        "note.add" => format!("{} added", s("kind")),
+        k => k.into(),
+    };
+    match p["auto"].as_str() {
+        Some(why) => format!("{what} ({why})"),
+        None => what,
+    }
+}
+
+/// Everything about one task on a page of its own: the full description, subtasks, time and history.
+fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll) {
+    let t = &pg.task;
+    let i = STATUSES.iter().position(|s| *s == t.status).unwrap_or(0);
+    let p = t.priority as usize;
+    let head = |text: &str| Line::styled(text.to_string(), bold(MAUVE));
+    let mut lines = vec![Line::styled(t.title.clone(), bold(TEXT)), Line::from(vec![chip(&t.status, COLUMN[i]), Span::raw(" "), chip(PRIORITY[p], PRIO[p])])];
+    let mut meta = vec![];
+    if let Some(d) = t.due_at {
+        meta.push(Span::styled(format!("◷ due {}   ", fmt_when(d)), fg(if d < start_of_day(now) && t.status != "done" { RED } else { TEXT })));
+    }
+    if let Some(pr) = &t.project {
+        meta.push(Span::styled(format!("#{pr}   "), fg(TEAL)));
+    }
+    if let Some(sp) = &t.sprint {
+        meta.push(Span::styled(format!("◆ {sp}   "), fg(MAUVE)));
+    }
+    if let Some(pts) = t.points {
+        meta.push(Span::styled(format!("{pts} points   "), fg(MAUVE)));
+    }
+    if let Some(pa) = t.parent_id {
+        meta.push(Span::styled(format!("↳ subtask of {}   ", fmt_id(pa)), fg(BLUE)));
+    }
+    if let Some(r) = &t.recur {
+        meta.push(Span::styled(format!("↻ {r}   "), fg(GREEN)));
+    }
+    if !t.tags.is_empty() {
+        meta.push(Span::styled(t.tags.iter().map(|g| format!("•{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
+    }
+    if !meta.is_empty() {
+        lines.push(Line::from(meta));
+    }
+    if let Some(r) = t.blocked_reason.as_ref().filter(|r| !r.is_empty()) {
+        lines.push(Line::styled(format!("⊘ blocked: {r}"), fg(RED)));
+    }
+
+    lines.extend([Line::raw(""), head("Description")]);
+    if t.description.is_empty() {
+        lines.push(Line::styled("none yet · E writes one", fg(DIM)));
+    }
+    lines.extend(t.description.lines().map(|l| Line::styled(l.to_string(), fg(TEXT))));
+
+    let done = pg.subtasks.iter().filter(|s| s.status == "done").count();
+    lines.extend([Line::raw(""), head(&format!("Subtasks {done}/{}", pg.subtasks.len()))]);
+    if pg.subtasks.is_empty() {
+        lines.push(Line::styled("none", fg(DIM)));
+    }
+    for st in &pg.subtasks {
+        let si = STATUSES.iter().position(|s| *s == st.status).unwrap_or(0);
+        lines.push(Line::from(vec![
+            Span::styled(if st.status == "done" { "✔ " } else { "☐ " }, fg(if st.status == "done" { GREEN } else { BLUE })),
+            Span::styled(format!("{:<8} ", st.status), fg(COLUMN[si])),
+            Span::styled(format!("{} ", fmt_id(st.id)), fg(DIM)),
+            Span::styled(st.title.clone(), fg(TEXT)),
+        ]));
+    }
+
+    lines.extend([Line::raw(""), head("Time")]);
+    let running = if pg.timing { " · timer running" } else { "" };
+    lines.push(if t.spent > 0 || pg.timing {
+        Line::styled(format!("⧗ {} tracked{running}", fmt_minutes(t.spent)), fg(PEACH))
+    } else {
+        Line::styled("nothing tracked yet · f starts a focus session", fg(DIM))
+    });
+
+    lines.extend([Line::raw(""), head("History")]);
+    for (at, kind, payload) in &pg.history {
+        lines.push(Line::from(vec![Span::styled(format!("{:<20} ", fmt_when(*at)), fg(DIM)), Span::styled(happened(kind, payload), fg(TEXT))]));
+    }
+    if pg.history.is_empty() {
+        lines.push(Line::styled("nothing recorded", fg(DIM)));
+    }
+
+    let (r, block) = overlay(f, area, &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)), "j k scroll · esc closes", COLUMN[i]);
+    scrolling(f, r, block, lines, sc);
 }
 
 fn intro(f: &mut Frame, area: Rect, age: Duration, now: i64) {

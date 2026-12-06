@@ -21,10 +21,10 @@ flowchart LR
 
 | Item | Requirements |
 |---|---|
-| Scroll every overlay (help, stand-up, report, sprint): keys, mouse wheel, scrollbar, "↓ N more"; close only on `q`/`esc` | FR-TUI-5, NFR-USE-2 |
-| A full task page on `enter`: description, subtasks, notes, time, history | FR-TUI-4, FR-TUI-8 |
-| Cursor editing, bracketed paste, multi-line descriptions | FR-TUI-8 |
-| A layout that works at 80×24 | NFR-USE-2 |
+| **Done:** scroll every overlay (help, stand-up, report, sprint): keys, mouse wheel, scrollbar, "↓ N more"; close only on `q`/`esc` | FR-TUI-5, NFR-USE-2 |
+| **Done:** a full task page on `enter`: description, subtasks, time, history (notes come with `get_task` with notes, below) | FR-TUI-4, FR-TUI-8 |
+| **Done:** cursor editing, bracketed paste, multi-line descriptions, mouse | FR-TUI-8 |
+| **Done:** a layout that works at 80×24 | NFR-USE-2 |
 | Show any running timer in the header; warn on quit during focus | FR-TUI-6 |
 | Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
 | One config file read by every entry point (ends the `SCRUM_DB` split) | NFR-PRIV-3 |

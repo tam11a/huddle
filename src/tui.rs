@@ -3,9 +3,16 @@
 use crate::board::{self, Filter, NewTask, Patch, ProjectStat, Result, STATUSES, Task, fmt_id};
 use crate::time::{DAY, now, start_of_day};
 use crate::ui;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
+    MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+use ratatui::layout::Rect;
 use rusqlite::Connection;
 use serde_json::Value;
+use std::io::stdout;
 use std::time::{Duration, Instant};
 
 const FLOW: [&str; 5] = ["backlog", "todo", "doing", "review", "done"]; // < and > step along this; blocked sits beside doing
@@ -65,9 +72,95 @@ const FOCUS: Duration = Duration::from_secs(25 * 60);
 pub struct Prompt {
     pub label: String,
     pub value: String,
+    /// where typing goes, in characters from the start
+    pub cursor: usize,
     pub confirm: bool,
     pub opened: Instant,
     pub action: Action,
+}
+
+impl Prompt {
+    fn byte(&self, at: usize) -> usize {
+        self.value.char_indices().nth(at).map_or(self.value.len(), |(b, _)| b)
+    }
+
+    /// Puts text in at the cursor and moves the cursor past it.
+    pub fn insert(&mut self, text: &str) {
+        let b = self.byte(self.cursor);
+        self.value.insert_str(b, text);
+        self.cursor += text.chars().count();
+    }
+
+    /// Cuts the characters in [from, to).
+    fn cut(&mut self, from: usize, to: usize) {
+        let (a, b) = (self.byte(from), self.byte(to));
+        self.value.replace_range(a..b, "");
+        self.cursor = from;
+    }
+
+    /// Cursor movement and deletion; false when the key isn't one of them.
+    fn edit(&mut self, k: &str) -> bool {
+        let n = self.value.chars().count();
+        let c = self.cursor.min(n);
+        match k {
+            "left" => self.cursor = c.saturating_sub(1),
+            "right" => self.cursor = (c + 1).min(n),
+            "home" => self.cursor = 0,
+            "end" => self.cursor = n,
+            "backspace" if c > 0 => self.cut(c - 1, c),
+            "delete" if c < n => self.cut(c, c + 1),
+            "ctrl-w" => {
+                // the word before the cursor, and the spaces after it
+                let chars: Vec<char> = self.value.chars().collect();
+                let mut from = c;
+                while from > 0 && chars[from - 1].is_whitespace() {
+                    from -= 1;
+                }
+                while from > 0 && !chars[from - 1].is_whitespace() {
+                    from -= 1;
+                }
+                self.cut(from, c);
+            }
+            "ctrl-u" => self.cut(0, n),
+            "backspace" | "delete" => {}
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Everything the task page shows, read when it opens and again with each refresh.
+pub struct TaskPage {
+    pub task: Task,
+    pub subtasks: Vec<Task>,
+    /// newest first: (when, event type, payload)
+    pub history: Vec<(i64, String, Value)>,
+    pub timing: bool,
+}
+
+pub fn load_page(db: &Connection, id: i64, now: i64) -> Result<TaskPage> {
+    let parent = id.to_string();
+    Ok(TaskPage {
+        task: board::get_task(db, id)?,
+        subtasks: board::list_tasks(db, &Filter { status: Some("all"), parent: Some(&parent), ..Default::default() }, now)?,
+        history: board::task_history(db, id, 30)?,
+        timing: board::running_timer(db)?.is_some_and(|r| r.1 == id),
+    })
+}
+
+/// How far the open screen is scrolled. Only one screen is open at a time, so one offset serves them all, and
+/// opening a screen starts it at the top. Drawing clamps `top` to the content and records how many rows fit.
+#[derive(Default, Clone, Copy)]
+pub struct Scroll {
+    pub top: usize,
+    pub height: usize,
+}
+
+/// What a mouse click on a spot of the board picks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Task(i64),
+    Column(usize),
 }
 
 pub struct State {
@@ -80,7 +173,11 @@ pub struct State {
     pub standup: Option<(Value, Value)>,
     pub report: Option<(Value, Instant)>,
     pub sprint_view: Option<(Value, Instant)>,
+    pub task_page: Option<TaskPage>,
     pub help: bool,
+    pub scroll: Scroll,
+    /// where each card, row and column was last drawn, for mouse clicks
+    pub hits: Vec<(Rect, Hit)>,
     pub msg: String,
     pub err: bool,
     pub quit: bool,
@@ -112,7 +209,10 @@ impl State {
             standup: None,
             report: None,
             sprint_view: None,
+            task_page: None,
             help: false,
+            scroll: Scroll::default(),
+            hits: vec![],
             msg: String::new(),
             err: false,
             quit: false,
@@ -267,7 +367,76 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
 }
 
 fn ask(s: &mut State, label: &str, value: &str, action: Action) {
-    s.prompt = Some(Prompt { label: label.into(), value: value.into(), confirm: false, opened: Instant::now(), action });
+    s.prompt = Some(Prompt { label: label.into(), value: value.into(), cursor: value.chars().count(), confirm: false, opened: Instant::now(), action });
+}
+
+/// True while a screen (help, stand-up, report, sprint or a task page) covers the board.
+pub fn screen_open(s: &State) -> bool {
+    s.help || s.standup.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
+}
+
+/// Keys on an open screen: scroll it, or close it with q or esc. Anything else does nothing, so a stray key
+/// can't close a long report you're reading.
+fn screen_key(s: &mut State, k: &str) {
+    let sc = &mut s.scroll;
+    let page = sc.height.saturating_sub(1).max(1);
+    match k {
+        "q" | "escape" => {
+            s.help = false;
+            s.standup = None;
+            s.report = None;
+            s.sprint_view = None;
+            s.task_page = None;
+        }
+        "up" | "k" => sc.top = sc.top.saturating_sub(1),
+        "down" | "j" => sc.top += 1,
+        "wheelup" => sc.top = sc.top.saturating_sub(3),
+        "wheeldown" => sc.top += 3,
+        "pageup" => sc.top = sc.top.saturating_sub(page),
+        "pagedown" | " " => sc.top += page,
+        "home" | "g" => sc.top = 0,
+        "end" | "G" => sc.top = usize::MAX / 2, // drawing clamps it to the last screenful
+        _ => {}
+    }
+}
+
+/// Pasted text goes into the open prompt at the cursor; it never submits. Only the description keeps line breaks.
+pub fn paste(s: &mut State, text: &str) {
+    let Some(p) = s.prompt.as_mut().filter(|p| !p.confirm) else { return };
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = matches!(p.action, Action::Description(_));
+    let clean: String = text
+        .chars()
+        .filter_map(|c| match c {
+            '\n' if lines => Some('\n'),
+            '\n' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    p.insert(&clean);
+}
+
+/// A left click: selects the card or list row under it, or the column. Ignored while a prompt or screen is up.
+pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
+    if s.prompt.is_some() || screen_open(s) {
+        return;
+    }
+    let spot = ratatui::layout::Position { x, y };
+    // cards are recorded after their column, so the last match is the most specific
+    let Some(&(_, hit)) = s.hits.iter().rev().find(|(r, _)| r.contains(spot)) else { return };
+    let Ok(b) = load_board(db, now) else { return };
+    let cols = shown(&b, s);
+    match hit {
+        Hit::Task(id) => {
+            s.sel = Some(id);
+            place(s, &cols, id);
+        }
+        Hit::Column(c) => {
+            s.col = c;
+            s.sel = at_cursor(s, &cols).map(|t| t.id);
+        }
+    }
 }
 
 fn change(s: &mut State, db: &Connection, id: i64, p: &Patch, what: &str, go: bool, now: i64) -> Result<()> {
@@ -292,11 +461,8 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
     s.err = false;
     let r = if s.prompt.is_some() {
         type_into(s, k, db, now)
-    } else if s.help || s.standup.is_some() || s.report.is_some() || s.sprint_view.is_some() {
-        s.help = false;
-        s.standup = None;
-        s.report = None;
-        s.sprint_view = None;
+    } else if screen_open(s) {
+        screen_key(s, k);
         Ok(())
     } else {
         board_key(s, k, db, now)
@@ -330,10 +496,8 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             let p = s.prompt.take().unwrap();
             submit(s, p.action, p.value.trim(), db, now)?;
         }
-        "backspace" => {
-            p.value.pop();
-        }
-        _ if k.chars().count() == 1 && k >= " " => p.value.push_str(k),
+        _ if p.edit(k) => {}
+        _ if k.chars().count() == 1 && k >= " " => p.insert(k),
         _ => {}
     }
     Ok(())
@@ -379,14 +543,20 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     let b = load_board(db, now)?;
     let cols = shown(&b, s);
     let t = selected(s, &cols);
+    s.scroll.top = 0; // no screen is open, so the next one starts at its top
     match k {
         "left" | "h" if !s.list => s.col = s.col.saturating_sub(1),
         "right" | "l" if !s.list => s.col = (s.col + 1).min(STATUSES.len() - 1),
-        "up" | "k" if s.list => s.list_row -= 1,
-        "down" | "j" if s.list => s.list_row += 1,
-        "up" | "k" => s.rows[s.col] -= 1,
-        "down" | "j" => s.rows[s.col] += 1,
+        "up" | "k" | "wheelup" if s.list => s.list_row -= 1,
+        "down" | "j" | "wheeldown" if s.list => s.list_row += 1,
+        "up" | "k" | "wheelup" => s.rows[s.col] -= 1,
+        "down" | "j" | "wheeldown" => s.rows[s.col] += 1,
         "tab" => s.list = !s.list,
+        "return" => {
+            if let Some(t) = &t {
+                s.task_page = Some(load_page(db, t.id, now)?);
+            }
+        }
         "q" => s.quit = true,
         "?" => s.help = true,
         "s" => s.standup = Some((board::facts(db, "last_workday", now)?, board::facts(db, "today", now)?)),
@@ -465,6 +635,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                     s.prompt = Some(Prompt {
                         label: format!("Delete {} {}?", fmt_id(t.id), t.title),
                         value: String::new(),
+                        cursor: 0,
                         confirm: true,
                         opened: Instant::now(),
                         action: Action::Delete(t.id),
@@ -477,19 +648,22 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             }
         }
     }
-    if matches!(k, "left" | "h" | "right" | "l" | "up" | "k" | "down" | "j") {
+    if matches!(k, "left" | "h" | "right" | "l" | "up" | "k" | "down" | "j" | "wheelup" | "wheeldown") {
         s.sel = at_cursor(s, &cols).map(|t| t.id); // the cursor moved: select what's under it now
     }
     Ok(())
 }
 
-fn key_name(e: &KeyEvent) -> String {
+/// The name press() understands for a key. Ctrl-w and ctrl-u only mean something in a prompt (delete a word,
+/// clear it), so they're passed through only while one is open.
+fn key_name(e: &KeyEvent, prompt: bool) -> String {
     let (ctrl, alt) = (e.modifiers.contains(KeyModifiers::CONTROL), e.modifiers.contains(KeyModifiers::ALT));
     match e.code {
         // caps lock on Windows sends ctrl-c as 'C'
         KeyCode::Char('c' | 'C') if ctrl && !alt => "\x03".into(),
         // Windows reports AltGr as ctrl+alt: those are typed characters like @ or €
         KeyCode::Char(c) if ctrl && alt => c.into(),
+        KeyCode::Char(c @ ('w' | 'u')) if ctrl && prompt => format!("ctrl-{c}"),
         // any other ctrl or alt letter would otherwise act as the plain key: ctrl-d marking a task done
         KeyCode::Char(_) if ctrl || alt => String::new(),
         KeyCode::Char(c) => c.into(),
@@ -497,12 +671,65 @@ fn key_name(e: &KeyEvent) -> String {
         KeyCode::Right => "right".into(),
         KeyCode::Up => "up".into(),
         KeyCode::Down => "down".into(),
+        KeyCode::Home => "home".into(),
+        KeyCode::End => "end".into(),
+        KeyCode::PageUp => "pageup".into(),
+        KeyCode::PageDown => "pagedown".into(),
         KeyCode::Enter => "return".into(),
         KeyCode::Esc => "escape".into(),
         KeyCode::Backspace => "backspace".into(),
+        KeyCode::Delete => "delete".into(),
         KeyCode::Tab => "tab".into(),
         _ => String::new(),
     }
+}
+
+/// The terminal modes the board turns on, so that exactly those are turned off again: on quit, on an error,
+/// and when setup fails partway (T-14). A panic restores everything through the hook set in main.
+#[derive(Default)]
+struct Modes {
+    raw: bool,
+    alt: bool,
+    paste: bool,
+    mouse: bool,
+}
+
+impl Modes {
+    fn enable(&mut self, mouse: bool) -> std::io::Result<()> {
+        enable_raw_mode()?;
+        self.raw = true;
+        execute!(stdout(), EnterAlternateScreen)?;
+        self.alt = true;
+        // the legacy Windows console can't do bracketed paste; there a paste arrives as plain keys
+        self.paste = execute!(stdout(), EnableBracketedPaste).is_ok();
+        if mouse {
+            execute!(stdout(), EnableMouseCapture)?;
+            self.mouse = true;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Modes {
+    fn drop(&mut self) {
+        if self.mouse {
+            let _ = execute!(stdout(), DisableMouseCapture);
+        }
+        if self.paste {
+            let _ = execute!(stdout(), DisableBracketedPaste);
+        }
+        if self.alt {
+            let _ = execute!(stdout(), LeaveAlternateScreen);
+        }
+        if self.raw {
+            let _ = disable_raw_mode();
+        }
+    }
+}
+
+/// HUDDLE_NO_MOUSE=1 leaves the mouse to the terminal, so text can be selected and copied as usual.
+fn mouse_wanted() -> bool {
+    std::env::var_os("HUDDLE_NO_MOUSE").is_none_or(|v| v.is_empty() || v == "0")
 }
 
 pub fn main() -> Result<()> {
@@ -510,9 +737,19 @@ pub fn main() -> Result<()> {
     let db = board::open_db(&file)?;
     let mut s = State::new();
     s.intro = Some(Instant::now());
-    let mut term = ratatui::try_init()?; // raw mode + alternate screen, restored on panic too
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // put the terminal back before the message prints, or it lands on the alternate screen in raw mode
+        let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        hook(info);
+    }));
+    let mut modes = Modes::default();
+    modes.enable(mouse_wanted())?; // on failure, dropping `modes` undoes what got turned on
+    let mut term = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(stdout()))?;
+    term.clear()?;
     let out = run(&mut term, &db, &mut s, &file);
-    ratatui::restore();
+    drop(modes);
     out
 }
 
@@ -522,6 +759,10 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
     while !s.quit {
         if loaded.elapsed() >= REFRESH {
             b = load_board(db, now())?;
+            // the task page follows changes too; if the task can't be read for a moment it stays as it was
+            if let Some(Ok(p)) = s.task_page.as_ref().map(|p| load_page(db, p.task.id, now())) {
+                s.task_page = Some(p);
+            }
             loaded = Instant::now();
         }
         let t = Instant::now();
@@ -531,16 +772,24 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
         if !event::poll(ui::next_frame(s, t).min(REFRESH.saturating_sub(loaded.elapsed())))? {
             continue;
         }
-        if let Event::Key(e) = event::read()? {
-            if e.kind == KeyEventKind::Release {
-                continue;
+        match event::read()? {
+            Event::Key(e) if e.kind != KeyEventKind::Release => {
+                if s.intro.take().is_none() {
+                    press(s, &key_name(&e, s.prompt.is_some()), db, now()); // any key skips the intro instead
+                }
             }
-            if s.intro.take().is_none() {
-                press(s, &key_name(&e), db, now()); // any key skips the intro instead
-            }
-            b = load_board(db, now())?;
-            loaded = Instant::now();
+            Event::Paste(text) if s.intro.is_none() => paste(s, &text),
+            Event::Mouse(m) if s.intro.is_none() => match m.kind {
+                MouseEventKind::ScrollUp => press(s, "wheelup", db, now()),
+                MouseEventKind::ScrollDown => press(s, "wheeldown", db, now()),
+                MouseEventKind::Down(MouseButton::Left) => click(s, m.column, m.row, db, now()),
+                _ => continue, // moves and drags: nothing changed, so no reload or redraw
+            },
+            Event::Resize(..) => {}
+            _ => continue,
         }
+        b = load_board(db, now())?;
+        loaded = Instant::now();
     }
     Ok(())
 }
@@ -560,7 +809,9 @@ mod tests {
         text.chars().map(String::from).collect()
     }
     fn screen(s: &mut State, b: &Board, now: i64) -> Vec<String> {
-        let (w, h) = (120, 32);
+        sized(s, b, now, 120, 32)
+    }
+    fn sized(s: &mut State, b: &Board, now: i64, w: u16, h: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| ui::draw(f, s, b, &ui::View { now, t: Instant::now(), file: "" })).unwrap();
         let buf = term.backend().buffer();
@@ -685,7 +936,7 @@ mod tests {
 
     #[test]
     fn ctrl_and_alt_letters_do_nothing_but_ctrl_c_quits() {
-        let key = |c, m| key_name(&KeyEvent::new(KeyCode::Char(c), m));
+        let key = |c, m| key_name(&KeyEvent::new(KeyCode::Char(c), m), false);
         assert_eq!(key('d', KeyModifiers::CONTROL), "");
         assert_eq!(key('x', KeyModifiers::ALT), "");
         assert_eq!(key('c', KeyModifiers::CONTROL), "\x03");
@@ -815,8 +1066,10 @@ mod tests {
         let b = load_board(&db, now()).unwrap();
         keys(&mut s, &db, &["?"]);
         assert!(has(&screen(&mut s, &b, now()), "raise the priority"));
-        keys(&mut s, &db, &["s"]); // any key closes help, and does nothing else
-        assert!(!s.help && s.standup.is_none());
+        keys(&mut s, &db, &["s"]); // other keys leave help open, and do nothing else
+        assert!(s.help && s.standup.is_none());
+        keys(&mut s, &db, &["q"]);
+        assert!(!s.help && !s.quit);
         keys(&mut s, &db, &["s"]);
         assert!(has(&screen(&mut s, &b, now()), "Blockers"));
         keys(&mut s, &db, &["q", "r"]);
@@ -826,5 +1079,210 @@ mod tests {
         assert!(s.standup.is_none() && s.report.is_none() && !s.quit);
         keys(&mut s, &db, &["q"]);
         assert!(s.quit);
+    }
+
+    fn add_in(db: &Connection, title: &str, status: &str) -> Task {
+        board::add_task(db, &NewTask { title, status: Some(status), ..Default::default() }, now()).unwrap()
+    }
+    fn board_now(db: &Connection) -> Board {
+        load_board(db, now()).unwrap()
+    }
+
+    #[test]
+    fn screens_scroll_and_close_only_on_q_or_esc() {
+        let db = board::open_db(":memory:").unwrap();
+        for i in 0..30 {
+            add_in(&db, &format!("Task {i:02}"), "doing");
+        }
+        let mut s = State::new();
+        keys(&mut s, &db, &["s"]);
+        let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
+        assert!(has(&lines, "more") && !has(&lines, "Blockers"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["j", "down"]);
+        assert_eq!(s.scroll.top, 2);
+        keys(&mut s, &db, &["x", "d", "a", "return", "tab"]); // none of these close it or touch the board
+        assert!(s.standup.is_some() && s.prompt.is_none() && !s.list);
+        assert_eq!(board::list_tasks(&db, &Filter { status: Some("doing"), ..Default::default() }, now()).unwrap().len(), 30);
+        keys(&mut s, &db, &["G"]);
+        let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
+        assert!(has(&lines, "Blockers") && !has(&lines, "more"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["pageup", "home"]);
+        assert_eq!(s.scroll.top, 0);
+        keys(&mut s, &db, &["wheeldown"]);
+        assert_eq!(s.scroll.top, 3);
+        keys(&mut s, &db, &["escape"]);
+        assert!(s.standup.is_none() && !s.quit);
+        keys(&mut s, &db, &["s"]); // opens at the top again
+        assert_eq!(s.scroll.top, 0);
+    }
+
+    #[test]
+    fn help_scrolls_at_80_by_24() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["?"]);
+        let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
+        assert!(has(&lines, "pick a task") && has(&lines, "more") && !has(&lines, "the wheel scrolls"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["end"]);
+        let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
+        assert!(has(&lines, "the wheel scrolls"), "{}", lines.join("\n"));
+    }
+
+    /// Every title from 0 to n-1 shows on some screenful between the top and the end.
+    fn all_seen(s: &mut State, db: &Connection, n: usize) -> bool {
+        let mut seen = String::new();
+        let first = sized(s, &board_now(db), now(), 80, 24).join("\n");
+        assert!(first.contains("more"), "{first}");
+        seen.push_str(&first);
+        for _ in 0..n {
+            keys(s, db, &["j"]);
+            seen.push_str(&sized(s, &board_now(db), now(), 80, 24).join("\n"));
+        }
+        (0..n).all(|i| seen.contains(&format!("Task {i:02}")))
+    }
+
+    #[test]
+    fn report_and_sprint_lists_scroll_instead_of_cutting() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_sprint(&db, "Sprint 1", None, None, None, None, now()).unwrap();
+        for i in 0..20 {
+            board::add_task(&db, &NewTask { title: &format!("Task {i:02}"), status: Some("doing"), sprint: Some("current"), ..Default::default() }, now()).unwrap();
+        }
+        let mut s = State::new();
+        keys(&mut s, &db, &["r"]);
+        assert!(all_seen(&mut s, &db, 20), "sitting still lost some tasks");
+        keys(&mut s, &db, &["q", "S"]);
+        assert!(all_seen(&mut s, &db, 20), "still open lost some tasks");
+    }
+
+    #[test]
+    fn enter_opens_the_whole_task() {
+        let db = board::open_db(":memory:").unwrap();
+        let t = add_in(&db, "Ship it", "todo");
+        let long = (1..=30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        board::update_task(&db, "1", &Patch { description: Some(&long), ..Default::default() }, now()).unwrap();
+        board::add_task(&db, &NewTask { title: "Write notes", parent: Some("1"), ..Default::default() }, now()).unwrap();
+        board::start_timer(&db, "1", now()).unwrap(); // todo → doing
+        let mut s = State::new(); // doing
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "enter shows all"), "the detail panel says it's cut: {}", lines.join("\n"));
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(s.task_page.as_ref().map(|p| p.task.id), Some(t.id));
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "line 1") && has(&lines, "line 25"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["d", "G"]); // d doesn't mark it done from the page
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
+        let lines = screen(&mut s, &board_now(&db), now());
+        for text in ["Subtasks 0/1", "#2 Write notes", "timer running", "History", "moved todo → doing", "changed description", "added to todo"] {
+            assert!(has(&lines, text), "{text}: {}", lines.join("\n"));
+        }
+        keys(&mut s, &db, &["escape"]);
+        assert!(s.task_page.is_none() && !s.quit);
+    }
+
+    #[test]
+    fn projects_panel_says_what_it_cuts() {
+        let db = board::open_db(":memory:").unwrap();
+        for i in 0..12 {
+            board::add_project(&db, &format!("proj{i:02}"), &format!("/tmp/p{i}"), false).unwrap();
+        }
+        let lines = screen(&mut State::new(), &board_now(&db), now());
+        assert!(has(&lines, "proj00") && has(&lines, "↓ 5 more"), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn narrow_screens_fold_columns_but_keep_the_selected_one() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Write the docs", "doing");
+        add_in(&db, "Plan the week", "todo");
+        add_in(&db, "Someday maybe", "backlog");
+        let mut s = State::new(); // doing
+        for (w, h) in [(80, 24), (60, 20)] {
+            let lines = sized(&mut s, &board_now(&db), now(), w, h);
+            assert!(has(&lines, "Write the") && has(&lines, "Plan the") && has(&lines, "doing"), "{w}x{h}\n{}", lines.join("\n"));
+            assert!(!has(&lines, "Someday"), "backlog folds to its count: {}", lines.join("\n"));
+        }
+        keys(&mut s, &db, &["right"]); // review is empty, but selected, so it opens up
+        let lines = sized(&mut s, &board_now(&db), now(), 60, 20);
+        assert!(has(&lines, "review 0"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["left", "left", "left"]); // backlog
+        let lines = sized(&mut s, &board_now(&db), now(), 60, 20);
+        assert!(has(&lines, "Someda"), "{}", lines.join("\n"));
+        let lines = sized(&mut s, &board_now(&db), now(), 120, 32);
+        assert!(has(&lines, "review") && has(&lines, "blocked"), "wide screens show every column");
+    }
+
+    #[test]
+    fn prompts_edit_at_the_cursor() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Write docs", "doing");
+        let mut s = State::new();
+        let value = |s: &State| s.prompt.as_ref().map(|p| p.value.clone()).unwrap_or_default();
+        keys(&mut s, &db, &["e", "home", "right", "right", "right", "right", "right", "right", "t", "h", "e", " "]);
+        assert_eq!(value(&s), "Write the docs");
+        keys(&mut s, &db, &["end", "ctrl-w"]);
+        assert_eq!(value(&s), "Write the ");
+        keys(&mut s, &db, &["home", "delete", "W", "left", "backspace", "end", "left", "backspace"]);
+        assert_eq!(value(&s), "Write th ");
+        keys(&mut s, &db, &["ctrl-u", "D", "o", "n", "e", "return"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().title, "Done");
+    }
+
+    #[test]
+    fn paste_never_submits_and_descriptions_keep_lines() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["a"]);
+        paste(&mut s, "one\ntwo");
+        assert_eq!(s.prompt.as_ref().map(|p| p.value.as_str()), Some("one two"));
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(task(&db).title, "one two");
+        keys(&mut s, &db, &["E"]);
+        paste(&mut s, "line1\r\nline2\twith a tab");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "❯ line1") && has(&lines, "line2 with a tab"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(task(&db).description, "line1\nline2 with a tab");
+        paste(&mut s, "x"); // no prompt: ignored
+        assert!(s.prompt.is_none());
+    }
+
+    #[test]
+    fn prompt_keys_pass_through_only_in_a_prompt() {
+        let key = |code, m, prompt| key_name(&KeyEvent::new(code, m), prompt);
+        assert_eq!(key(KeyCode::Char('w'), KeyModifiers::CONTROL, true), "ctrl-w");
+        assert_eq!(key(KeyCode::Char('u'), KeyModifiers::CONTROL, true), "ctrl-u");
+        assert_eq!(key(KeyCode::Char('u'), KeyModifiers::CONTROL, false), "");
+        assert_eq!(key(KeyCode::Char('d'), KeyModifiers::CONTROL, true), "");
+        for (code, name) in [(KeyCode::Delete, "delete"), (KeyCode::Home, "home"), (KeyCode::End, "end"), (KeyCode::PageUp, "pageup"), (KeyCode::PageDown, "pagedown")] {
+            assert_eq!(key(code, KeyModifiers::NONE, false), name);
+        }
+    }
+
+    #[test]
+    fn a_click_picks_the_card_or_column_under_it() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "A", "doing");
+        add_in(&db, "B", "doing");
+        add_in(&db, "C", "todo");
+        let mut s = State::new();
+        screen(&mut s, &board_now(&db), now());
+        let spot = |s: &State, hit| s.hits.iter().find(|(_, h)| *h == hit).map(|(r, _)| (r.x + 1, r.y)).unwrap();
+        let (x, y) = spot(&s, Hit::Task(2));
+        click(&mut s, x, y, &db, now());
+        keys(&mut s, &db, &["d"]);
+        assert_eq!(board::get_task(&db, 2).unwrap().status, "done");
+        screen(&mut s, &board_now(&db), now());
+        let (x, y) = spot(&s, Hit::Column(0));
+        click(&mut s, x, y + 5, &db, now()); // the empty backlog column
+        assert_eq!(s.col, 0);
+        keys(&mut s, &db, &["tab"]);
+        screen(&mut s, &board_now(&db), now());
+        let (x, y) = spot(&s, Hit::Task(3));
+        click(&mut s, x, y, &db, now());
+        assert_eq!(s.sel, Some(3));
+        keys(&mut s, &db, &["?"]);
+        click(&mut s, x, y - 1, &db, now()); // ignored under a screen
+        assert_eq!(s.sel, Some(3));
     }
 }

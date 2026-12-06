@@ -1,6 +1,6 @@
 # Functional requirements
 
-huddle 0.7.0 meets 32 of the 55 functional requirements below in full and 12 in part; 11 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets 38 of the 55 functional requirements below in full and 7 in part; 10 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
@@ -15,9 +15,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Facts and reports](#facts-and-reports) | 2 | 0 | 1 |
 | [MCP server](#mcp-server) | 4 | 0 | 1 |
 | [CLI](#cli) | 4 | 0 | 0 |
-| [Terminal board](#terminal-board) | 3 | 4 | 1 |
+| [Terminal board](#terminal-board) | 6 | 2 | 0 |
 | [Hooks](#hooks) | 1 | 0 | 1 |
-| **Total** | **35** | **9** | **11** |
+| **Total** | **38** | **7** | **10** |
 
 ## Tasks
 
@@ -116,13 +116,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TUI-1 | Show one column per status with a card per task (priority, id, title, due date coloured by urgency, blocker, points, subtasks, time, repeat, project, tags); done shows only today's | Done | `ui.rs:222` |
 | FR-TUI-2 | Edit from the keyboard: move, done, block and unblock, add, title, description, project, due, points, tags, priority, delete with confirmation, one-step undo. **Gap:** priority only goes up | Partial | `tui.rs:321` |
 | FR-TUI-3 | Filter by text as you type and by project; switch to a single list view | Done | `tui.rs:140` |
-| FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24. **Gap:** long descriptions and more than ~7 projects are cut | Partial | `ui.rs:344` |
-| FR-TUI-5 | Open stand-up, report, sprint and help screens. **Gap:** they can't scroll and any key closes them, so long content is cut | Partial | `tui.rs:246` |
+| FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24; a panel that can't fit everything says how much more there is ("↓ 3 more") | Done | `ui.rs:441` |
+| FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:380`, `ui.rs:565` |
 | FR-TUI-6 | Run a 25-minute focus timer on the selected task that records its time. **Gap:** timers started elsewhere don't show | Partial | `tui.rs:385` |
 | FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear | Done | `tui.rs:437` |
-| FR-TUI-8 | Offer a full task page, mouse support, and multi-line input that is safe to paste into | Planned | — |
+| FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, history); fold columns on screens under 90 columns; edit prompts at a cursor (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:141`, `tui.rs:404`, `ui.rs:274` |
 
-### Terminal board keys (0.7.0)
+### Terminal board keys
 
 | Key | Action | Key | Action |
 |---|---|---|---|
@@ -136,6 +136,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | `tab` | columns ↔ list | `esc` | clear filters |
 | `f` | 25-minute focus, or stop it | `s` / `r` / `S` | stand-up / report / sprint |
 | `?` | help | `q`, ctrl-c | quit |
+| `enter` | open the task page | click, wheel | pick a task, scroll |
+| On a screen: j k, ↑ ↓, PgUp PgDn | scroll | g G, Home End | top or end; `q` or `esc` closes |
+| In a prompt: ← →, Home End | move the cursor | Delete, ctrl-w, ctrl-u | delete a character, a word, everything |
 
 ## Hooks
 
