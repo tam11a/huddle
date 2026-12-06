@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle 0.7.0 meets 17 of 32 quality requirements in full and 8 in part; 7 are planned. Its strongest qualities are privacy and data safety. Its weakest are packaging, usability on small terminals, and CI. The performance targets are proposed and have not been measured.
+huddle 0.7.0 meets 18 of 32 quality requirements in full and 9 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest are packaging and usability on small terminals. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -12,10 +12,10 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Portability](#portability) | 1 | 1 | 1 |
 | [Usability](#usability) | 1 | 1 | 1 |
 | [Accessibility](#accessibility) | 1 | 1 | 1 |
-| [Maintainability](#maintainability) | 2 | 0 | 2 |
+| [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 2 | 1 | 0 |
-| **Total** | **17** | **8** | **7** |
+| **Total** | **18** | **9** | **5** |
 
 ## Privacy
 
@@ -75,8 +75,8 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | NFR-MAINT-1 | Keep every rule in `src/board.rs`; CLI, MCP, terminal board and hooks only call it | Done | Code review |
 | NFR-MAINT-2 | Test board logic, argument parsing, MCP handling, hooks and terminal rendering, plus end-to-end tests of the binary | Done | Unit tests in each module; `tests/cli.rs` |
-| NFR-MAINT-3 | Run tests, clippy and rustfmt in CI on all three operating systems | Planned | No `.github/workflows` yet |
-| NFR-MAINT-4 | Keep the version in one place | Planned | Set by hand in `Cargo.toml`, `Cargo.lock` and `.claude-plugin/plugin.json` |
+| NFR-MAINT-3 | Run tests, clippy and rustfmt in CI on all three operating systems | Done | `.github/workflows/ci.yml` |
+| NFR-MAINT-4 | Keep the version in one place. **Gap:** still set by hand in `Cargo.toml`, `Cargo.lock` and `.claude-plugin/plugin.json`; CI fails if `plugin.json` differs from `Cargo.toml` | Partial | `.github/workflows/ci.yml` job `versions` |
 
 ## Security
 

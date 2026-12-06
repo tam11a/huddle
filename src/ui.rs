@@ -6,8 +6,8 @@ use crate::tui::{Action, Board, PRIORITY, Prompt, State, listed, selected, shown
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
 use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Bar, BarChart, BarGroup, Block, BorderType, Chart, Clear, Dataset, Gauge, GraphType, Padding, Paragraph, Wrap};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -86,7 +86,13 @@ fn progress(t: Instant, since: Instant, span: Duration) -> f64 {
 }
 
 fn clip(s: &str, w: usize) -> String {
-    if s.chars().count() <= w { s.into() } else if w == 0 { String::new() } else { s.chars().take(w - 1).chain(['…']).collect() }
+    if s.chars().count() <= w {
+        s.into()
+    } else if w == 0 {
+        String::new()
+    } else {
+        s.chars().take(w - 1).chain(['…']).collect()
+    }
 }
 
 fn panel(title: String, color: Rgb) -> Block<'static> {
@@ -108,7 +114,15 @@ pub fn next_frame(s: &State, t: Instant) -> Duration {
         || s.report.as_ref().is_some_and(|(_, at)| progress(t, *at, REPORT) < 1.0)
         || s.sprint_view.as_ref().is_some_and(|(_, at)| progress(t, *at, REPORT) < 1.0)
         || s.prompt.as_ref().is_some_and(|p| progress(t, p.opened, POP) < 1.0);
-    if moving { FRAME } else if s.prompt.is_some() { Duration::from_millis(530) } else if s.focus.is_some() { Duration::from_secs(1) } else { Duration::from_secs(60) }
+    if moving {
+        FRAME
+    } else if s.prompt.is_some() {
+        Duration::from_millis(530)
+    } else if s.focus.is_some() {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(60)
+    }
 }
 
 pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
@@ -168,7 +182,9 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let (done, doing) = (b.cols[5].len(), b.cols[2].len());
     let live = if next_frame(s, v.t) == FRAME { SPIN[(v.t.saturating_duration_since(s.started).as_millis() / 80 % 10) as usize] } else { "●" };
 
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(fg(SUBTLE))
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(SUBTLE))
         .title_top(Line::from([vec![Span::raw(" ")], gradient("◆ huddle", PINK, BLUE), vec![Span::raw(" ")]].concat()))
         .title_top(Line::from(vec![Span::styled(format!(" {live} live "), fg(GREEN)), Span::styled(format!("· {} ", fmt_when(v.now)), fg(DIM))]).right_aligned());
     let mut filters = vec![];
@@ -182,7 +198,9 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     if s.list {
         filters.push(Span::styled(" list view ", bold(BLUE)));
     }
-    let block = if filters.is_empty() { block } else {
+    let block = if filters.is_empty() {
+        block
+    } else {
         filters.push(Span::styled("esc clears ", fg(DIM)));
         block.title_bottom(Line::from(filters).right_aligned())
     };
@@ -191,28 +209,49 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
 
     let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).spacing(2).areas(inner);
     let tone = |n: usize, color| if n > 0 { color } else { DIM };
-    f.render_widget(Paragraph::new(Line::from(vec![
-        Span::styled(format!(" {} open", open.len()), bold(TEXT)),
-        Span::styled("   ● ", fg(tone(overdue, RED))),
-        Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED))),
-        Span::styled("   ● ", fg(tone(due, YELLOW))),
-        Span::styled(format!("{due} due today"), fg(tone(due, YELLOW))),
-        Span::styled("   ✔ ", fg(tone(done, GREEN))),
-        Span::styled(format!("{done} done today"), fg(tone(done, GREEN))),
-        Span::styled(b.sprints.first().map(|sp| format!("   ◆ {} {}/{} {} · {}d left", sp["name"].as_str().unwrap_or(""),
-            sp["done"], sp["scope"], sp["unit"].as_str().unwrap_or(""), sp["days_left"])).unwrap_or_default(), bold(MAUVE)),
-        Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(SUBTLE)),
-    ])), left);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {} open", open.len()), bold(TEXT)),
+            Span::styled("   ● ", fg(tone(overdue, RED))),
+            Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED))),
+            Span::styled("   ● ", fg(tone(due, YELLOW))),
+            Span::styled(format!("{due} due today"), fg(tone(due, YELLOW))),
+            Span::styled("   ✔ ", fg(tone(done, GREEN))),
+            Span::styled(format!("{done} done today"), fg(tone(done, GREEN))),
+            Span::styled(
+                b.sprints
+                    .first()
+                    .map(|sp| {
+                        format!(
+                            "   ◆ {} {}/{} {} · {}d left",
+                            sp["name"].as_str().unwrap_or(""),
+                            sp["done"],
+                            sp["scope"],
+                            sp["unit"].as_str().unwrap_or(""),
+                            sp["days_left"]
+                        )
+                    })
+                    .unwrap_or_default(),
+                bold(MAUVE),
+            ),
+            Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(SUBTLE)),
+        ])),
+        left,
+    );
     let gauge = match &s.focus {
         Some(fo) => {
             let gone = v.t.saturating_duration_since(fo.started).min(fo.length);
             let left = (fo.length - gone).as_secs();
             let ring = ["○", "◔", "◑", "◕", "●"][(progress(v.t, fo.started, fo.length) * 4.0) as usize];
-            Gauge::default().ratio(progress(v.t, fo.started, fo.length)).use_unicode(true)
+            Gauge::default()
+                .ratio(progress(v.t, fo.started, fo.length))
+                .use_unicode(true)
                 .label(format!("{ring} {:02}:{:02} focus {}", left / 60, left % 60, fmt_id(fo.id)))
                 .gauge_style(Style::new().fg(c(PEACH)).bg(c(SURFACE)))
         }
-        None => Gauge::default().ratio(s.gauge.clamp(0.0, 1.0)).use_unicode(true)
+        None => Gauge::default()
+            .ratio(s.gauge.clamp(0.0, 1.0))
+            .use_unicode(true)
             .label(format!("today {done}/{}", done + doing))
             .gauge_style(Style::new().fg(c(GREEN)).bg(c(SURFACE))),
     };
@@ -225,13 +264,11 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
     let areas = Layout::horizontal([Constraint::Ratio(1, 6); 6]).split(area);
     for (i, col) in cols.iter().enumerate() {
         let (on, color) = (i == s.col, COLUMN[i]);
-        let mut block = Block::bordered().border_type(BorderType::Rounded)
-            .border_style(if on { bold(color) } else { fg(SUBTLE) })
-            .title_top(Line::from(vec![
-                Span::styled(" ● ", fg(color)),
-                Span::styled(STATUSES[i], if on { bold(color) } else { fg(TEXT) }),
-                Span::styled(format!(" {} ", col.len()), fg(DIM)),
-            ]));
+        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
+            Span::styled(" ● ", fg(color)),
+            Span::styled(STATUSES[i], if on { bold(color) } else { fg(TEXT) }),
+            Span::styled(format!(" {} ", col.len()), fg(DIM)),
+        ]));
         let inner = block.inner(areas[i]);
         let fits = (inner.height / 2).max(1) as usize;
         let top = if on { (s.rows[i] as usize + 1).saturating_sub(fits) } else { 0 };
@@ -252,7 +289,10 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a card needs the task, its colour, selection, flash state and clock, and the width; a struct for one call site adds noise"
+)]
 fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now: Instant, today: i64, tomorrow: i64, w: usize) -> Paragraph<'static> {
     let rest = if selected { SURFACE } else { BASE };
     let bg = match flash {
@@ -262,7 +302,13 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
     let bar = Span::styled(if selected { "▌" } else { " " }, fg(color));
     let id = fmt_id(t.id);
     let done = t.status == "done";
-    let title_style = if done { fg(DIM).add_modifier(Modifier::CROSSED_OUT) } else if selected { bold(TEXT) } else { fg(TEXT) };
+    let title_style = if done {
+        fg(DIM).add_modifier(Modifier::CROSSED_OUT)
+    } else if selected {
+        bold(TEXT)
+    } else {
+        fg(TEXT)
+    };
     let first = Line::from(vec![
         bar.clone(),
         Span::styled(if done { "✔ " } else { "● " }, fg(if done { GREEN } else { PRIO[t.priority as usize] })),
@@ -271,7 +317,13 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
     ]);
     let mut meta = vec![bar, Span::raw("  ")];
     if let Some(d) = t.due_at {
-        let (label, tone) = if d < today { (fmt_day(d), RED) } else if d < tomorrow { (format!("today {}", fmt_hm(d)), YELLOW) } else { (fmt_day(d), DIM) };
+        let (label, tone) = if d < today {
+            (fmt_day(d), RED)
+        } else if d < tomorrow {
+            (format!("today {}", fmt_hm(d)), YELLOW)
+        } else {
+            (fmt_day(d), DIM)
+        };
         meta.push(Span::styled(format!("◷ {label}  "), fg(if done { DIM } else { tone })));
     }
     if let Some(r) = t.blocked_reason.as_ref().filter(|r| !r.is_empty()) {
@@ -308,7 +360,9 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let all = listed(cols);
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(bold(BLUE))
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(bold(BLUE))
         .title_top(Line::from(vec![Span::styled(" ≡ all tasks ", bold(BLUE)), Span::styled(format!("{} ", all.len()), fg(DIM))]));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -320,7 +374,15 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
         let on = sel == Some(t.id);
         let i = STATUSES.iter().position(|x| *x == t.status).unwrap_or(0);
         let due = t.due_at.map(|d| {
-            let tone = if t.status == "done" { DIM } else if d < today { RED } else if d < tomorrow { YELLOW } else { DIM };
+            let tone = if t.status == "done" {
+                DIM
+            } else if d < today {
+                RED
+            } else if d < tomorrow {
+                YELLOW
+            } else {
+                DIM
+            };
             Span::styled(fmt_when(d), fg(tone))
         });
         let mut spans = vec![
@@ -404,16 +466,22 @@ fn chart_panel(f: &mut Frame, area: Rect, grow: f64, b: &Board, now: i64) {
     let gap = 1;
     let width = ((area.width.saturating_sub(2) as usize + gap) / n).saturating_sub(gap).max(1) as u16;
     let days = last_days(n, now);
-    let bars: Vec<Bar> = b.per_day.iter().zip(&days).enumerate().map(|(i, (&d, &day))| {
-        let tone = mix(TEAL, GREEN, i as f64 / (n - 1).max(1) as f64);
-        let label: String = fmt_day(day).chars().take(if width >= 2 { 2 } else { 1 }).collect();
-        Bar::default()
-            .value((d as f64 * grow).round() as u64)
-            .text_value(if d > 0 && width >= 2 { d.to_string() } else { String::new() })
-            .label(Line::styled(label, fg(if i == n - 1 { TEXT } else { DIM })))
-            .style(fg(tone))
-            .value_style(Style::new().fg(c(BASE)).bg(c(tone)).add_modifier(Modifier::BOLD))
-    }).collect();
+    let bars: Vec<Bar> = b
+        .per_day
+        .iter()
+        .zip(&days)
+        .enumerate()
+        .map(|(i, (&d, &day))| {
+            let tone = mix(TEAL, GREEN, i as f64 / (n - 1).max(1) as f64);
+            let label: String = fmt_day(day).chars().take(if width >= 2 { 2 } else { 1 }).collect();
+            Bar::default()
+                .value((d as f64 * grow).round() as u64)
+                .text_value(if d > 0 && width >= 2 { d.to_string() } else { String::new() })
+                .label(Line::styled(label, fg(if i == n - 1 { TEXT } else { DIM })))
+                .style(fg(tone))
+                .value_style(Style::new().fg(c(BASE)).bg(c(tone)).add_modifier(Modifier::BOLD))
+        })
+        .collect();
     let chart = BarChart::default()
         .block(panel(format!(" done · last {n} days · {total} "), GREEN))
         .data(BarGroup::default().bars(&bars))
@@ -431,21 +499,40 @@ fn project_panel(f: &mut Frame, area: Rect, b: &Board) {
     }
     let most = b.projects.iter().map(|p| p.open).max().unwrap_or(0).max(1);
     let name_w = b.projects.iter().map(|p| p.slug.chars().count()).max().unwrap_or(0).min(12);
-    let lines: Vec<Line> = b.projects.iter().map(|p| {
-        let filled = ((p.open as f64 / most as f64) * 6.0).ceil() as usize;
-        Line::from(vec![
-            Span::styled(format!("{:<name_w$} ", clip(&p.slug, name_w)), fg(TEAL)),
-            Span::styled("▰".repeat(filled), fg(BLUE)),
-            Span::styled("▱".repeat(6 - filled), fg(SUBTLE)),
-            Span::styled(format!(" {} open", p.open), fg(TEXT)),
-            Span::styled(format!(" · {} done", p.done), fg(GREEN)),
-        ])
-    }).collect();
+    let lines: Vec<Line> = b
+        .projects
+        .iter()
+        .map(|p| {
+            let filled = ((p.open as f64 / most as f64) * 6.0).ceil() as usize;
+            Line::from(vec![
+                Span::styled(format!("{:<name_w$} ", clip(&p.slug, name_w)), fg(TEAL)),
+                Span::styled("▰".repeat(filled), fg(BLUE)),
+                Span::styled("▱".repeat(6 - filled), fg(SUBTLE)),
+                Span::styled(format!(" {} open", p.open), fg(TEXT)),
+                Span::styled(format!(" · {} done", p.done), fg(GREEN)),
+            ])
+        })
+        .collect();
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
-    let keys = [("?", "help"), ("←→↑↓", "pick"), ("< >", "move"), ("d", "done"), ("b", "block"), ("a", "add"), ("/", "search"), ("tab", "list"), ("f", "focus"), ("u", "undo"), ("s", "stand-up"), ("r", "report"), ("S", "sprint"), ("q", "quit")];
+    let keys = [
+        ("?", "help"),
+        ("←→↑↓", "pick"),
+        ("< >", "move"),
+        ("d", "done"),
+        ("b", "block"),
+        ("a", "add"),
+        ("/", "search"),
+        ("tab", "list"),
+        ("f", "focus"),
+        ("u", "undo"),
+        ("s", "stand-up"),
+        ("r", "report"),
+        ("S", "sprint"),
+        ("q", "quit"),
+    ];
     let hints: Vec<Span> = keys.iter().flat_map(|(k, d)| [Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]).collect();
     let age = progress(t, s.toast, TOAST);
     let toast = if s.msg.is_empty() || age >= 1.0 { String::new() } else { format!(" {} {} ", if s.err { "✖" } else { "✔" }, s.msg) };
@@ -463,7 +550,9 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
 
 fn overlay(f: &mut Frame, area: Rect, title: &str, hint: &str, color: Rgb) -> (Rect, Block<'static>) {
     f.render_widget(Clear, area);
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(bold(color))
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(bold(color))
         .title_top(Span::styled(format!(" {title} "), bold(color)))
         .title_bottom(Line::from(Span::styled(format!(" {hint} "), fg(DIM))).right_aligned())
         .style(Style::new().bg(c(BASE)))
@@ -486,7 +575,7 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
         let room = r.width.saturating_sub(10) as usize;
         let n = p.value.chars().count();
         let tail: String = p.value.chars().skip(n.saturating_sub(room)).collect();
-        let blink = (t.saturating_duration_since(p.opened).as_millis() / 530) % 2 == 0;
+        let blink = (t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
         vec![Line::from(vec![Span::styled("❯ ", bold(color)), Span::styled(tail, fg(TEXT)), Span::styled(if blink { "▎" } else { " " }, fg(color))])]
     };
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), r);
@@ -610,27 +699,48 @@ fn report(f: &mut Frame, area: Rect, b: &Board, r: &Value, at: Instant, v: &View
 
     let [still, carry] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(low);
     let status_color = |s: &str| COLUMN[STATUSES.iter().position(|x| *x == s).unwrap_or(0)];
-    let still_lines: Vec<Line> = r["sitting_still"].as_array().cloned().unwrap_or_default().iter().map(|x| {
-        let days = x["days"].as_f64().unwrap_or(0.0);
-        let age = if days >= 5.0 { RED } else if days >= 2.0 { PEACH } else { DIM };
-        let status = x["status"].as_str().unwrap_or("");
-        Line::from(vec![
-            Span::styled(format!("{days:>5.1} d  "), bold(age)),
-            Span::styled(format!("{status:<8}"), fg(status_color(status))),
-            Span::styled(format!("{} {}", x["id"].as_str().unwrap_or(""), x["title"].as_str().unwrap_or("")), fg(TEXT)),
-        ])
-    }).collect();
-    let carry_lines: Vec<Line> = r["carry_over"].as_array().cloned().unwrap_or_default().iter().map(|x| {
-        let status = x["status"].as_str().unwrap_or("");
-        let due = x["due"].as_str().map(|d| format!("  ◷ {d}")).unwrap_or_default();
-        Line::from(vec![
-            Span::styled("▶ ", fg(status_color(status))),
-            Span::styled(format!("{} {}", x["id"].as_str().unwrap_or(""), x["title"].as_str().unwrap_or("")), fg(TEXT)),
-            Span::styled(due, fg(DIM)),
-        ])
-    }).collect();
+    let still_lines: Vec<Line> = r["sitting_still"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|x| {
+            let days = x["days"].as_f64().unwrap_or(0.0);
+            let age = if days >= 5.0 {
+                RED
+            } else if days >= 2.0 {
+                PEACH
+            } else {
+                DIM
+            };
+            let status = x["status"].as_str().unwrap_or("");
+            Line::from(vec![
+                Span::styled(format!("{days:>5.1} d  "), bold(age)),
+                Span::styled(format!("{status:<8}"), fg(status_color(status))),
+                Span::styled(format!("{} {}", x["id"].as_str().unwrap_or(""), x["title"].as_str().unwrap_or("")), fg(TEXT)),
+            ])
+        })
+        .collect();
+    let carry_lines: Vec<Line> = r["carry_over"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|x| {
+            let status = x["status"].as_str().unwrap_or("");
+            let due = x["due"].as_str().map(|d| format!("  ◷ {d}")).unwrap_or_default();
+            Line::from(vec![
+                Span::styled("▶ ", fg(status_color(status))),
+                Span::styled(format!("{} {}", x["id"].as_str().unwrap_or(""), x["title"].as_str().unwrap_or("")), fg(TEXT)),
+                Span::styled(due, fg(DIM)),
+            ])
+        })
+        .collect();
     let empty = |lines: Vec<Line<'static>>, text: &'static str| if lines.is_empty() { vec![Line::styled(text, fg(DIM))] } else { lines };
-    f.render_widget(Paragraph::new(empty(still_lines, "nothing in doing, review or blocked")).block(panel(" sitting still ".into(), PEACH).padding(Padding::horizontal(1))), still);
+    f.render_widget(
+        Paragraph::new(empty(still_lines, "nothing in doing, review or blocked")).block(panel(" sitting still ".into(), PEACH).padding(Padding::horizontal(1))),
+        still,
+    );
     f.render_widget(Paragraph::new(empty(carry_lines, "nothing carries over")).block(panel(" carries over ".into(), BLUE).padding(Padding::horizontal(1))), carry);
 }
 
@@ -646,18 +756,26 @@ fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant)
     let [top, gauge, chart, open] = Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Fill(2), Constraint::Fill(1)]).spacing(1).areas(inner);
 
     let goal = str_(&sp["goal"]);
-    f.render_widget(Paragraph::new(vec![
-        Line::from(vec![Span::styled("goal  ", fg(DIM)), Span::styled(if goal.is_empty() { "—".into() } else { goal }, bold(TEXT))]),
-        Line::from(vec![
-            Span::styled(format!("{} days left", sp["days_left"]), fg(YELLOW)),
-            Span::styled(format!("   {}/{} tasks done", sp["tasks"]["done"], sp["tasks"]["total"]), fg(GREEN)),
-            Span::styled(format!("   {}", str_(&sp["state"])), fg(DIM)),
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![Span::styled("goal  ", fg(DIM)), Span::styled(if goal.is_empty() { "—".into() } else { goal }, bold(TEXT))]),
+            Line::from(vec![
+                Span::styled(format!("{} days left", sp["days_left"]), fg(YELLOW)),
+                Span::styled(format!("   {}/{} tasks done", sp["tasks"]["done"], sp["tasks"]["total"]), fg(GREEN)),
+                Span::styled(format!("   {}", str_(&sp["state"])), fg(DIM)),
+            ]),
         ]),
-    ]), top);
+        top,
+    );
     let (done, scope) = (n(&sp["done"]), n(&sp["scope"]).max(1.0));
-    f.render_widget(Gauge::default().ratio((done / scope * grow).clamp(0.0, 1.0)).use_unicode(true)
-        .label(format!("{} of {} {}", sp["done"], sp["scope"], str_(&sp["unit"])))
-        .gauge_style(Style::new().fg(c(MAUVE)).bg(c(SURFACE))), gauge);
+    f.render_widget(
+        Gauge::default()
+            .ratio((done / scope * grow).clamp(0.0, 1.0))
+            .use_unicode(true)
+            .label(format!("{} of {} {}", sp["done"], sp["scope"], str_(&sp["unit"])))
+            .gauge_style(Style::new().fg(c(MAUVE)).bg(c(SURFACE))),
+        gauge,
+    );
 
     let days = sp["burndown"].as_array().cloned().unwrap_or_default();
     let shown = ((days.len() as f64) * grow).ceil() as usize;
@@ -675,11 +793,17 @@ fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant)
     .y_axis(Axis::default().bounds([0.0, scope]).style(fg(SUBTLE)).labels([Span::styled("0", fg(DIM)), Span::styled(format!("{scope}"), fg(DIM))]));
     f.render_widget(chart_w, chart);
 
-    let lines: Vec<Line> = sp["open"].as_array().cloned().unwrap_or_default().iter().map(|x| {
-        let status = str_(&x["status"]);
-        let color = COLUMN[STATUSES.iter().position(|s| *s == status).unwrap_or(0)];
-        Line::from(vec![Span::styled(format!("{status:<8} "), fg(color)), Span::styled(format!("{} {}", str_(&x["id"]), str_(&x["title"])), fg(TEXT))])
-    }).collect();
+    let lines: Vec<Line> = sp["open"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|x| {
+            let status = str_(&x["status"]);
+            let color = COLUMN[STATUSES.iter().position(|s| *s == status).unwrap_or(0)];
+            Line::from(vec![Span::styled(format!("{status:<8} "), fg(color)), Span::styled(format!("{} {}", str_(&x["id"]), str_(&x["title"])), fg(TEXT))])
+        })
+        .collect();
     let lines = if lines.is_empty() { vec![Line::styled("everything in this sprint is done", fg(GREEN))] } else { lines };
     f.render_widget(Paragraph::new(lines).block(panel(" still open ".into(), BLUE).padding(Padding::horizontal(1))), open);
 }
@@ -699,9 +823,23 @@ fn intro(f: &mut Frame, area: Rect, age: Duration, now: i64) {
     let face = ["╭─────╮".to_string(), format!("│ {eyes} │"), "│  ◡  │".into(), "╰─────╯".into()];
     let gap = Span::raw("   ");
     let lines = vec![
-        Line::from([vec![Span::styled(face[0].clone(), fg(PINK)), gap.clone()], gradient("huddle", PINK, BLUE), vec![Span::styled(format!("  v{}", env!("CARGO_PKG_VERSION")), fg(DIM))]].concat()),
+        Line::from(
+            [
+                vec![Span::styled(face[0].clone(), fg(PINK)), gap.clone()],
+                gradient("huddle", PINK, BLUE),
+                vec![Span::styled(format!("  v{}", env!("CARGO_PKG_VERSION")), fg(DIM))],
+            ]
+            .concat(),
+        ),
         Line::from(vec![Span::styled(face[1].clone(), fg(PINK)), gap.clone(), Span::styled(typed, fg(TEXT)), Span::styled(if typing { "▎" } else { "" }, fg(PINK))]),
-        Line::from([vec![Span::styled(face[2].clone(), fg(PINK)), gap.clone()], gradient(&"▰".repeat(filled), TEAL, MAUVE), vec![Span::styled("▱".repeat(24 - filled), fg(SUBTLE))]].concat()),
+        Line::from(
+            [
+                vec![Span::styled(face[2].clone(), fg(PINK)), gap.clone()],
+                gradient(&"▰".repeat(filled), TEAL, MAUVE),
+                vec![Span::styled("▱".repeat(24 - filled), fg(SUBTLE))],
+            ]
+            .concat(),
+        ),
         Line::from(vec![Span::styled(face[3].clone(), fg(PINK)), gap, Span::styled(if filled < 24 { "loading your board…" } else { "ready" }, fg(DIM))]),
     ];
     f.render_widget(Paragraph::new(lines), centered(area, 60, 4));

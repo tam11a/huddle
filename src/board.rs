@@ -56,7 +56,8 @@ pub fn db_file() -> String {
 // Append-only: never edit a shipped migration, add a new one.
 // Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking.
-const MIGRATIONS: [&str; 2] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
   CREATE TABLE tasks (
@@ -85,7 +86,8 @@ const MIGRATIONS: [&str; 2] = ["
     payload TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX events_time ON events(created_at);
-", "
+",
+    "
   CREATE TABLE sprints (
     id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
     name TEXT NOT NULL, goal TEXT NOT NULL DEFAULT '',
@@ -105,13 +107,14 @@ const MIGRATIONS: [&str; 2] = ["
     started_at INTEGER NOT NULL, ended_at INTEGER
   ) STRICT;
   CREATE INDEX time_task ON time_entries(task_id);
-"];
+",
+];
 
 pub fn open_db(file: &str) -> Result<Connection> {
-    if file != ":memory:" {
-        if let Some(dir) = Path::new(file).parent() {
-            fs::create_dir_all(dir)?;
-        }
+    if file != ":memory:"
+        && let Some(dir) = Path::new(file).parent()
+    {
+        fs::create_dir_all(dir)?;
     }
     let db = Connection::open(file)?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
@@ -276,13 +279,11 @@ pub fn parse_priority(p: &str) -> Result<i64> {
 }
 
 fn check_status(s: &str) -> Result<&'static str> {
-    STATUSES.iter().find(|x| **x == s).copied()
-        .ok_or_else(|| Error(format!("status must be one of {}; got \"{s}\"", STATUSES.join(", "))))
+    STATUSES.iter().find(|x| **x == s).copied().ok_or_else(|| Error(format!("status must be one of {}; got \"{s}\"", STATUSES.join(", "))))
 }
 
 fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now: i64) -> Result<()> {
-    db.execute("INSERT INTO events (type, source, task_id, payload, created_at) VALUES (?1, 'scrum', ?2, ?3, ?4)",
-        params![kind, task, payload.to_string(), now])?;
+    db.execute("INSERT INTO events (type, source, task_id, payload, created_at) VALUES (?1, 'scrum', ?2, ?3, ?4)", params![kind, task, payload.to_string(), now])?;
     Ok(())
 }
 
@@ -357,8 +358,7 @@ const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
 fn check_recur(r: &str) -> Result<Option<&'static str>> {
     match r.trim().to_lowercase().as_str() {
         "" | "none" => Ok(None),
-        r => RECUR.iter().find(|x| **x == r).copied().map(Some)
-            .ok_or_else(|| Error(format!("repeat must be one of {} or none; got \"{r}\"", RECUR.join(", ")))),
+        r => RECUR.iter().find(|x| **x == r).copied().map(Some).ok_or_else(|| Error(format!("repeat must be one of {} or none; got \"{r}\"", RECUR.join(", ")))),
     }
 }
 
@@ -393,8 +393,7 @@ fn sprint_ref(db: &Connection, r: &str, project: Option<i64>, now: i64) -> Resul
         "current" => current_sprint(db, project, now).map(Some),
         r => {
             let id = parse_id(r)?;
-            db.query_row("SELECT id FROM sprints WHERE id = ?1", [id], |r| r.get(0)).optional()?
-                .map(Some).ok_or_else(|| Error(format!("no sprint {}", fmt_id(id))))
+            db.query_row("SELECT id FROM sprints WHERE id = ?1", [id], |r| r.get(0)).optional()?.map(Some).ok_or_else(|| Error(format!("no sprint {}", fmt_id(id))))
         }
     }
 }
@@ -402,10 +401,13 @@ fn sprint_ref(db: &Connection, r: &str, project: Option<i64>, now: i64) -> Resul
 /// The open sprint running now. For a project: its own sprint, else the global one. With no project: the global
 /// one, else the only one running; when several project sprints run and none is global, it asks for an id.
 fn current_sprint(db: &Connection, project: Option<i64>, now: i64) -> Result<i64> {
-    let running: Vec<(i64, Option<i64>, Option<String>)> = db.prepare(
-        "SELECT s.id, s.project_id, p.slug FROM sprints s LEFT JOIN projects p ON p.id = s.project_id
-         WHERE s.closed_at IS NULL AND s.starts_at <= ?1 AND s.ends_at > ?1 ORDER BY s.starts_at DESC, s.id DESC")?
-        .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let running: Vec<(i64, Option<i64>, Option<String>)> = db
+        .prepare(
+            "SELECT s.id, s.project_id, p.slug FROM sprints s LEFT JOIN projects p ON p.id = s.project_id
+         WHERE s.closed_at IS NULL AND s.starts_at <= ?1 AND s.ends_at > ?1 ORDER BY s.starts_at DESC, s.id DESC",
+        )?
+        .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let of = |p: Option<i64>| running.iter().find(|s| s.1 == p).map(|s| s.0);
     let found = match project {
         Some(p) => of(Some(p)).or_else(|| of(None)),
@@ -458,8 +460,7 @@ pub fn get_task(db: &Connection, id: i64) -> Result<Task> {
 }
 
 fn get_row(db: &Connection, id: i64) -> Result<Task> {
-    tasks(db, &format!("{TASK_SELECT} WHERE t.id = ?"), vec![Sql::Integer(id)])?.pop()
-        .ok_or_else(|| Error(format!("no task {}", fmt_id(id))))
+    tasks(db, &format!("{TASK_SELECT} WHERE t.id = ?"), vec![Sql::Integer(id)])?.pop().ok_or_else(|| Error(format!("no task {}", fmt_id(id))))
 }
 
 #[derive(Default)]
@@ -631,7 +632,15 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             fields.push("tags");
         }
 
-        let kind = if p.delete { "task.delete" } else if p.restore { "task.restore" } else if changes.contains_key("to") { "task.status" } else { "task.update" };
+        let kind = if p.delete {
+            "task.delete"
+        } else if p.restore {
+            "task.restore"
+        } else if changes.contains_key("to") {
+            "task.status"
+        } else {
+            "task.update"
+        };
         let finished = changes.get("to").is_some_and(|t| t == "done");
         if finished || p.delete {
             // time stops when the work does
@@ -709,11 +718,17 @@ pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
         args.push(Sql::Integer(parse_id(p)?));
     }
     args.push(Sql::Integer(f.limit.unwrap_or(200)));
-    tasks(db, &format!(
-        "{TASK_SELECT} WHERE {}
+    tasks(
+        db,
+        &format!(
+            "{TASK_SELECT} WHERE {}
          ORDER BY CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'backlog' THEN 4 ELSE 5 END,
                   t.priority, t.due_at IS NULL, t.due_at, t.id
-         LIMIT ?", wh.join(" AND ")), args)
+         LIMIT ?",
+            wh.join(" AND ")
+        ),
+        args,
+    )
 }
 
 pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option<&str>, project: Option<&str>, now: i64) -> Result<Value> {
@@ -730,8 +745,10 @@ pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option
         if let Some(id) = task {
             get_row(db, id)?;
         }
-        db.execute("INSERT INTO notes (project_id, task_id, kind, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![project_id(db, project)?, task, kind, content, now])?;
+        db.execute(
+            "INSERT INTO notes (project_id, task_id, kind, content, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id(db, project)?, task, kind, content, now],
+        )?;
         let id = db.last_insert_rowid();
         log_event(db, "note.add", task, json!({ "kind": kind }), now)?;
         Ok(json!({ "id": id, "kind": kind, "saved": fmt_when(now) }))
@@ -755,8 +772,10 @@ pub fn add_sprint(db: &Connection, name: &str, project: Option<&str>, start: Opt
         return err("a sprint has to end after it starts");
     }
     tx(db, || {
-        db.execute("INSERT INTO sprints (project_id, name, goal, starts_at, ends_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![project_id(db, project)?, name, goal.unwrap_or(""), starts, ends, now])?;
+        db.execute(
+            "INSERT INTO sprints (project_id, name, goal, starts_at, ends_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![project_id(db, project)?, name, goal.unwrap_or(""), starts, ends, now],
+        )?;
         let id = db.last_insert_rowid();
         log_event(db, "sprint.add", None, json!({ "sprint": id, "name": name }), now)?;
         sprint_detail(db, &id.to_string(), now)
@@ -768,10 +787,14 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
     let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error("which sprint? give its id or \"current\"".into()))?;
     let (name, goal, starts, ends, closed, project): (String, String, i64, i64, Option<i64>, Option<String>) = db.query_row(
         "SELECT s.name, s.goal, s.starts_at, s.ends_at, s.closed_at, p.slug FROM sprints s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ?1",
-        [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+    )?;
     let work = tasks(db, &format!("{TASK_SELECT} WHERE t.deleted_at IS NULL AND t.sprint_id = ?"), vec![Sql::Integer(id)])?;
-    let done_at: Vec<(i64, Option<i64>)> = db.prepare("SELECT COALESCE(points, 1), done_at FROM tasks WHERE deleted_at IS NULL AND sprint_id = ?1")?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let done_at: Vec<(i64, Option<i64>)> = db
+        .prepare("SELECT COALESCE(points, 1), done_at FROM tasks WHERE deleted_at IS NULL AND sprint_id = ?1")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let uses_points = work.iter().any(|t| t.points.is_some());
     let weight = |w: i64| if uses_points { w } else { 1 };
     let scope: i64 = done_at.iter().map(|(w, _)| weight(*w)).sum();
@@ -787,7 +810,15 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
         days.push(json!({ "day": fmt_day(day), "remaining": left, "ideal": (ideal * 10.0).round() / 10.0 }));
         day = end;
     }
-    let state = if closed.is_some() { "closed" } else if now < starts { "planned" } else if now >= ends { "over" } else { "running" };
+    let state = if closed.is_some() {
+        "closed"
+    } else if now < starts {
+        "planned"
+    } else if now >= ends {
+        "over"
+    } else {
+        "running"
+    };
     Ok(json!({
         "id": fmt_id(id),
         "name": name,
@@ -808,13 +839,20 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
 
 /// Open sprints (or every sprint with `all`), newest first, each with its progress.
 pub fn list_sprints(db: &Connection, all: bool, now: i64) -> Result<Vec<Value>> {
-    let ids: Vec<i64> = db.prepare(&format!("SELECT id FROM sprints {} ORDER BY starts_at DESC, id DESC", if all { "" } else { "WHERE closed_at IS NULL" }))?
-        .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    ids.into_iter().map(|id| {
-        let mut s = sprint_detail(db, &id.to_string(), now)?;
-        s.as_object_mut().map(|o| { o.shift_remove("burndown"); o.shift_remove("open"); });
-        Ok(s)
-    }).collect()
+    let ids: Vec<i64> = db
+        .prepare(&format!("SELECT id FROM sprints {} ORDER BY starts_at DESC, id DESC", if all { "" } else { "WHERE closed_at IS NULL" }))?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.into_iter()
+        .map(|id| {
+            let mut s = sprint_detail(db, &id.to_string(), now)?;
+            if let Some(o) = s.as_object_mut() {
+                o.shift_remove("burndown");
+                o.shift_remove("open");
+            }
+            Ok(s)
+        })
+        .collect()
 }
 
 /// Closes a sprint; its unfinished tasks stay where they are and come back in the answer, to move on or put in the next sprint.
@@ -851,7 +889,11 @@ pub fn start_timer(db: &Connection, r: &str, now: i64) -> Result<Value> {
     tx(db, || {
         let stopped = if running_timer(db)?.is_some() { Some(stop_timer(db, now)?) } else { None };
         db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])?;
-        let t = if t.status == "backlog" || t.status == "todo" { update_task(db, &id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now)? } else { get_row(db, id)? };
+        let t = if t.status == "backlog" || t.status == "todo" {
+            update_task(db, &id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now)?
+        } else {
+            get_row(db, id)?
+        };
         Ok(json!({ "started": t.view(), "stopped": stopped }))
     })
 }
@@ -873,17 +915,23 @@ pub fn stop_timer_on(db: &Connection, task: i64, now: i64) -> Result<bool> {
 
 /// (entry, task, started_at) of the running timer.
 pub fn running_timer(db: &Connection) -> Result<Option<(i64, i64, i64)>> {
-    Ok(db.query_row("SELECT id, task_id, started_at FROM time_entries WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?)
+    Ok(db
+        .query_row("SELECT id, task_id, started_at FROM time_entries WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?)
 }
 
 /// Tracked time inside [from, to): per task (most first) and in total.
 fn time_in(db: &Connection, from: i64, to: i64) -> Result<Value> {
-    let rows: Vec<(i64, String, Option<String>, i64)> = db.prepare(
-        "SELECT t.id, t.title, p.slug, SUM(MIN(COALESCE(e.ended_at, ?2), ?2) - MAX(e.started_at, ?1)) AS ms
+    let rows: Vec<(i64, String, Option<String>, i64)> = db
+        .prepare(
+            "SELECT t.id, t.title, p.slug, SUM(MIN(COALESCE(e.ended_at, ?2), ?2) - MAX(e.started_at, ?1)) AS ms
          FROM time_entries e JOIN tasks t ON t.id = e.task_id LEFT JOIN projects p ON p.id = t.project_id
-         WHERE t.deleted_at IS NULL AND e.started_at < ?2 AND COALESCE(e.ended_at, ?2) > ?1 GROUP BY t.id ORDER BY ms DESC")?
-        .query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+         WHERE t.deleted_at IS NULL AND e.started_at < ?2 AND COALESCE(e.ended_at, ?2) > ?1 GROUP BY t.id ORDER BY ms DESC",
+        )?
+        .query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let total: i64 = rows.iter().map(|r| r.3).sum();
     Ok(json!({
         "total": fmt_minutes(total),
@@ -917,7 +965,8 @@ pub struct ProjectStat {
 pub fn project_stats(db: &Connection, since: i64) -> Result<Vec<ProjectStat>> {
     let mut q = db.prepare(
         "SELECT p.slug, COALESCE(SUM(t.status != 'done'), 0), COALESCE(SUM(t.done_at >= ?1), 0)
-         FROM projects p LEFT JOIN tasks t ON t.project_id = p.id AND t.deleted_at IS NULL GROUP BY p.id ORDER BY p.slug")?;
+         FROM projects p LEFT JOIN tasks t ON t.project_id = p.id AND t.deleted_at IS NULL GROUP BY p.id ORDER BY p.slug",
+    )?;
     let rows = q.query_map([since], |r| Ok(ProjectStat { slug: r.get(0)?, open: r.get(1)?, done: r.get(2)? }))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -957,12 +1006,16 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let round = |h: f64| (h * 10.0).round() / 10.0;
 
     // cycle time: first move into doing (or creation) until done, for tasks finished in the window
-    let cycles: Vec<f64> = db.prepare(
-        "SELECT t.done_at - COALESCE((SELECT MIN(e.created_at) FROM events e WHERE e.task_id = t.id AND (
+    let cycles: Vec<f64> = db
+        .prepare(
+            "SELECT t.done_at - COALESCE((SELECT MIN(e.created_at) FROM events e WHERE e.task_id = t.id AND (
              (e.type = 'task.status' AND json_extract(e.payload, '$.to') = 'doing') OR
              (e.type = 'task.add' AND json_extract(e.payload, '$.status') = 'doing'))), t.created_at)
-         FROM tasks t WHERE t.deleted_at IS NULL AND t.done_at >= ?1 AND t.done_at < ?2")?
-        .query_map([from, now], |r| r.get::<_, i64>(0))?.map(|d| d.map(|d| hours(d.max(0)))).collect::<rusqlite::Result<_>>()?;
+         FROM tasks t WHERE t.deleted_at IS NULL AND t.done_at >= ?1 AND t.done_at < ?2",
+        )?
+        .query_map([from, now], |r| r.get::<_, i64>(0))?
+        .map(|d| d.map(|d| hours(d.max(0))))
+        .collect::<rusqlite::Result<_>>()?;
 
     // time blocked inside the window, from the status events
     let mut since = std::collections::HashMap::new();
@@ -974,16 +1027,18 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
             blocked_tasks.insert(task);
         }
     };
-    let mut q = db.prepare("SELECT e.task_id, e.created_at, e.type, e.payload FROM events e JOIN tasks t ON t.id = e.task_id
-        WHERE t.deleted_at IS NULL AND e.type IN ('task.add', 'task.status') AND e.created_at < ?1 ORDER BY e.created_at, e.id")?;
+    let mut q = db.prepare(
+        "SELECT e.task_id, e.created_at, e.type, e.payload FROM events e JOIN tasks t ON t.id = e.task_id
+        WHERE t.deleted_at IS NULL AND e.type IN ('task.add', 'task.status') AND e.created_at < ?1 ORDER BY e.created_at, e.id",
+    )?;
     for row in q.query_map([now], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
         let (task, at, kind, payload) = row?;
         let p: Value = serde_json::from_str(&payload).unwrap_or_default();
         let to = if kind == "task.add" { &p["status"] } else { &p["to"] };
-        if p["from"] == "blocked" {
-            if let Some(start) = since.remove(&task) {
-                clip(task, start, at);
-            }
+        if p["from"] == "blocked"
+            && let Some(start) = since.remove(&task)
+        {
+            clip(task, start, at);
         }
         if to == "blocked" {
             since.insert(task, at);
@@ -994,15 +1049,18 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     }
 
     // tasks sitting in doing, review or blocked, by how long since their last move
-    let mut aging: Vec<(i64, String, String, f64)> = db.prepare(
-        "SELECT t.id, t.title, t.status, COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = t.id AND e.type = 'task.status'), t.created_at)
-         FROM tasks t WHERE t.deleted_at IS NULL AND t.status IN ('doing', 'review', 'blocked')")?
+    let mut aging: Vec<(i64, String, String, f64)> = db
+        .prepare(
+            "SELECT t.id, t.title, t.status, COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = t.id AND e.type = 'task.status'), t.created_at)
+         FROM tasks t WHERE t.deleted_at IS NULL AND t.status IN ('doing', 'review', 'blocked')",
+        )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, (now - r.get::<_, i64>(3)?) as f64 / DAY as f64)))?
         .collect::<rusqlite::Result<_>>()?;
     aging.sort_by(|a, b| b.3.total_cmp(&a.3));
 
     let tomorrow = next_day(today);
-    let done_in = |a: i64| -> Result<i64> { Ok(db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND done_at >= ?1 AND done_at < ?2", [a, now], |r| r.get(0))?) };
+    let done_in =
+        |a: i64| -> Result<i64> { Ok(db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND done_at >= ?1 AND done_at < ?2", [a, now], |r| r.get(0))?) };
     Ok(json!({
         "period": period,
         "window": { "from": iso(from), "to": iso(now), "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) } },
@@ -1046,8 +1104,17 @@ pub fn commits(db: &Connection, from: i64, to: i64) -> Vec<Commit> {
         };
         // project path gone, not a repo, or no email set: skip it rather than fail the stand-up
         let Some(email) = git(&["config", "user.email"]) else { continue };
-        let Some(log) = git(&["log", "--all", "--no-merges", &format!("--author={}", email.trim()), &format!("--since={}", iso(from)),
-            &format!("--until={}", iso(to)), "--format=%h%x09%ct%x09%s"]) else { continue };
+        let Some(log) = git(&[
+            "log",
+            "--all",
+            "--no-merges",
+            &format!("--author={}", email.trim()),
+            &format!("--since={}", iso(from)),
+            &format!("--until={}", iso(to)),
+            "--format=%h%x09%ct%x09%s",
+        ]) else {
+            continue;
+        };
         for line in log.lines() {
             let mut part = line.splitn(3, '\t');
             if let (Some(hash), Some(ct), Some(subject)) = (part.next(), part.next(), part.next()) {
@@ -1087,8 +1154,10 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
 
     // last status change per task in the window, ignoring moves to done (those are in `done`)
     let mut moved: Vec<(i64, String, String, String)> = vec![];
-    let mut q = db.prepare("SELECT e.task_id, e.payload, t.title FROM events e JOIN tasks t ON t.id = e.task_id
-        WHERE e.type = 'task.status' AND e.created_at >= ?1 AND e.created_at < ?2 AND t.deleted_at IS NULL ORDER BY e.created_at")?;
+    let mut q = db.prepare(
+        "SELECT e.task_id, e.payload, t.title FROM events e JOIN tasks t ON t.id = e.task_id
+        WHERE e.type = 'task.status' AND e.created_at >= ?1 AND e.created_at < ?2 AND t.deleted_at IS NULL ORDER BY e.created_at",
+    )?;
     for row in q.query_map([from, to], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
         let (id, payload, title) = row?;
         let p: Value = serde_json::from_str(&payload).unwrap_or_default();
@@ -1098,11 +1167,17 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
             None => moved.push((id, title, pf, pt)),
         }
     }
-    let decisions: Vec<String> = db.prepare("SELECT content FROM notes WHERE kind = 'decision' AND created_at >= ?1 AND created_at < ?2 ORDER BY created_at")?
-        .query_map([from, to], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    let last_report: Option<(String, i64)> = db.query_row(
-        "SELECT content, created_at FROM notes WHERE kind = 'report' AND created_at < ?1 ORDER BY created_at DESC LIMIT 1",
-        [if period == "week" { now } else { today }], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let decisions: Vec<String> = db
+        .prepare("SELECT content FROM notes WHERE kind = 'decision' AND created_at >= ?1 AND created_at < ?2 ORDER BY created_at")?
+        .query_map([from, to], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let last_report: Option<(String, i64)> = db
+        .query_row(
+            "SELECT content, created_at FROM notes WHERE kind = 'report' AND created_at < ?1 ORDER BY created_at DESC LIMIT 1",
+            [if period == "week" { now } else { today }],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
 
     Ok(json!({
         "period": period,
@@ -1209,7 +1284,7 @@ mod tests {
 
     #[test]
     fn migration_2_upgrades_an_existing_board_in_place() {
-        let file = std::env::temp_dir().join(format!("huddle-upgrade-{}.db", std::process::id()));
+        let file = env::temp_dir().join(format!("huddle-upgrade-{}.db", std::process::id()));
         let _ = fs::remove_file(&file);
         {
             let old = Connection::open(&file).unwrap();
@@ -1249,10 +1324,15 @@ mod tests {
     fn finishing_a_repeating_task_makes_the_next_one() {
         let db = db();
         let fri = at("2026-10-30T10:00");
-        let t = add_task(&db, &NewTask { title: "Weekly sync notes", recur: Some("weekly"), due: Some("2026-10-30T09:00"), tags: Some("ritual"), ..Default::default() }, fri).unwrap();
+        let t =
+            add_task(&db, &NewTask { title: "Weekly sync notes", recur: Some("weekly"), due: Some("2026-10-30T09:00"), tags: Some("ritual"), ..Default::default() }, fri)
+                .unwrap();
         let done = update_task(&db, &t.id.to_string(), &Patch { status: Some("done"), ..Default::default() }, fri).unwrap();
         let next = get_task(&db, done.next.unwrap()).unwrap();
-        assert_eq!((next.status.as_str(), next.due_at, next.recur.as_deref(), next.tags.clone()), ("todo", Some(at("2026-11-06T09:00")), Some("weekly"), vec!["ritual".to_string()]));
+        assert_eq!(
+            (next.status.as_str(), next.due_at, next.recur.as_deref(), next.tags.clone()),
+            ("todo", Some(at("2026-11-06T09:00")), Some("weekly"), vec!["ritual".to_string()])
+        );
         assert_eq!(next_due("weekdays", at("2026-10-30T18:00"), fri), at("2026-11-02T18:00")); // Friday → Monday
         assert_eq!(next_due("monthly", at("2026-10-31T18:00"), fri), at("2026-11-30T18:00"));
         assert_eq!(next_due("daily", at("2026-10-20T18:00"), fri), at("2026-10-30T18:00")); // done late: next lands after now

@@ -11,7 +11,7 @@ Part of the [huddle documentation](../README.md). How the parts fit together is 
 | TR-LANG-1 | Rust, edition 2024, on the stable toolchain (edition 2024 needs rustc 1.85 or later) | Done |
 | TR-LANG-2 | One binary crate named `huddle`; no workspace, no library crate | Done |
 | TR-LANG-3 | No async runtime; all I/O is blocking, and the MCP server handles one request at a time | Done |
-| TR-LANG-4 | Code passes `cargo clippy` and `cargo fmt --check` | Planned (not enforced until CI exists) |
+| TR-LANG-4 | Code passes `cargo clippy` with the `[lints]` in `Cargo.toml` and no warnings, and `cargo fmt --check` with `rustfmt.toml` | Done |
 
 ## Dependencies
 
@@ -169,7 +169,7 @@ Keys appear in this order; optional keys are left out when empty.
 | TR-BUILD-3 | Terminal rendering is tested with ratatui's `TestBackend` at 120×32 | Done |
 | TR-BUILD-4 | `tests/cli.rs` runs the built binary end to end, including an MCP session over stdio | Done |
 | TR-BUILD-5 | Hook tests create throwaway git repos in the temp folder | Done |
-| TR-BUILD-6 | CI runs build, test, clippy and fmt on Linux, macOS and Windows for every push and pull request | Planned |
+| TR-BUILD-6 | CI runs build, test, clippy and fmt on Linux, macOS and Windows for every push to `main` and every pull request | Done |
 
 ## Release and distribution
 

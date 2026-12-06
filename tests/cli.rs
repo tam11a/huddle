@@ -21,8 +21,7 @@ fn the_binary_prints_json_and_errors_to_stderr() {
 
 #[test]
 fn mcp_speaks_json_rpc_over_stdio() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle")).arg("mcp").env("SCRUM_DB", ":memory:")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle")).arg("mcp").env("SCRUM_DB", ":memory:").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for line in [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,

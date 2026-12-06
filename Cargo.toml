@@ -12,8 +12,24 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 
+[lints.rust]
+future_incompatible = { level = "warn", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+redundant_clone = "warn"
+dbg_macro = "warn"
+todo = "warn"
+implicit_clone = "warn"
+needless_pass_by_ref_mut = "warn"
+allow_attributes_without_reason = "warn"
+
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+overflow-checks = true

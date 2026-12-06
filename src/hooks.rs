@@ -103,11 +103,13 @@ pub fn session_summary(db: &Connection, dir: &Path, now: i64) -> Result<String> 
     let line = |label: &str, ts: Vec<String>| (!ts.is_empty()).then(|| format!("- {label}: {}", ts.join("; ")));
     let lines: Vec<String> = [
         line("doing", open.iter().filter(|t| t.status == "doing").map(name).collect()),
-        line("blocked", open.iter().filter(|t| t.status == "blocked")
-            .map(|t| format!("{} ({})", name(t), t.blocked_reason.as_deref().unwrap_or(""))).collect()),
+        line("blocked", open.iter().filter(|t| t.status == "blocked").map(|t| format!("{} ({})", name(t), t.blocked_reason.as_deref().unwrap_or(""))).collect()),
         line("review", open.iter().filter(|t| t.status == "review").map(name).collect()),
         line("overdue", open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).map(name).collect()),
-    ].into_iter().flatten().collect();
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let here = match project_for(db, dir)? {
         Some(slug) => format!("This folder is the huddle project `{slug}`."),
         None if git(dir, &["rev-parse", "--show-toplevel"]).is_some() => "This git repo isn't a huddle project yet; offer once to register it.".into(),
@@ -116,8 +118,8 @@ pub fn session_summary(db: &Connection, dir: &Path, now: i64) -> Result<String> 
     if lines.is_empty() && here.is_empty() {
         return Ok(String::new());
     }
-    Ok(format!("Huddle board ({} open):\n{}\n{here}\nKeep it true: move a task when work on it starts, finishes or gets blocked.",
-        open.len(), lines.join("\n")).replace("\n\n", "\n"))
+    Ok(format!("Huddle board ({} open):\n{}\n{here}\nKeep it true: move a task when work on it starts, finishes or gets blocked.", open.len(), lines.join("\n"))
+        .replace("\n\n", "\n"))
 }
 
 /// Registers a project and, unless asked not to, adds the commit hook to its repo.
@@ -130,9 +132,11 @@ pub fn add_project(db: &Connection, slug: &str, path: &Path, hook: bool) -> Resu
 pub fn run(db: &Connection, which: Option<&str>, now: i64) -> Result<String> {
     let dir = std::env::current_dir()?;
     match which {
-        Some("commit") => Ok(on_commit(db, &dir, now)?.iter()
+        Some("commit") => Ok(on_commit(db, &dir, now)?
+            .iter()
             .map(|m| format!("huddle: {} {} → {}", m["id"].as_str().unwrap_or(""), m["title"].as_str().unwrap_or(""), m["to"].as_str().unwrap_or("")))
-            .collect::<Vec<_>>().join("\n")),
+            .collect::<Vec<_>>()
+            .join("\n")),
         Some("session") => session_summary(db, &dir, now),
         _ => err("hook commit|session"),
     }
@@ -147,7 +151,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("huddle-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        for args in [&["init", "-q"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "T"]] {
+        for args in [&["init", "-q"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "T"], &["config", "commit.gpgsign", "false"]] {
             git(&dir, args).unwrap();
         }
         dir
