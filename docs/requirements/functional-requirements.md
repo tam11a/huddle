@@ -1,23 +1,23 @@
 # Functional requirements
 
-huddle meets 40 of the 55 functional requirements below in full and 5 in part; 10 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets 44 of the 55 functional requirements below in full and 3 in part; 8 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
 | Area | Done | Partial | Planned |
 |---|---|---|---|
-| [Tasks](#tasks) | 6 | 3 | 3 |
+| [Tasks](#tasks) | 9 | 0 | 3 |
 | [Workflow](#workflow) | 4 | 0 | 0 |
 | [Projects and git](#projects-and-git) | 4 | 0 | 1 |
-| [Notes](#notes) | 2 | 0 | 1 |
+| [Notes](#notes) | 3 | 0 | 0 |
 | [Sprints](#sprints) | 2 | 2 | 1 |
 | [Time](#time) | 3 | 0 | 1 |
 | [Facts and reports](#facts-and-reports) | 2 | 0 | 1 |
-| [MCP server](#mcp-server) | 4 | 0 | 1 |
+| [MCP server](#mcp-server) | 4 | 1 | 0 |
 | [CLI](#cli) | 4 | 0 | 0 |
 | [Terminal board](#terminal-board) | 8 | 0 | 0 |
 | [Hooks](#hooks) | 1 | 0 | 1 |
-| **Total** | **40** | **5** | **10** |
+| **Total** | **44** | **3** | **8** |
 
 ## Tasks
 
@@ -25,13 +25,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-TASK-1 | Create a task with a required title and optional project, due date, priority, status (default todo), description, sprint, points (0–1000), parent, repeat rule and tags; return it with its id (`#12`). A task created blocked needs a reason | Done | `board.rs:579` |
 | FR-TASK-2 | Change any field of a task; `none` clears due, sprint, points, parent and repeat; an empty tag list clears tags | Done | `board.rs:523` |
-| FR-TASK-3 | Soft-delete and restore a task; deleted tasks never appear in lists. **Gap:** no way to list deleted tasks to find an id | Partial | `board.rs:588` |
+| FR-TASK-3 | Soft-delete and restore a task; deleted tasks stay out of every list except the trash (`list_tasks` with status `deleted`, most recently deleted first), which gives the ids to restore | Done | `board.rs:588` |
 | FR-TASK-4 | Accept task ids as `#12`, `12` or with a letter-hyphen prefix, `O-12`; "v2" or "Q4" is text, not an id | Done | `board.rs:276` |
-| FR-TASK-5 | Support four priorities: urgent, high, normal (default), low. **Gap:** output gives 0–3, not the name | Partial | `board.rs:260` |
+| FR-TASK-5 | Support four priorities: urgent, high, normal (default), low; output gives both the number (0–3) and `priority_name` | Done | `board.rs:260` |
 | FR-TASK-6 | Store tags lowercased, without `#`, deduplicated and sorted; filter lists by one tag | Done | `board.rs:370` |
 | FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. Loops (A→B→A) and deleted parents are refused | Done | `board.rs:492` |
 | FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past, with the same parent and sprint (the current one if that sprint has closed). Monthly keeps its day (31 Jan → 28 Feb → 31 Mar). Reopening withdraws an untouched copy and finishing again reuses it, so undo never leaves duplicates | Done | `board.rs:628` |
-| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. **Gap:** results stop at 50 with no sign that more exist | Partial | `board.rs:850` |
+| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. Pages of 50 by default (`limit` up to 500, `offset`), with the total and `has_more`, so a cut-off list says so | Done | `board.rs:850` |
 | FR-TASK-10 | Record that a task is blocked by others, and recommend the next ready task by an urgency score | Planned | — |
 | FR-TASK-11 | Hold acceptance criteria per task and refuse done until they are met (optional Definition of Done) | Planned | — |
 | FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
@@ -61,7 +61,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-NOTE-1 | Save a note of kind note, decision or report, optionally tied to a task or project | Done | `board.rs:692` |
 | FR-NOTE-2 | Include the period's decisions and the latest saved report in stand-up facts | Done | `board.rs:1064` |
-| FR-NOTE-3 | Read notes back, by task, project or kind | Planned | — |
+| FR-NOTE-3 | Read notes back, newest first, by task, project or kind (`list_notes`), and with the task they belong to (`get_task`) | Done | `board.rs`, `mcp.rs` |
 
 ## Sprints
 
@@ -94,11 +94,11 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize`, `ping`, `tools/list`, `tools/call`; notifications get no reply | Done | `mcp.rs:30` |
-| FR-MCP-2 | Offer 15 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs:112` |
-| FR-MCP-3 | Return board errors as tool results with `isError`, not as protocol errors | Done | `mcp.rs:48` |
+| FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize` (agreeing a protocol version), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; notifications get no reply; malformed messages get the JSON-RPC error codes | Done | `mcp.rs` |
+| FR-MCP-2 | Offer 17 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
+| FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
-| FR-MCP-5 | Offer the rituals as MCP prompts and the board summary as a resource | Planned | — |
+| FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill). **Gap:** no board-summary resource yet | Partial | `mcp.rs` |
 
 ## CLI
 

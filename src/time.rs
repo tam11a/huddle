@@ -93,6 +93,11 @@ pub fn iso_local(ms: i64) -> String {
     local(ms).to_rfc3339_opts(SecondsFormat::Millis, false)
 }
 
+/// The local date alone: "2026-10-26".
+pub fn iso_date(ms: i64) -> String {
+    local(ms).format("%Y-%m-%d").to_string()
+}
+
 /// A time the board can show as a real date: years 1000 to 9999.
 fn in_range(ms: i64, input: &str) -> Result<i64, String> {
     match DateTime::from_timestamp_millis(ms) {

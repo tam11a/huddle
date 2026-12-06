@@ -46,7 +46,7 @@ Nothing in huddle opens a network connection. The only other process it starts i
 flowchart TB
     main["main.rs<br/>dispatch by arguments"]
     cli["cli.rs<br/>argument parsing,<br/>JSON output"]
-    mcp["mcp.rs<br/>JSON-RPC, tool schemas"]
+    mcp["mcp.rs<br/>JSON-RPC, tools, prompts"]
     tui["tui.rs<br/>state, keys, event loop"]
     ui["ui.rs<br/>drawing, animation"]
     hooks["hooks.rs<br/>commit refs, hook install,<br/>session summary"]
@@ -81,7 +81,7 @@ The arrows all point toward `board.rs`; nothing in `board.rs` knows which entry 
 | `main.rs` | 33 | Choosing the mode from the arguments and whether stdin/stdout are terminals; printing results and errors; the exit code | all entry points |
 | `board.rs` | 1,326 | The schema and migrations; the `Task` type and its JSON views; every validation and state rule; tasks, notes, projects, sprints, timers; `facts`, `report`, stats; reading commits | `time.rs`, rusqlite, git |
 | `cli.rs` | 143 | The usage text; argv parsing into positionals and options; mapping commands to board calls | `board.rs`, `hooks.rs` |
-| `mcp.rs` | 309 | The JSON-RPC loop; `initialize` and server instructions; the 15 tool schemas; mapping tool arguments to board calls | `board.rs`, `hooks.rs` |
+| `mcp.rs` | 720 | The JSON-RPC loop and its error codes; `initialize`, version negotiation and server instructions; the 17 tool schemas; mapping tool arguments to board calls; the ritual prompts, sliced from `skills/scrum/SKILL.md` | `board.rs`, `hooks.rs`, `SKILL.md` |
 | `hooks.rs` | 205 | Parsing `#12` / `fixes #12` from commit messages; installing the post-commit hook; the session-start summary; registering projects with the hook | `board.rs`, git |
 | `tui.rs` | 644 | Board state (`Board`, `State`, prompts, focus, undo, filters); key handling; the event loop and the 2 s reload | `board.rs`, `ui.rs` |
 | `ui.rs` | 708 | All drawing: header, columns, cards, list view, detail, chart, projects, footer, overlays, intro; colours and animation timing | `tui.rs` types |
