@@ -21,7 +21,8 @@ use unicode_width::UnicodeWidthStr;
 
 type Rgb = (u8, u8, u8);
 const TEXT: Rgb = (205, 214, 244);
-const DIM: Rgb = (127, 132, 156);
+/// a touch lighter than Mocha's overlay1 (127, 132, 156), which is 4.4:1 on the base: under the 4.5:1 text minimum (TB-4)
+const DIM: Rgb = (130, 135, 160);
 const SUBTLE: Rgb = (69, 71, 90);
 const SURFACE: Rgb = (49, 50, 68);
 const BASE: Rgb = (30, 30, 46);
@@ -52,23 +53,24 @@ pub struct View<'a> {
     pub file: &'a str,
 }
 
-/// The light theme: each Mocha colour above and its Catppuccin Latte counterpart (DIM takes Latte's subtext0
-/// rather than overlay1, which is too faint on a light background).
+/// The light theme: each Mocha colour above and its Catppuccin Latte counterpart. Latte's own yellow, peach, green,
+/// teal, pink, blue, subtext0 and overlay are too light for text on its base (yellow is 2.3:1), so those are
+/// darkened, keeping their hue, until text reaches 4.5:1 on the base and 3:1 on the selection (TB-4, NFR-A11Y-4).
 const LATTE: [(Rgb, Rgb); 14] = [
     (TEXT, (76, 79, 105)),
-    (DIM, (108, 111, 133)),
+    (DIM, (104, 107, 128)),
     (SUBTLE, (188, 192, 204)),
     (SURFACE, (204, 208, 218)),
     (BASE, (239, 241, 245)),
     (RED, (210, 15, 57)),
-    (PEACH, (254, 100, 11)),
-    (YELLOW, (223, 142, 29)),
-    (GREEN, (64, 160, 43)),
-    (TEAL, (23, 146, 153)),
-    (BLUE, (30, 102, 245)),
+    (PEACH, (185, 73, 8)),
+    (YELLOW, (149, 95, 19)),
+    (GREEN, (49, 123, 33)),
+    (TEAL, (19, 120, 125)),
+    (BLUE, (29, 98, 235)),
     (MAUVE, (136, 57, 239)),
-    (PINK, (234, 118, 203)),
-    (OVERLAY, (124, 127, 147)),
+    (PINK, (159, 80, 138)),
+    (OVERLAY, (104, 107, 123)),
 ];
 
 /// How many colours the terminal shows.
@@ -114,6 +116,16 @@ fn no_color() -> bool {
     *NO.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) || look().theme == "mono")
 }
 
+/// The selected card or row is shown in reverse video, not by a background colour: with no colour, and in the light
+/// theme in 16 colours, where the terminal's own greys are too close to its background to mark it (TB-3).
+fn reverse_selection() -> bool {
+    no_color() || reversed(look())
+}
+
+fn reversed(l: Look) -> bool {
+    l.theme == "light" && l.depth == Depth::X16
+}
+
 /// A palette colour in the theme's own colours. Colours that aren't in the palette (blends) pass through.
 fn tone(rgb: Rgb, theme: &str) -> Rgb {
     match theme {
@@ -124,6 +136,12 @@ fn tone(rgb: Rgb, theme: &str) -> Rgb {
 
 /// A colour as the terminal can show it.
 fn paint(rgb: Rgb, l: Look) -> Color {
+    if l.depth == Depth::X16
+        && l.theme == "light"
+        && let Some(grey) = light16(rgb)
+    {
+        return grey;
+    }
     let rgb = tone(rgb, l.theme);
     match l.depth {
         Depth::True => Color::Rgb(rgb.0, rgb.1, rgb.2),
@@ -176,6 +194,19 @@ fn ansi16(rgb: Rgb) -> Color {
         h if h < 200.0 => pick(Color::Cyan, Color::LightCyan),
         h if h < 260.0 => pick(Color::Blue, Color::LightBlue),
         _ => pick(Color::Magenta, Color::LightMagenta),
+    }
+}
+
+/// The light theme's greys in 16 colours, by what they do rather than how light they are: by lightness, text would
+/// be grey on white and the selection white on white (TB-3). Black text, dark grey for dim text, light grey for
+/// borders, and the bright white background.
+fn light16(rgb: Rgb) -> Option<Color> {
+    match rgb {
+        TEXT => Some(Color::Black),
+        DIM | OVERLAY => Some(Color::DarkGray),
+        SUBTLE | SURFACE => Some(Color::Gray),
+        BASE => Some(Color::White),
+        _ => None,
     }
 }
 
@@ -318,7 +349,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     footer(f, foot, s, v.t);
     let sc = &mut s.scroll;
     if s.help {
-        help(f, area, &s.errors, sc);
+        help(f, area, &s.errors, s.focus_length, sc);
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -375,36 +406,46 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).spacing(2).areas(inner);
+    // the gauge gives up room on a narrow screen, down to 12 cells, so the counts beside it stay readable (TB-9)
+    let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length((inner.width / 4).clamp(12, 30))]).spacing(2).areas(inner);
     let tone = |n: usize, color| if n > 0 { color } else { DIM };
-    f.render_widget(
-        Paragraph::new(Line::from(
-            vec![
-                Span::styled(format!(" {} open", open.len()), bold(TEXT)),
-                Span::styled("   ● ", fg(tone(overdue, RED))),
-                Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED))),
-                Span::styled("   ● ", fg(tone(due, YELLOW))),
-                Span::styled(format!("{due} due today"), fg(tone(due, YELLOW))),
-                Span::styled("   ✔ ", fg(tone(done, GREEN))),
-                Span::styled(format!("{done} done today"), fg(tone(done, GREEN))),
-            ]
-            .into_iter()
-            .chain(b.sprints.iter().take(2).map(|sp| {
-                let (name, unit) = (sp["name"].as_str().unwrap_or(""), sp["unit"].as_str().unwrap_or(""));
-                if sp["state"] == "over" {
-                    // ended but nobody closed it: say so, so it doesn't look like it's still running
-                    Span::styled(format!("   ◆ {name} {}/{} {unit} · over", sp["done"], sp["scope"]), bold(PEACH))
-                } else {
-                    Span::styled(format!("   ◆ {name} {}/{} {unit} · {}d left", sp["done"], sp["scope"], sp["days_left"]), bold(MAUVE))
-                }
-            }))
-            .chain([Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(SUBTLE))])
-            .collect::<Vec<_>>(),
-        )),
-        left,
-    );
-    let gauge = match (&s.focus, &b.timer) {
-        // a timer started by Claude or `huddle start` shows too, not only the board's own focus
+    let counts = [
+        vec![Span::styled(format!(" {} open", open.len()), bold(TEXT))],
+        vec![Span::styled("   ● ", fg(tone(overdue, RED))), Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED)))],
+        vec![Span::styled("   ● ", fg(tone(due, YELLOW))), Span::styled(format!("{due} due today"), fg(tone(due, YELLOW)))],
+        vec![Span::styled("   ✔ ", fg(tone(done, GREEN))), Span::styled(format!("{done} done today"), fg(tone(done, GREEN)))],
+    ];
+    let sprints = b.sprints.iter().take(2).map(|sp| {
+        let (name, unit) = (sp["name"].as_str().unwrap_or(""), sp["unit"].as_str().unwrap_or(""));
+        vec![if sp["state"] == "over" {
+            // ended but nobody closed it: say so, so it doesn't look like it's still running
+            Span::styled(format!("   ◆ {name} {}/{} {unit} · over", sp["done"], sp["scope"]), bold(PEACH))
+        } else {
+            Span::styled(format!("   ◆ {name} {}/{} {unit} · {}d left", sp["done"], sp["scope"], sp["days_left"]), bold(MAUVE))
+        }]
+    });
+    let file = (!v.file.is_empty()).then(|| vec![Span::styled(format!("   {}", v.file), fg(DIM))]);
+    // items in order of importance, as many as fit: a count shows whole or not at all, and the first sprint or the
+    // file that doesn't fit ends in "…" if there's room for a few words of it
+    let mut stats: Vec<Span> = vec![];
+    let mut room = left.width as usize;
+    for (i, item) in counts.into_iter().chain(sprints).chain(file).enumerate() {
+        let w: usize = item.iter().map(Span::width).sum();
+        if w <= room || i == 0 {
+            room = room.saturating_sub(w);
+            stats.extend(item);
+            continue;
+        }
+        if i >= 4 && room >= 12 {
+            stats.extend(item.into_iter().map(|sp| Span::styled(clip(&sp.content, room), sp.style)));
+        }
+        break;
+    }
+    f.render_widget(Paragraph::new(Line::from(stats)), left);
+    // the focus session shows while its own timer runs; a timer started by Claude or `huddle start` shows too, and
+    // replaces the focus at once when it stopped the focus's timer (TB-6)
+    let focus = s.focus.as_ref().filter(|fo| b.timer.as_ref().is_some_and(|(id, _, _)| *id == fo.id));
+    let gauge = match (focus, &b.timer) {
         (None, Some((id, at, title))) => Gauge::default()
             .ratio(s.gauge.clamp(0.0, 1.0))
             .use_unicode(true)
@@ -476,7 +517,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
         if col.is_empty() {
             let hint = if on { "press a to add" } else { "·" };
             let row = Rect { y: inner.y + inner.height / 2, height: 1.min(inner.height), ..inner };
-            f.render_widget(Paragraph::new(Span::styled(hint, fg(SUBTLE))).centered(), row);
+            f.render_widget(Paragraph::new(Span::styled(hint, fg(DIM))).centered(), row);
             continue;
         }
         for (r, t) in col.iter().skip(top).take(fits).enumerate() {
@@ -547,7 +588,7 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
     }
     let p = Paragraph::new(vec![first, Line::from(meta)]);
     match bg {
-        _ if no_color() && selected => p.style(Style::new().add_modifier(Modifier::REVERSED)),
+        _ if reverse_selection() && selected => p.style(Style::new().add_modifier(Modifier::REVERSED)),
         Some(bg) => p.style(Style::new().bg(c(bg))),
         None => p,
     }
@@ -567,8 +608,20 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
     let block = if all.len() > top + fits { block.title_bottom(more(all.len() - top - fits)) } else { block };
     f.render_widget(block, area);
-    let title_w = (inner.width as usize).saturating_sub(54); // the rest: marks, status, id, project and an 18-cell due date
-    let mut lines = vec![Line::styled(format!("   {:<9}  {:<6} {:<w$}  {:<12} {}", "status", "id", "title", "project", "due", w = title_w), fg(DIM))];
+    // marks, status and id take 23 cells, a project 13 and the due date 18; on a narrow screen the project goes,
+    // then the due date, so the title keeps room to be read (TB-8)
+    let room = |project: bool, due: bool| (inner.width as usize).saturating_sub(23 + if project { 13 } else { 0 } + if due { 18 } else { 0 });
+    let show_project = room(true, true) >= 24;
+    let show_due = show_project || room(false, true) >= 16;
+    let title_w = room(show_project, show_due);
+    let mut head = format!("   {:<9}  {:<6} {:<w$}  ", "status", "id", "title", w = title_w);
+    if show_project {
+        head += &format!("{:<12} ", "project");
+    }
+    if show_due {
+        head += "due";
+    }
+    let mut lines = vec![Line::styled(head, fg(DIM))];
     for (r, t) in all.iter().skip(top).take(fits).enumerate() {
         hits.push((Rect { y: inner.y + 1 + r as u16, height: 1, ..inner }, Hit::Task(t.id)));
         let on = sel == Some(t.id);
@@ -591,14 +644,16 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
             Span::styled(format!("{:<9}  ", t.status), fg(COLUMN[i])),
             Span::styled(format!("{:<6} ", fmt_id(t.id)), fg(DIM)),
             Span::styled(format!("{}  ", pad(&t.title, title_w)), if on { bold(TEXT) } else { fg(TEXT) }),
-            Span::styled(format!("{} ", pad(t.project.as_deref().unwrap_or(""), 12)), fg(TEAL)),
         ];
-        spans.extend(due);
+        if show_project {
+            spans.push(Span::styled(format!("{} ", pad(t.project.as_deref().unwrap_or(""), 12)), fg(TEAL)));
+        }
+        spans.extend(due.filter(|_| show_due));
         let line = Line::from(spans);
-        // under NO_COLOR the selected row is shown in reverse video, not by a background colour alone (T-16)
+        // under NO_COLOR (and the light theme in 16 colours) the selected row is reverse video, not a background (T-16)
         lines.push(if !on {
             line
-        } else if no_color() {
+        } else if reverse_selection() {
             line.style(Style::new().add_modifier(Modifier::REVERSED))
         } else {
             line.style(Style::new().bg(c(SURFACE)))
@@ -703,7 +758,7 @@ fn chart_panel(f: &mut Frame, area: Rect, grow: f64, b: &Board, now: i64) {
 fn project_panel(f: &mut Frame, area: Rect, b: &Board) {
     let block = panel(" projects · this week ".into(), TEAL).padding(Padding::horizontal(1));
     if b.projects.is_empty() {
-        let lines = vec![Line::styled("no projects yet", fg(DIM)), Line::styled("huddle project add <slug>", fg(SUBTLE))];
+        let lines = vec![Line::styled("no projects yet", fg(DIM)), Line::styled("huddle project add <slug>", fg(DIM))];
         return f.render_widget(Paragraph::new(lines).block(block), area);
     }
     let most = b.projects.iter().map(|p| p.open).max().unwrap_or(0).max(1);
@@ -796,9 +851,10 @@ fn overlay(f: &mut Frame, area: Rect, title: &str, hint: &str, color: Rgb) -> (R
 }
 
 /// The prompt's text as lines, with a block cursor on the character it sits before (a space at the end), and
-/// how many of the lines lead up to the cursor, so a long value can scroll to keep it in view.
+/// how many of the lines lead up to the cursor, so a long value can scroll to keep it in view. The cursor covers a
+/// whole grapheme cluster, so an accent or an emoji sequence is never drawn split in two (TB-10).
 fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
-    let chars: Vec<char> = p.value.chars().collect();
+    let chars: Vec<&str> = p.value.graphemes(true).collect();
     let at = p.cursor.min(chars.len());
     let mut lines: Vec<Vec<Span<'static>>> = vec![vec![Span::styled("❯ ", bold(color))]];
     let push = |lines: &mut Vec<Vec<Span<'static>>>, text: String, style: Style| {
@@ -811,9 +867,9 @@ fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec
             }
         }
     };
-    push(&mut lines, chars[..at].iter().collect(), fg(TEXT));
+    push(&mut lines, chars[..at].concat(), fg(TEXT));
     let (under, rest) = match chars.get(at) {
-        Some(&ch) if ch != '\n' => (ch.to_string(), at + 1),
+        Some(&ch) if ch != "\n" => (ch.to_string(), at + 1),
         _ => (" ".to_string(), at),
     };
     let cursor = if !blink {
@@ -825,7 +881,7 @@ fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec
     };
     lines.last_mut().unwrap().push(Span::styled(under, cursor));
     let upto: Vec<Line> = lines.iter().cloned().map(Line::from).collect();
-    push(&mut lines, chars[rest..].iter().collect(), fg(TEXT));
+    push(&mut lines, chars[rest..].concat(), fg(TEXT));
     (lines.into_iter().map(Line::from).collect(), upto)
 }
 
@@ -833,7 +889,7 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
     let ease = 1.0 - (1.0 - progress(t, p.opened, POP)).powi(3); // pops open from 60% width
     let w = (72.0 * (0.6 + 0.4 * ease)) as u16;
     let (color, hint) = match p.action {
-        _ if p.confirm => (RED, "y delete · any other key keeps it"),
+        _ if p.confirm => (RED, "y delete · n or esc keeps it"),
         Action::Search => (PINK, "type to filter · enter keeps it · esc clears"),
         Action::Description(_) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
         _ => (PINK, "enter save · esc cancel · ctrl-u clears"),
@@ -857,7 +913,9 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
     f.render_widget(text.scroll((top as u16, 0)).block(block), r);
 }
 
-fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
+fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc: &mut Scroll) {
+    // the focus length is the one in the config file (TB-12)
+    let focus = format!("focus: {} on it, or stop", plural((focus.as_secs() / 60) as i64, "minute"));
     let keys = [
         ("← → ↑ ↓   h j k l", "pick a task"),
         ("enter", "open the task: everything about it"),
@@ -872,7 +930,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
         ("p +   -", "raise or lower the priority"),
         ("x", "delete it"),
         ("u", "undo the last change"),
-        ("f", "focus: 25 minutes on it, or stop"),
+        ("f", focus.as_str()),
         ("/", "search titles and descriptions"),
         ("P", "show one project at a time"),
         ("tab", "switch between columns and a list"),
@@ -888,6 +946,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
         ("PgUp PgDn", "scroll a page"),
         ("g G  Home End", "go to the top or the end"),
         ("q  esc", "close it"),
+        ("E  f", "on a task page: write the description, focus"),
         ("", ""),
         ("in a prompt", ""),
         ("← →  Home End", "move the cursor"),
@@ -1109,7 +1168,7 @@ fn sprint_screen(f: &mut Frame, area: Rect, sp: &Value, at: Instant, t: Instant,
         let span = (days.len() as f64).max(1.0);
         let label = |d: Option<&Value>| Span::styled(d.map(|d| str_(&d["day"])).unwrap_or_default(), fg(DIM));
         let chart_w = Chart::new(vec![
-            Dataset::default().name("ideal").marker(Marker::Braille).graph_type(GraphType::Line).style(fg(SUBTLE)).data(&ideal),
+            Dataset::default().name("ideal").marker(Marker::Braille).graph_type(GraphType::Line).style(fg(DIM)).data(&ideal),
             Dataset::default().name("remaining").marker(Marker::Braille).graph_type(GraphType::Line).style(bold(PINK)).data(&remaining),
         ])
         .block(panel(" burndown ".into(), PINK))
@@ -1249,7 +1308,7 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         lines.push(Line::styled("nothing recorded", fg(DIM)));
     }
 
-    let (r, block) = overlay(f, area, &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)), "j k scroll · esc closes", COLUMN[i]);
+    let (r, block) = overlay(f, area, &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)), "E description · f focus · j k scroll · esc closes", COLUMN[i]);
     scrolling(f, r, block, lines, sc);
 }
 
@@ -1345,5 +1404,64 @@ mod tests {
         assert_eq!(depth("auto", with(&[])), Depth::X256);
         assert_eq!(depth("16", with(&[("COLORTERM", "truecolor")])), Depth::X16); // asked for by name: wins
         assert_eq!(depth("truecolor", with(&[])), Depth::True);
+    }
+
+    /// WCAG 2 relative luminance and contrast ratio.
+    fn contrast(a: Rgb, b: Rgb) -> f64 {
+        let lin = |v: u8| {
+            let v = v as f64 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: Rgb| 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2);
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Every colour drawn as text reaches 4.5:1 on the background in both themes, and 3:1 on the selected card or
+    /// row (where the bar and bold title also mark it); the body text keeps 4.5:1 there too. The progress fills are
+    /// indicators, held to 3:1 on their track. SUBTLE is left out: it only draws borders and empty bar segments,
+    /// decoration that a title or a count next to it already says (NFR-A11Y-4).
+    #[test]
+    fn text_colours_reach_wcag_contrast_in_both_themes() {
+        let text = [TEXT, DIM, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY];
+        for theme in ["dark", "light"] {
+            let (base, surface) = (tone(BASE, theme), tone(SURFACE, theme));
+            for c in text {
+                let fg = tone(c, theme);
+                assert!(contrast(fg, base) >= 4.5, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the base", contrast(fg, base));
+                assert!(contrast(fg, surface) >= 3.0, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the selection", contrast(fg, surface));
+            }
+            assert!(contrast(tone(TEXT, theme), surface) >= 4.5, "{theme}: text on the selection");
+            for fill in [GREEN, PEACH, MAUVE] {
+                assert!(contrast(tone(fill, theme), surface) >= 3.0, "{theme}: gauge fill {fill:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_theme_in_16_colours_keeps_text_readable_and_the_selection_visible() {
+        use Color::*;
+        let l = Look { theme: "light", depth: Depth::X16 };
+        // xterm's default palette, a stand-in for whatever the terminal's own is
+        let xterm = |c: Color| match c {
+            Black => (0, 0, 0),
+            DarkGray => (127, 127, 127),
+            Gray => (229, 229, 229),
+            White => (255, 255, 255),
+            c => panic!("{c:?} is not a grey"),
+        };
+        let bg = xterm(paint(BASE, l));
+        assert!(contrast(xterm(paint(TEXT, l)), bg) >= 4.5);
+        assert!(contrast(xterm(paint(DIM, l)), bg) >= 3.0); // dim text is dark grey, never grey on white
+        assert_ne!(paint(DIM, l), Gray);
+        assert_ne!(paint(SURFACE, l), paint(BASE, l));
+        assert!(reversed(l)); // and the selection is reverse video, which every palette shows
+        assert!(!reversed(Look { theme: "dark", depth: Depth::X16 }) && !reversed(Look { theme: "light", depth: Depth::True }));
+        // the hues are the dark ANSI ones, which a light terminal draws dark enough to read
+        let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(|c| paint(c, l));
+        assert_eq!(hues, [Red, Yellow, Yellow, Green, Cyan, Blue, Magenta, Magenta]);
+        // dark in 16 colours is as before
+        let dark = Look { theme: "dark", depth: Depth::X16 };
+        assert_eq!([TEXT, DIM, SURFACE, BASE].map(|c| paint(c, dark)), [White, Gray, DarkGray, Black]);
     }
 }

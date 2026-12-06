@@ -16,7 +16,7 @@ Each finding says whether it was **reproduced** (seen happen), or **traced** (fo
 
 ## Fix first
 
-DA-1 to DA-13 are fixed, each with a test. The TB and IC findings are open.
+DA-1 to DA-13 and TB-1 to TB-14 are fixed, each with a test. The IC findings are open.
 
 | # | Finding | Where |
 |---|---|---|
@@ -49,20 +49,20 @@ DA-1 to DA-13 are fixed, each with a test. The TB and IC findings are open.
 
 | ID | Finding | Where | Severity | Confidence |
 |---|---|---|---|---|
-| TB-1 | `a` adds to the column under the cursor when Enter is pressed, not when `a` was; a refresh while typing can move it | `tui.rs:630`, `696` | Medium | Traced |
-| TB-2 | Undoing a due-date change resets a monthly repeat's `recur_day` (the board side is DA-5) | `tui.rs:436`, `board.rs:808` | Medium | Reproduced |
-| TB-3 | The light theme in 16 colours is unreadable: DIM maps to Gray on White, SURFACE and BASE are both White, so the selection doesn't show | `ui.rs:150-160` | Medium | Traced |
-| TB-4 | Light theme in truecolor: YELLOW is 2.31:1 on the Latte base, PEACH 2.64, GREEN 2.96, TEAL 3.31, all under the 4.5:1 text minimum | `ui.rs:57-72` | Low-medium | Measured |
-| TB-5 | The same toast message twice in a row gives no feedback, a side effect of the T-11 fix | `tui.rs:589` | Low-medium | Traced |
-| TB-6 | Focus keeps counting, and hides another running timer, after its own timer is stopped elsewhere | `tui.rs:406-423`, `ui.rs:406-413` | Low-medium | Traced |
-| TB-7 | Ctrl+Alt+letter acts as the plain key on Linux and macOS; the AltGr exception should be Windows only | `tui.rs:801` | Low-medium | Traced |
-| TB-8 | The list view loses task titles under about 70 columns | `ui.rs:570` | Low | Reproduced |
-| TB-9 | Header stats are cut on narrow screens: the gauge is a fixed 30 cells | `ui.rs:378` | Low | Reproduced |
-| TB-10 | The prompt cursor splits combining marks and emoji sequences | `tui.rs:145-154`, `ui.rs:815` | Low | Traced |
-| TB-11 | The task page's hints name keys (`E`, `f`) that do nothing there | `ui.rs:1204`, `1228`, `tui.rs:487` | Low | Traced |
-| TB-12 | Help always says focus lasts 25 minutes, ignoring `focus_minutes` | `ui.rs:875` | Low | Traced |
-| TB-13 | The mouse wheel cancels the delete confirmation | `tui.rs:603`, `969` | Low | Traced |
-| TB-14 | An error closes the prompt and loses the typed text; a failed board load in the main loop quits the board. Also each key loads the board twice, and the stand-up error path skips the 20-entry log cap | `tui.rs:585`, `943`, `977` | Low | Traced |
+| TB-1 | **Fixed:** `a` fixes the column when it is pressed (in the prompt's label, "New task in doing"), so a refresh or a change by Claude while typing can't move the new task. Was: `a` adds to the column under the cursor when Enter is pressed, not when `a` was; a refresh while typing can move it | `tui.rs:630`, `696` | Medium | Traced |
+| TB-2 | **Fixed:** with DA-5, the day a monthly repeat keeps survives the board's undo; a board test sets a due date with `t`, undoes it with `u` and finishes the task, and the next copy is due on the 31st. Was: Undoing a due-date change resets a monthly repeat's `recur_day` (the board side is DA-5) | `tui.rs:436`, `board.rs:808` | Medium | Reproduced |
+| TB-3 | **Fixed:** in 16 colours the light theme maps its greys by role: black text, dark grey dim text, light grey borders, a bright white background; the selected card or row is reverse video there. Was: The light theme in 16 colours is unreadable: DIM maps to Gray on White, SURFACE and BASE are both White, so the selection doesn't show | `ui.rs:150-160` | Medium | Traced |
+| TB-4 | **Fixed:** Latte's yellow, peach, green, teal, pink, blue and greys are darkened, keeping their hue, to at least 4.5:1 on the base (and 3:1 on the selection); Mocha's dim text goes from 4.4:1 to 4.6:1. Text drawn in the border grey uses the dim colour. A test computes every ratio in both themes (NFR-A11Y-4). Was: Light theme in truecolor: YELLOW is 2.31:1 on the Latte base, PEACH 2.64, GREEN 2.96, TEAL 3.31, all under the 4.5:1 text minimum | `ui.rs:57-72` | Low-medium | Measured |
+| TB-5 | **Fixed:** any key that gives a message restarts the toast, even with the same text; a key that says nothing still leaves an error red until it fades. Was: The same toast message twice in a row gives no feedback, a side effect of the T-11 fix | `tui.rs:589` | Low-medium | Traced |
+| TB-6 | **Fixed:** focus ends, and says so, when its timer is stopped or replaced elsewhere, and the header shows the timer that runs instead of the focus countdown. Was: Focus keeps counting, and hides another running timer, after its own timer is stopped elsewhere | `tui.rs:406-423`, `ui.rs:406-413` | Low-medium | Traced |
+| TB-7 | **Fixed:** ctrl+alt+letter is typed as the character only on Windows, which reports AltGr that way; elsewhere it is ignored like ctrl or alt alone. Was: Ctrl+Alt+letter acts as the plain key on Linux and macOS; the AltGr exception should be Windows only | `tui.rs:801` | Low-medium | Traced |
+| TB-8 | **Fixed:** under about 80 columns the list drops its project column, then the due date, so the title keeps at least 16 cells. Was: The list view loses task titles under about 70 columns | `ui.rs:570` | Low | Reproduced |
+| TB-9 | **Fixed:** the gauge takes a quarter of the header (12 to 30 cells); counts show whole or not at all, and a sprint or the file name that doesn't fit ends in "…". Was: Header stats are cut on narrow screens: the gauge is a fixed 30 cells | `ui.rs:378` | Low | Reproduced |
+| TB-10 | **Fixed:** the prompt cursor moves and deletes by grapheme cluster (`unicode-segmentation`, already a dependency) and draws an accent or emoji sequence whole. Was: The prompt cursor splits combining marks and emoji sequences | `tui.rs:145-154`, `ui.rs:815` | Low | Traced |
+| TB-11 | **Fixed:** `E` writes the description and `f` starts or stops focus on the task page, and its bottom line names them. Was: The task page's hints name keys (`E`, `f`) that do nothing there | `ui.rs:1204`, `1228`, `tui.rs:487` | Low | Traced |
+| TB-12 | **Fixed:** help says the configured length ("focus: 50 minutes on it, or stop"). Was: Help always says focus lasts 25 minutes, ignoring `focus_minutes` | `ui.rs:875` | Low | Traced |
+| TB-13 | **Fixed:** only `y` deletes and only `n`, `esc` or `enter` keep the task; the wheel and other keys leave the question open. Was: The mouse wheel cancels the delete confirmation | `tui.rs:603`, `969` | Low | Traced |
+| TB-14 | **Fixed:** a failed answer keeps the prompt open with what was typed; a failed reload keeps the last board and says why (logged once while it lasts); a key typed into an open prompt no longer reads the board again; the stand-up error goes through the same 20-entry log. Was: An error closes the prompt and loses the typed text; a failed board load in the main loop quits the board. Also each key loads the board twice, and the stand-up error path skips the 20-entry log cap | `tui.rs:585`, `943`, `977` | Low | Traced |
 
 ## Interfaces and contracts
 

@@ -138,7 +138,7 @@ huddle
 | Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
 | Find your data | `~/.local/share/huddle/scrum.db`, or the `db` in your config file; `huddle config` says which ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
 | Change settings | `huddle config init` writes a commented config file (`huddle config path` says where): board file, work week, end of day, focus length, light or mono theme, 256 colours, intro on/off ([TR-DATA-8](docs/requirements/technical-requirements.md#data-storage)) |
-| Read a whole task | Press `enter` on it: description, subtasks, time and history; `esc` closes |
+| Read a whole task | Press `enter` on it: description, subtasks, time and history; `E` writes the description, `f` starts focus, `esc` closes |
 | Change priority, or see older done work | `p` or `+` raises, `-` lowers; `D` switches done between today and the last 7 days |
 | See what went wrong | `?` lists the keys and the last 20 errors |
 | Stop the board | Press `q` or `ctrl-c` (a focus session's timer stops too) |
