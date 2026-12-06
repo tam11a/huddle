@@ -20,23 +20,47 @@ pub const PRIORITY: [&str; 4] = ["urgent", "high", "normal", "low"];
 const REFRESH: Duration = Duration::from_secs(2); // picks up what Claude changes while the board is open
 
 pub struct Board {
-    /// One list of tasks per status, in STATUSES order; done holds only what was done today.
+    /// One list of tasks per status, in STATUSES order; done holds what was done today, or in the last 7 days.
     pub cols: Vec<Vec<Task>>,
     pub per_day: Vec<u64>,
     pub projects: Vec<ProjectStat>,
-    /// sprints running now, with their progress
+    /// sprints running now, and those past their end that nobody closed ("over"), with their progress
     pub sprints: Vec<Value>,
+    /// the running timer, wherever it was started: (task, started at, title)
+    pub timer: Option<(i64, i64, String)>,
 }
 
+impl Board {
+    /// Tasks finished today, whichever stretch the done column shows.
+    pub fn done_today(&self) -> usize {
+        self.per_day.last().copied().unwrap_or(0) as usize
+    }
+}
+
+/// The board with done showing today's work.
+#[cfg(test)]
 pub fn load_board(db: &Connection, now: i64) -> Result<Board> {
+    load(db, now, false)
+}
+
+/// The board; `week` makes done show the last 7 days instead of today.
+pub fn load(db: &Connection, now: i64, week: bool) -> Result<Board> {
     // shortcut: shows at most 1000 tasks, page the columns if a board ever grows past that
-    let f = Filter { status: Some("all"), done_since: Some(start_of_day(now)), limit: Some(1000), ..Default::default() };
+    let since = if week { start_of_day(start_of_day(now) - 6 * DAY) } else { start_of_day(now) };
+    let f = Filter { status: Some("all"), done_since: Some(since), limit: Some(1000), ..Default::default() };
     let tasks = board::list_tasks(db, &f, now)?;
+    let timer = match board::running_timer(db)? {
+        Some((_, id, at)) => Some((id, at, board::get_task(db, id)?.title)),
+        None => None,
+    };
+    let mut sprints: Vec<Value> = board::list_sprints(db, false, now)?.into_iter().filter(|s| s["state"] == "running" || s["state"] == "over").collect();
+    sprints.sort_by_key(|s| s["state"] != "running"); // a running sprint first, then any left open past its end
     Ok(Board {
         cols: STATUSES.iter().map(|s| tasks.iter().filter(|t| t.status == *s).cloned().collect()).collect(),
         per_day: board::done_per_day(db, 14, now)?,
         projects: board::project_stats(db, start_of_day(start_of_day(now) - 6 * DAY))?,
-        sprints: board::list_sprints(db, false, now)?.into_iter().filter(|s| s["state"] == "running").collect(),
+        sprints,
+        timer,
     })
 }
 
@@ -53,11 +77,31 @@ pub enum Action {
     Delete(i64),
 }
 
-/// One step back: the task as it was before the last change, or the task the last add created.
+/// One step back: the task as it was before the last change and which fields that change touched, or the task
+/// the last add created.
 #[expect(clippy::large_enum_variant, reason = "only one Undo is ever held, in State; boxing would add an allocation per edit for no saving")]
 enum Undo {
-    Changed(Task),
+    Changed(Task, Vec<&'static str>),
     Added(i64),
+}
+
+/// The fields a patch sets, so undo puts back only those and leaves what Claude changed since alone (T-4).
+fn touched(p: &Patch) -> Vec<&'static str> {
+    let set = [
+        ("status", p.status.is_some() || p.blocked_reason.is_some()),
+        ("title", p.title.is_some()),
+        ("description", p.description.is_some()),
+        ("priority", p.priority.is_some()),
+        ("due", p.due.is_some()),
+        ("project", p.project.is_some()),
+        ("deleted", p.delete || p.restore),
+        ("sprint", p.sprint.is_some()),
+        ("points", p.points.is_some()),
+        ("parent", p.parent.is_some()),
+        ("recur", p.recur.is_some()),
+        ("tags", p.tags.is_some()),
+    ];
+    set.iter().filter(|(_, on)| *on).map(|(f, _)| *f).collect()
 }
 
 pub struct Focus {
@@ -187,6 +231,12 @@ pub struct State {
     pub list: bool,
     pub list_row: i64,
     pub focus: Option<Focus>,
+    /// done shows the last 7 days instead of today
+    pub done_week: bool,
+    /// the last errors, oldest first, with when they happened: the toast fades, this stays (T-10)
+    pub errors: Vec<(i64, String)>,
+    /// said on the terminal after the board closes
+    pub farewell: Option<String>,
     undo: Option<Undo>,
     // motion: when things happened, and the eased values the drawing chases
     pub started: Instant,
@@ -221,6 +271,9 @@ impl State {
             list: false,
             list_row: 0,
             focus: None,
+            done_week: false,
+            errors: vec![],
+            farewell: None,
             undo: None,
             started: t,
             intro: None,
@@ -298,7 +351,7 @@ fn place(s: &mut State, cols: &[Vec<Task>], id: i64) -> bool {
 
 fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
     s.sel = Some(id);
-    place(s, &shown(&load_board(db, now)?, s), id);
+    place(s, &shown(&load(db, now, s.done_week)?, s), id);
     Ok(())
 }
 
@@ -330,31 +383,38 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
             let t = board::update_task(db, &id.to_string(), &Patch { delete: true, ..Default::default() }, now)?;
             s.msg = format!("{} {}: add undone", fmt_id(t.id), t.title);
         }
-        Some(Undo::Changed(p)) => {
+        Some(Undo::Changed(p, fields)) => {
             let cur = board::get_task(db, p.id)?;
             let (priority, project) = (p.priority.to_string(), p.project.clone().unwrap_or_default());
             let due = p.due_at.map_or("none".into(), crate::time::fmt_local_iso);
             let or_none = |v: Option<String>| v.unwrap_or_else(|| "none".into());
             let (sprint, points) = (or_none(p.sprint_id.map(|i| i.to_string())), or_none(p.points.map(|n| n.to_string())));
             let (parent, recur, tags) = (or_none(p.parent_id.map(|i| i.to_string())), or_none(p.recur.clone()), p.tags.join(","));
+            // only what the last change touched goes back; anything else changed since (by Claude, say) stays
+            let on = |f: &str| fields.contains(&f);
+            let back = |f: &str, v: &'_ str| -> Option<String> { on(f).then(|| v.to_string()) };
+            let (status, title, description) = (back("status", &p.status), back("title", &p.title), back("description", &p.description));
+            let (priority, due, project) = (back("priority", &priority), back("due", &due), back("project", &project));
+            let (sprint, points, parent, recur, tags) =
+                (back("sprint", &sprint), back("points", &points), back("parent", &parent), back("recur", &recur), back("tags", &tags));
             let t = board::update_task(
                 db,
                 &p.id.to_string(),
                 &Patch {
-                    status: Some(&p.status),
-                    blocked_reason: p.blocked_reason.as_deref(),
-                    title: Some(&p.title),
-                    description: Some(&p.description),
-                    priority: Some(&priority),
-                    due: Some(&due),
-                    project: Some(&project),
-                    restore: cur.deleted_at.is_some() && p.deleted_at.is_none(),
+                    status: status.as_deref(),
+                    blocked_reason: if on("status") { p.blocked_reason.as_deref() } else { None },
+                    title: title.as_deref(),
+                    description: description.as_deref(),
+                    priority: priority.as_deref(),
+                    due: due.as_deref(),
+                    project: project.as_deref(),
+                    restore: on("deleted") && cur.deleted_at.is_some() && p.deleted_at.is_none(),
                     delete: false,
-                    sprint: Some(&sprint),
-                    points: Some(&points),
-                    parent: Some(&parent),
-                    recur: Some(&recur),
-                    tags: Some(&tags),
+                    sprint: sprint.as_deref(),
+                    points: points.as_deref(),
+                    parent: parent.as_deref(),
+                    recur: recur.as_deref(),
+                    tags: tags.as_deref(),
                 },
                 now,
             )?;
@@ -425,7 +485,7 @@ pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
     let spot = ratatui::layout::Position { x, y };
     // cards are recorded after their column, so the last match is the most specific
     let Some(&(_, hit)) = s.hits.iter().rev().find(|(r, _)| r.contains(spot)) else { return };
-    let Ok(b) = load_board(db, now) else { return };
+    let Ok(b) = load(db, now, s.done_week) else { return };
     let cols = shown(&b, s);
     match hit {
         Hit::Task(id) => {
@@ -442,7 +502,7 @@ pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
 fn change(s: &mut State, db: &Connection, id: i64, p: &Patch, what: &str, go: bool, now: i64) -> Result<()> {
     let before = board::get_task(db, id)?;
     let t = board::update_task(db, &id.to_string(), p, now)?;
-    s.undo = Some(Undo::Changed(before));
+    s.undo = Some(Undo::Changed(before, touched(p)));
     if go {
         follow(s, db, t.id, now)?;
     }
@@ -458,7 +518,6 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
         return;
     }
     let before = s.msg.clone();
-    s.err = false;
     let r = if s.prompt.is_some() {
         type_into(s, k, db, now)
     } else if screen_open(s) {
@@ -467,15 +526,28 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
     } else {
         board_key(s, k, db, now)
     };
-    if let Err(e) = r {
-        s.msg = e.0;
-        s.err = true;
-        s.prompt = None;
-    }
-    if s.err || s.msg != before {
-        s.toast = Instant::now();
+    match r {
+        Err(e) => {
+            s.errors.push((now, e.0.clone()));
+            if s.errors.len() > ERRORS {
+                s.errors.remove(0);
+            }
+            s.msg = e.0;
+            s.err = true;
+            s.prompt = None;
+            s.toast = Instant::now();
+        }
+        // a key that says nothing new leaves the toast as it is: an error stays red until it fades (T-11)
+        Ok(()) if s.msg != before => {
+            s.err = false;
+            s.toast = Instant::now();
+        }
+        Ok(()) => {}
     }
 }
+
+/// How many errors the help screen keeps.
+const ERRORS: usize = 20;
 
 fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     let Some(p) = s.prompt.as_mut() else { return Ok(()) };
@@ -506,11 +578,18 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
 fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Result<()> {
     match a {
         Action::Add => {
-            let here = STATUSES[s.col];
+            // in the list view the column cursor is hidden, so a new task goes to todo there (T-8)
+            let here = if s.list { "todo" } else { STATUSES[s.col] };
             let status = if here == "blocked" || here == "done" { "todo" } else { here };
-            let t = board::add_task(db, &NewTask { title: v, status: Some(status), ..Default::default() }, now)?;
+            // a project filter gives the new task that project, so it stays on screen
+            let t = board::add_task(db, &NewTask { title: v, status: Some(status), project: s.project.as_deref(), ..Default::default() }, now)?;
+            let shown_now = shown(&load(db, now, s.done_week)?, s).iter().flatten().any(|x| x.id == t.id);
+            let cleared = !shown_now && !s.filter.is_empty();
+            if cleared {
+                s.filter.clear(); // the search would hide it
+            }
             follow(s, db, t.id, now)?;
-            s.msg = format!("{} {}: added", fmt_id(t.id), t.title);
+            s.msg = format!("{} {}: added{}", fmt_id(t.id), t.title, if cleared { "; search cleared to show it" } else { "" });
             s.flash = Some((t.id, Instant::now()));
             s.undo = Some(Undo::Added(t.id));
             Ok(())
@@ -519,9 +598,9 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.filter = v.to_string();
             Ok(())
         }
-        Action::Points(id) => {
-            change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v.is_empty() || v == "none" { "points cleared" } else { "points set" }, false, now)
-        }
+        // like the due prompt, an empty answer keeps what's there; "none" clears (T-6)
+        Action::Points(_) if v.is_empty() => Ok(()),
+        Action::Points(id) => change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v == "none" { "points cleared" } else { "points set" }, false, now),
         Action::Tags(id) => change(s, db, id, &Patch { tags: Some(v), ..Default::default() }, if v.is_empty() { "tags cleared" } else { "tags set" }, false, now),
         Action::Description(id) => change(s, db, id, &Patch { description: Some(v), ..Default::default() }, "description saved", false, now),
         Action::Project(id) => {
@@ -540,7 +619,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
 }
 
 fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
-    let b = load_board(db, now)?;
+    let b = load(db, now, s.done_week)?;
     let cols = shown(&b, s);
     let t = selected(s, &cols);
     s.scroll.top = 0; // no screen is open, so the next one starts at its top
@@ -552,6 +631,10 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         "up" | "k" | "wheelup" => s.rows[s.col] -= 1,
         "down" | "j" | "wheeldown" => s.rows[s.col] += 1,
         "tab" => s.list = !s.list,
+        "D" => {
+            s.done_week = !s.done_week;
+            s.msg = if s.done_week { "done shows the last 7 days".into() } else { "done shows today".into() };
+        }
         "return" => {
             if let Some(t) = &t {
                 s.task_page = Some(load_page(db, t.id, now)?);
@@ -617,7 +700,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                 }
                 "n" => {
                     let now_pts = t.points.map_or("none".into(), |p| p.to_string());
-                    ask(s, &format!("Points (now {now_pts}; a number, or none to clear)"), "", Action::Points(t.id));
+                    ask(s, &format!("Points (now {now_pts}; a number; enter keeps it, none clears)"), "", Action::Points(t.id));
                 }
                 "g" => ask(s, "Tags (comma-separated; empty clears)", &t.tags.join(", "), Action::Tags(t.id)),
                 "f" => {
@@ -627,9 +710,14 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                     s.msg = format!("focus: {} min on {} {}", FOCUS.as_secs() / 60, fmt_id(t.id), t.title);
                 }
                 "t" => ask(s, "Due (fri, tomorrow 9:30, none)", "", Action::Due(t.id)),
-                "p" => {
-                    let p = (t.priority + 3) % 4;
-                    change(s, db, t.id, &Patch { priority: Some(&p.to_string()), ..Default::default() }, &format!("priority {}", PRIORITY[p as usize]), false, now)?
+                // p and + raise, - lowers; they stop at urgent and low instead of wrapping round
+                "p" | "+" | "-" => {
+                    let p = if k == "-" { (t.priority + 1).min(3) } else { (t.priority - 1).max(0) };
+                    if p == t.priority {
+                        s.msg = format!("{} {}: already {}", fmt_id(t.id), t.title, PRIORITY[p as usize]);
+                    } else {
+                        change(s, db, t.id, &Patch { priority: Some(&p.to_string()), ..Default::default() }, &format!("priority {}", PRIORITY[p as usize]), false, now)?
+                    }
                 }
                 "x" => {
                     s.prompt = Some(Prompt {
@@ -749,16 +837,62 @@ pub fn main() -> Result<()> {
     let mut term = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(stdout()))?;
     term.clear()?;
     let out = run(&mut term, &db, &mut s, &file);
+    leave(&mut s, &db, now());
     drop(modes);
+    if let Some(m) = &s.farewell {
+        eprintln!("{m}");
+    }
     out
 }
 
+/// Characters whose key is down. A release that brings a character no held key typed is Alt-numpad input
+/// (Alt+0233 → é), which Windows delivers only on the Alt key's release (T-12).
+#[derive(Default)]
+struct Held(Vec<(char, Instant)>);
+
+impl Held {
+    /// Notes a key event; true when it is a release that carries a typed character.
+    fn typed_on_release(&mut self, e: &KeyEvent, t: Instant) -> bool {
+        let KeyCode::Char(c) = e.code else { return false };
+        // held keys repeat, so an entry this old is a key whose release went to another window
+        self.0.retain(|(_, at)| t.saturating_duration_since(*at) < Duration::from_secs(2));
+        if e.kind != KeyEventKind::Release {
+            self.0.retain(|(h, _)| *h != c);
+            self.0.push((c, t));
+            return false;
+        }
+        if self.0.is_empty() {
+            return true;
+        }
+        // a held key coming up; with shift let go first it can bring another character, so never type it
+        let i = self.0.iter().position(|(h, _)| *h == c).unwrap_or(0);
+        self.0.remove(i);
+        false
+    }
+}
+
+/// A key from the terminal. The first one only skips the intro, except ctrl-c, which always quits (T-13).
+fn on_key(s: &mut State, k: &str, db: &Connection, now: i64) {
+    if s.intro.take().is_none() || k == "\x03" {
+        press(s, k, db, now);
+    }
+}
+
+/// On the way out: a focus session's timer stops with the board, and says so once the terminal is back.
+fn leave(s: &mut State, db: &Connection, now: i64) {
+    let Some(f) = s.focus.take() else { return };
+    if board::stop_timer_on(db, f.id, now).unwrap_or(false) {
+        s.farewell = Some(format!("huddle: stopped the focus timer on {} {} after {} min", fmt_id(f.id), f.title, f.started.elapsed().as_secs() / 60));
+    }
+}
+
 fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file: &str) -> Result<()> {
-    let mut b = load_board(db, now())?;
+    let mut b = load(db, now(), s.done_week)?;
     let mut loaded = Instant::now();
+    let mut held = Held::default();
     while !s.quit {
         if loaded.elapsed() >= REFRESH {
-            b = load_board(db, now())?;
+            b = load(db, now(), s.done_week)?;
             // the task page follows changes too; if the task can't be read for a moment it stays as it was
             if let Some(Ok(p)) = s.task_page.as_ref().map(|p| load_page(db, p.task.id, now())) {
                 s.task_page = Some(p);
@@ -773,10 +907,14 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
             continue;
         }
         match event::read()? {
-            Event::Key(e) if e.kind != KeyEventKind::Release => {
-                if s.intro.take().is_none() {
-                    press(s, &key_name(&e, s.prompt.is_some()), db, now()); // any key skips the intro instead
-                }
+            Event::Key(e) => {
+                let k = match e.code {
+                    // only Windows reports releases; most repeat a press, but an Alt-numpad character comes only this way
+                    KeyCode::Char(c) if cfg!(windows) && held.typed_on_release(&e, Instant::now()) => c.to_string(),
+                    _ if e.kind == KeyEventKind::Release => continue,
+                    _ => key_name(&e, s.prompt.is_some()),
+                };
+                on_key(s, &k, db, now());
             }
             Event::Paste(text) if s.intro.is_none() => paste(s, &text),
             Event::Mouse(m) if s.intro.is_none() => match m.kind {
@@ -788,7 +926,7 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
             Event::Resize(..) => {}
             _ => continue,
         }
-        b = load_board(db, now())?;
+        b = load(db, now(), s.done_week)?;
         loaded = Instant::now();
     }
     Ok(())
@@ -1065,7 +1203,9 @@ mod tests {
 
         let b = load_board(&db, now()).unwrap();
         keys(&mut s, &db, &["?"]);
-        assert!(has(&screen(&mut s, &b, now()), "raise the priority"));
+        let lines = screen(&mut s, &b, now());
+        // the toast is long gone; the error log keeps it (T-10)
+        assert!(has(&lines, "recent errors (1)") && has(&lines, "blocking a task needs a reason"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["s"]); // other keys leave help open, and do nothing else
         assert!(s.help && s.standup.is_none());
         keys(&mut s, &db, &["q"]);
@@ -1284,5 +1424,166 @@ mod tests {
         keys(&mut s, &db, &["?"]);
         click(&mut s, x, y - 1, &db, now()); // ignored under a screen
         assert_eq!(s.sel, Some(3));
+    }
+
+    #[test]
+    fn undo_puts_back_only_what_the_last_change_touched() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Old title", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["e", "ctrl-u", "N", "e", "w", "return"]);
+        // Claude changes other fields before the undo
+        board::update_task(&db, "1", &Patch { priority: Some("urgent"), description: Some("from Claude"), ..Default::default() }, now()).unwrap();
+        keys(&mut s, &db, &["u"]);
+        let t = board::get_task(&db, 1).unwrap();
+        assert_eq!((t.title.as_str(), t.priority, t.description.as_str()), ("Old title", 0, "from Claude"));
+    }
+
+    #[test]
+    fn an_empty_points_prompt_keeps_the_points_and_none_clears_them() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Card", status: Some("doing"), points: Some("5"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["n", "return"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().points, Some(5));
+        keys(&mut s, &db, &["n", "n", "o", "n", "e", "return"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().points, None);
+    }
+
+    #[test]
+    fn a_new_task_stays_in_sight_under_filters_and_in_the_list() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_project(&db, "web", "/tmp/web", false).unwrap();
+        add_in(&db, "Login page", "doing");
+        let mut s = State::new();
+        let run = |s: &mut State, ks: Vec<String>| keys(s, &db, &ks.iter().map(String::as_str).collect::<Vec<_>>());
+        keys(&mut s, &db, &["P"]); // web
+        run(&mut s, [vec!["a".into()], typed("Header"), vec!["return".into()]].concat());
+        assert_eq!(board::get_task(&db, 2).unwrap().project.as_deref(), Some("web"));
+        keys(&mut s, &db, &["escape", "/", "L", "o", "g", "return"]);
+        run(&mut s, [vec!["a".into()], typed("Footer"), vec!["return".into()]].concat());
+        assert!(s.filter.is_empty() && s.msg.contains("search cleared"), "{}", s.msg);
+        keys(&mut s, &db, &["right", "right", "right", "tab"]); // done column, then the list
+        run(&mut s, [vec!["a".into()], typed("Listed"), vec!["return".into()]].concat());
+        assert_eq!(board::get_task(&db, 4).unwrap().status, "todo");
+    }
+
+    #[test]
+    fn an_error_stays_red_until_it_fades_and_is_logged() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "A", "doing");
+        add_in(&db, "B", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["b", "return"]);
+        assert!(s.err);
+        keys(&mut s, &db, &["down", "tab"]);
+        assert!(s.err && s.msg.contains("reason"), "{}", s.msg);
+        keys(&mut s, &db, &["d"]);
+        assert!(!s.err);
+        assert_eq!(s.errors.len(), 1);
+        for _ in 0..25 {
+            keys(&mut s, &db, &["b", "return"]);
+        }
+        assert_eq!(s.errors.len(), 20);
+    }
+
+    #[test]
+    fn alt_numpad_characters_come_on_release_without_double_typing() {
+        let t = Instant::now();
+        let ev = |c, kind| KeyEvent::new_with_kind(KeyCode::Char(c), KeyModifiers::NONE, kind);
+        let mut held = Held::default();
+        assert!(!held.typed_on_release(&ev('a', KeyEventKind::Press), t));
+        assert!(!held.typed_on_release(&ev('a', KeyEventKind::Release), t)); // an ordinary key coming up
+        assert!(held.typed_on_release(&ev('é', KeyEventKind::Release), t)); // Alt+0233: nothing held
+        assert!(!held.typed_on_release(&ev('2', KeyEventKind::Press), t)); // shift+é on a French keyboard
+        assert!(!held.typed_on_release(&ev('é', KeyEventKind::Release), t)); // shift let go first: not typed again
+        assert!(held.typed_on_release(&ev('ñ', KeyEventKind::Release), t));
+        held.typed_on_release(&ev('x', KeyEventKind::Press), t);
+        assert!(held.typed_on_release(&ev('ü', KeyEventKind::Release), t + Duration::from_secs(3))); // x's release went elsewhere
+    }
+
+    #[test]
+    fn ctrl_c_during_the_intro_quits() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        s.intro = Some(Instant::now());
+        on_key(&mut s, "q", &db, now());
+        assert!(s.intro.is_none() && !s.quit); // a key only skips the intro
+        s.intro = Some(Instant::now());
+        on_key(&mut s, "\x03", &db, now());
+        assert!(s.quit);
+    }
+
+    #[test]
+    fn priority_goes_up_and_down_and_stops_at_the_ends() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "A", "doing");
+        let mut s = State::new();
+        let prio = || board::get_task(&db, 1).unwrap().priority;
+        keys(&mut s, &db, &["-", "-", "-"]);
+        assert_eq!(prio(), 3);
+        assert!(s.msg.contains("already low"));
+        keys(&mut s, &db, &["+", "p", "p", "p", "p"]);
+        assert_eq!(prio(), 0);
+        assert!(s.msg.contains("already urgent"));
+    }
+
+    #[test]
+    fn widths_count_cells_and_marks_need_no_colour() {
+        let db = board::open_db(":memory:").unwrap();
+        let due = now() - 3 * DAY;
+        let iso = crate::time::fmt_local_iso(due);
+        board::add_task(&db, &NewTask { title: &"日本語".repeat(12), status: Some("doing"), priority: Some("urgent"), due: Some(&iso), ..Default::default() }, now())
+            .unwrap();
+        board::add_task(&db, &NewTask { title: "Plain", status: Some("todo"), priority: Some("high"), due: Some(&iso), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &["tab"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        let when = format!("! {}", crate::time::fmt_when(due));
+        let row = |id: &str| lines.iter().find(|l| l.contains(id)).cloned().unwrap_or_default();
+        let (wide, plain) = (row("#1 "), row("#2 "));
+        assert!(wide.contains(&when) && plain.contains(&when), "the due date fits after a wide title:\n{}", lines.join("\n"));
+        assert!(wide.contains("U doing") && plain.contains("H todo"), "{wide}\n{plain}");
+        // both dates start in the same cell
+        let cell = |l: &str| l.split(&when).next().map(|p| p.chars().count()); // one symbol per cell in the test buffer
+        assert_eq!(cell(&wide), cell(&plain));
+    }
+
+    #[test]
+    fn the_header_shows_any_timer_and_an_unclosed_sprint() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Started by Claude", "doing");
+        board::start_timer(&db, "1", now()).unwrap();
+        board::add_sprint(&db, "Old sprint", None, Some("2026-01-05"), Some("2026-01-16"), None, at("2026-01-05T09:00")).unwrap();
+        let lines = screen(&mut State::new(), &board_now(&db), now());
+        assert!(has(&lines, "on #1 Started by Claude") && has(&lines, "Old sprint") && has(&lines, "Old sprint 0/0 tasks · over"), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn quitting_during_focus_stops_its_timer_and_says_so() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Deep work", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &["f", "q"]);
+        assert!(s.quit && board::running_timer(&db).unwrap().is_some());
+        leave(&mut s, &db, now());
+        assert!(board::running_timer(&db).unwrap().is_none());
+        assert!(s.farewell.as_deref().is_some_and(|m| m.contains("stopped the focus timer on #1")));
+    }
+
+    #[test]
+    fn done_shows_today_or_the_last_seven_days() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Finished on Monday", "doing");
+        board::update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, now() - 3 * DAY).unwrap();
+        let mut s = State::new();
+        let b = load(&db, now(), s.done_week).unwrap();
+        assert!(!has(&screen(&mut s, &b, now()), "Finished on"));
+        keys(&mut s, &db, &["D"]);
+        let b = load(&db, now(), s.done_week).unwrap();
+        let lines = screen(&mut s, &b, now());
+        assert!(has(&lines, "Finished on") && has(&lines, "done · 7 days") && has(&lines, "0 done today"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["D"]);
+        assert!(!s.done_week);
     }
 }

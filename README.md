@@ -109,7 +109,9 @@ huddle
 | Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
 | Find your data | `~/.local/share/huddle/scrum.db`, or the file in `SCRUM_DB` ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
 | Read a whole task | Press `enter` on it: description, subtasks, time and history; `esc` closes |
-| Stop the board | Press `q` or `ctrl-c` |
+| Change priority, or see older done work | `p` or `+` raises, `-` lowers; `D` switches done between today and the last 7 days |
+| See what went wrong | `?` lists the keys and the last 20 errors |
+| Stop the board | Press `q` or `ctrl-c` (a focus session's timer stops too) |
 | Stop the MCP server | Nothing to do: it ends with the Claude Code session |
 
 To use the board from another MCP client, such as Claude Desktop or Claude Code without the plugin:

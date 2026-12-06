@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle meets 20 of 32 quality requirements in full and 7 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
+huddle meets 21 of 32 quality requirements in full and 6 in part; 5 are planned. Its strongest qualities are privacy and data safety. Its weakest is packaging. The performance targets are proposed and have not been measured.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -11,11 +11,11 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Performance](#performance) | 2 | 2 | 0 |
 | [Portability](#portability) | 2 | 0 | 1 |
 | [Usability](#usability) | 2 | 0 | 1 |
-| [Accessibility](#accessibility) | 1 | 1 | 1 |
+| [Accessibility](#accessibility) | 2 | 0 | 1 |
 | [Maintainability](#maintainability) | 3 | 1 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 2 | 1 | 0 |
-| **Total** | **20** | **7** | **5** |
+| **Total** | **21** | **6** | **5** |
 
 ## Privacy
 
@@ -66,7 +66,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
 | NFR-A11Y-1 | Turn colour off when `NO_COLOR` is set | Done | `ui.rs:50` |
-| NFR-A11Y-2 | Never carry meaning by colour alone. **Gap:** priority and overdue are shown by colour only | Partial | `ui.rs:268`, `ui.rs:274` |
+| NFR-A11Y-2 | Never carry meaning by colour alone | Done | Urgent and high show as U and H, overdue dates as "!", and under `NO_COLOR` the selected list row is reverse video (`ui.rs:122`, `ui.rs:360`) |
 | NFR-A11Y-3 | Offer a light theme and a 256-colour fallback | Planned | Today: truecolor Catppuccin Mocha only |
 
 ## Maintainability

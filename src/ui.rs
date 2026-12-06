@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 type Rgb = (u8, u8, u8);
 const TEXT: Rgb = (205, 214, 244);
@@ -87,14 +89,38 @@ fn progress(t: Instant, since: Instant, span: Duration) -> f64 {
     (t.saturating_duration_since(since).as_secs_f64() / span.as_secs_f64()).min(1.0)
 }
 
+/// Fits text into `w` terminal cells, cutting between whole characters (a CJK character takes two cells, an
+/// emoji with its modifiers is one grapheme) and ending with "…" when cut (T-15).
 fn clip(s: &str, w: usize) -> String {
-    if s.chars().count() <= w {
-        s.into()
-    } else if w == 0 {
-        String::new()
-    } else {
-        s.chars().take(w - 1).chain(['…']).collect()
+    if s.width() <= w {
+        return s.into();
     }
+    let mut out = String::new();
+    let mut used = 0;
+    for g in s.graphemes(true) {
+        let gw = g.width();
+        if used + gw + 1 > w {
+            break;
+        }
+        out.push_str(g);
+        used += gw;
+    }
+    if w > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// Clips and pads text to exactly `w` cells, so list columns line up whatever the script.
+fn pad(s: &str, w: usize) -> String {
+    let s = clip(s, w);
+    let fill = w.saturating_sub(s.width());
+    s + &" ".repeat(fill)
+}
+
+/// The priority as a mark that doesn't need colour: urgent and high get letters (NFR-A11Y-2).
+fn prio_mark(p: i64) -> &'static str {
+    ["U ", "H ", "● ", "○ "][p.clamp(0, 3) as usize]
 }
 
 fn panel(title: String, color: Rgb) -> Block<'static> {
@@ -135,7 +161,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         }
         s.intro = None;
     }
-    let (done, doing) = (b.cols[5].len(), b.cols[2].len());
+    let (done, doing) = (b.done_today(), b.cols[2].len());
     s.gauge_to = if done + doing == 0 { 0.0 } else { done as f64 / (done + doing) as f64 };
     s.gauge = if (s.gauge_to - s.gauge).abs() < 0.002 { s.gauge_to } else { s.gauge + (s.gauge_to - s.gauge) * 0.2 };
     s.grow = (s.grow + 0.07).min(1.0);
@@ -162,7 +188,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     footer(f, foot, s, v.t);
     let sc = &mut s.scroll;
     if s.help {
-        help(f, area, sc);
+        help(f, area, &s.errors, sc);
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -187,7 +213,7 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let open: Vec<&Task> = b.cols.iter().flatten().filter(|t| t.status != "done").collect();
     let overdue = open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).count();
     let due = open.iter().filter(|t| t.due_at.is_some_and(|d| d >= today && d < tomorrow)).count();
-    let (done, doing) = (b.cols[5].len(), b.cols[2].len());
+    let (done, doing) = (b.done_today(), b.cols[2].len());
     let live = if next_frame(s, v.t) == FRAME { SPIN[(v.t.saturating_duration_since(s.started).as_millis() / 80 % 10) as usize] } else { "●" };
 
     let block = Block::bordered()
@@ -218,50 +244,55 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(30)]).spacing(2).areas(inner);
     let tone = |n: usize, color| if n > 0 { color } else { DIM };
     f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(format!(" {} open", open.len()), bold(TEXT)),
-            Span::styled("   ● ", fg(tone(overdue, RED))),
-            Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED))),
-            Span::styled("   ● ", fg(tone(due, YELLOW))),
-            Span::styled(format!("{due} due today"), fg(tone(due, YELLOW))),
-            Span::styled("   ✔ ", fg(tone(done, GREEN))),
-            Span::styled(format!("{done} done today"), fg(tone(done, GREEN))),
-            Span::styled(
-                b.sprints
-                    .first()
-                    .map(|sp| {
-                        format!(
-                            "   ◆ {} {}/{} {} · {}d left",
-                            sp["name"].as_str().unwrap_or(""),
-                            sp["done"],
-                            sp["scope"],
-                            sp["unit"].as_str().unwrap_or(""),
-                            sp["days_left"]
-                        )
-                    })
-                    .unwrap_or_default(),
-                bold(MAUVE),
-            ),
-            Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(SUBTLE)),
-        ])),
+        Paragraph::new(Line::from(
+            vec![
+                Span::styled(format!(" {} open", open.len()), bold(TEXT)),
+                Span::styled("   ● ", fg(tone(overdue, RED))),
+                Span::styled(format!("{overdue} overdue"), fg(tone(overdue, RED))),
+                Span::styled("   ● ", fg(tone(due, YELLOW))),
+                Span::styled(format!("{due} due today"), fg(tone(due, YELLOW))),
+                Span::styled("   ✔ ", fg(tone(done, GREEN))),
+                Span::styled(format!("{done} done today"), fg(tone(done, GREEN))),
+            ]
+            .into_iter()
+            .chain(b.sprints.iter().take(2).map(|sp| {
+                let (name, unit) = (sp["name"].as_str().unwrap_or(""), sp["unit"].as_str().unwrap_or(""));
+                if sp["state"] == "over" {
+                    // ended but nobody closed it: say so, so it doesn't look like it's still running
+                    Span::styled(format!("   ◆ {name} {}/{} {unit} · over", sp["done"], sp["scope"]), bold(PEACH))
+                } else {
+                    Span::styled(format!("   ◆ {name} {}/{} {unit} · {}d left", sp["done"], sp["scope"], sp["days_left"]), bold(MAUVE))
+                }
+            }))
+            .chain([Span::styled(if v.file.is_empty() { String::new() } else { format!("   {}", v.file) }, fg(SUBTLE))])
+            .collect::<Vec<_>>(),
+        )),
         left,
     );
-    let gauge = match &s.focus {
-        Some(fo) => {
-            let gone = v.t.saturating_duration_since(fo.started).min(fo.length);
-            let left = (fo.length - gone).as_secs();
-            let ring = ["○", "◔", "◑", "◕", "●"][(progress(v.t, fo.started, fo.length) * 4.0) as usize];
-            Gauge::default()
-                .ratio(progress(v.t, fo.started, fo.length))
-                .use_unicode(true)
-                .label(format!("{ring} {:02}:{:02} focus {}", left / 60, left % 60, fmt_id(fo.id)))
-                .gauge_style(Style::new().fg(c(PEACH)).bg(c(SURFACE)))
-        }
-        None => Gauge::default()
+    let gauge = match (&s.focus, &b.timer) {
+        // a timer started by Claude or `huddle start` shows too, not only the board's own focus
+        (None, Some((id, at, title))) => Gauge::default()
             .ratio(s.gauge.clamp(0.0, 1.0))
             .use_unicode(true)
-            .label(format!("today {done}/{}", done + doing))
-            .gauge_style(Style::new().fg(c(GREEN)).bg(c(SURFACE))),
+            .label(format!("⧗ {} on {} {}", fmt_minutes((v.now - at).max(0)), fmt_id(*id), title))
+            .gauge_style(Style::new().fg(c(PEACH)).bg(c(SURFACE))),
+        (fo, _) => match fo {
+            Some(fo) => {
+                let gone = v.t.saturating_duration_since(fo.started).min(fo.length);
+                let left = (fo.length - gone).as_secs();
+                let ring = ["○", "◔", "◑", "◕", "●"][(progress(v.t, fo.started, fo.length) * 4.0) as usize];
+                Gauge::default()
+                    .ratio(progress(v.t, fo.started, fo.length))
+                    .use_unicode(true)
+                    .label(format!("{ring} {:02}:{:02} focus {}", left / 60, left % 60, fmt_id(fo.id)))
+                    .gauge_style(Style::new().fg(c(PEACH)).bg(c(SURFACE)))
+            }
+            None => Gauge::default()
+                .ratio(s.gauge.clamp(0.0, 1.0))
+                .use_unicode(true)
+                .label(format!("today {done}/{}", done + doing))
+                .gauge_style(Style::new().fg(c(GREEN)).bg(c(SURFACE))),
+        },
     };
     f.render_widget(gauge, right);
 }
@@ -298,7 +329,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
         let (on, color) = (i == s.col, COLUMN[i]);
         let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
             Span::styled(" ● ", fg(color)),
-            Span::styled(STATUSES[i], if on { bold(color) } else { fg(TEXT) }),
+            Span::styled(if i == 5 && s.done_week { "done · 7 days" } else { STATUSES[i] }, if on { bold(color) } else { fg(TEXT) }),
             Span::styled(format!(" {} ", col.len()), fg(DIM)),
         ]));
         let inner = block.inner(areas[i]);
@@ -344,14 +375,14 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
     };
     let first = Line::from(vec![
         bar.clone(),
-        Span::styled(if done { "✔ " } else { "● " }, fg(if done { GREEN } else { PRIO[t.priority as usize] })),
+        Span::styled(if done { "✔ " } else { prio_mark(t.priority) }, fg(if done { GREEN } else { PRIO[t.priority as usize] })),
         Span::styled(format!("{id} "), fg(DIM)),
         Span::styled(clip(&t.title, w.saturating_sub(4 + id.len())), title_style),
     ]);
     let mut meta = vec![bar, Span::raw("  ")];
     if let Some(d) = t.due_at {
         let (label, tone) = if d < today {
-            (fmt_day(d), RED)
+            (format!("! {}", fmt_day(d)), RED)
         } else if d < tomorrow {
             (format!("today {}", fmt_hm(d)), YELLOW)
         } else {
@@ -402,7 +433,7 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
     let block = if all.len() > top + fits { block.title_bottom(more(all.len() - top - fits)) } else { block };
     f.render_widget(block, area);
-    let title_w = (inner.width as usize).saturating_sub(48);
+    let title_w = (inner.width as usize).saturating_sub(54); // the rest: marks, status, id, project and an 18-cell due date
     let mut lines = vec![Line::styled(format!("   {:<9}  {:<6} {:<w$}  {:<12} {}", "status", "id", "title", "project", "due", w = title_w), fg(DIM))];
     for (r, t) in all.iter().skip(top).take(fits).enumerate() {
         hits.push((Rect { y: inner.y + 1 + r as u16, height: 1, ..inner }, Hit::Task(t.id)));
@@ -418,19 +449,26 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
             } else {
                 DIM
             };
-            Span::styled(fmt_when(d), fg(tone))
+            Span::styled(if tone == RED { format!("! {}", fmt_when(d)) } else { fmt_when(d) }, fg(tone))
         });
         let mut spans = vec![
             Span::styled(if on { "▌" } else { " " }, fg(COLUMN[i])),
-            Span::styled("● ", fg(if t.status == "done" { GREEN } else { PRIO[t.priority as usize] })),
+            Span::styled(if t.status == "done" { "✔ " } else { prio_mark(t.priority) }, fg(if t.status == "done" { GREEN } else { PRIO[t.priority as usize] })),
             Span::styled(format!("{:<9}  ", t.status), fg(COLUMN[i])),
             Span::styled(format!("{:<6} ", fmt_id(t.id)), fg(DIM)),
-            Span::styled(format!("{:<w$}  ", clip(&t.title, title_w), w = title_w), if on { bold(TEXT) } else { fg(TEXT) }),
-            Span::styled(format!("{:<12} ", clip(t.project.as_deref().unwrap_or(""), 12)), fg(TEAL)),
+            Span::styled(format!("{}  ", pad(&t.title, title_w)), if on { bold(TEXT) } else { fg(TEXT) }),
+            Span::styled(format!("{} ", pad(t.project.as_deref().unwrap_or(""), 12)), fg(TEAL)),
         ];
         spans.extend(due);
         let line = Line::from(spans);
-        lines.push(if on && !no_color() { line.style(Style::new().bg(c(SURFACE))) } else { line });
+        // under NO_COLOR the selected row is shown in reverse video, not by a background colour alone (T-16)
+        lines.push(if !on {
+            line
+        } else if no_color() {
+            line.style(Style::new().add_modifier(Modifier::REVERSED))
+        } else {
+            line.style(Style::new().bg(c(SURFACE)))
+        });
     }
     if all.is_empty() {
         lines.push(Line::styled("   nothing matches · esc clears the filters", fg(DIM)));
@@ -535,14 +573,14 @@ fn project_panel(f: &mut Frame, area: Rect, b: &Board) {
         return f.render_widget(Paragraph::new(lines).block(block), area);
     }
     let most = b.projects.iter().map(|p| p.open).max().unwrap_or(0).max(1);
-    let name_w = b.projects.iter().map(|p| p.slug.chars().count()).max().unwrap_or(0).min(12);
+    let name_w = b.projects.iter().map(|p| p.slug.width()).max().unwrap_or(0).min(12);
     let lines: Vec<Line> = b
         .projects
         .iter()
         .map(|p| {
             let filled = ((p.open as f64 / most as f64) * 6.0).ceil() as usize;
             Line::from(vec![
-                Span::styled(format!("{:<name_w$} ", clip(&p.slug, name_w)), fg(TEAL)),
+                Span::styled(format!("{} ", pad(&p.slug, name_w)), fg(TEAL)),
                 Span::styled("▰".repeat(filled), fg(BLUE)),
                 Span::styled("▱".repeat(6 - filled), fg(SUBTLE)),
                 Span::styled(format!(" {} open", p.open), fg(TEXT)),
@@ -589,6 +627,7 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
         ("/", "search"),
         ("tab", "list"),
         ("f", "focus"),
+        ("p -", "priority"),
         ("u", "undo"),
         ("s", "stand-up"),
         ("r", "report"),
@@ -598,7 +637,7 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
     let hints: Vec<Span> = keys.iter().flat_map(|(k, d)| [Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]).collect();
     let age = progress(t, s.toast, TOAST);
     let toast = if s.msg.is_empty() || age >= 1.0 { String::new() } else { format!(" {} {} ", if s.err { "✖" } else { "✔" }, s.msg) };
-    let width = (toast.chars().count() as u16).min(area.width / 2);
+    let width = (toast.width() as u16).min(area.width / 2);
     let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area);
     f.render_widget(Paragraph::new(Line::from(hints)), left);
     if !toast.is_empty() {
@@ -684,7 +723,7 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
     f.render_widget(text.scroll((top as u16, 0)).block(block), r);
 }
 
-fn help(f: &mut Frame, area: Rect, sc: &mut Scroll) {
+fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], sc: &mut Scroll) {
     let keys = [
         ("← → ↑ ↓   h j k l", "pick a task"),
         ("enter", "open the task: everything about it"),
@@ -696,7 +735,7 @@ fn help(f: &mut Frame, area: Rect, sc: &mut Scroll) {
         ("o", "set the project"),
         ("n  g", "set story points, or tags"),
         ("t", "set the due date"),
-        ("p", "raise the priority"),
+        ("p +   -", "raise or lower the priority"),
         ("x", "delete it"),
         ("u", "undo the last change"),
         ("f", "focus: 25 minutes on it, or stop"),
@@ -722,14 +761,18 @@ fn help(f: &mut Frame, area: Rect, sc: &mut Scroll) {
         ("", ""),
         ("mouse", "click picks, the wheel scrolls"),
     ];
-    let lines: Vec<Line> = keys
-        .iter()
-        .map(|(k, d)| {
-            let style = if d.is_empty() { bold(MAUVE) } else { bold(PINK) };
-            Line::from(vec![Span::styled(format!("{k:>17}"), style), Span::styled(format!("   {d}"), fg(TEXT))])
-        })
-        .collect();
-    let (r, block) = overlay(f, centered(area, 60, keys.len() as u16 + 3), "keys", "j k scroll · q closes", MAUVE);
+    // errors first, newest on top: the toast fades in seconds, this keeps them (T-10)
+    let mut lines: Vec<Line> = vec![];
+    if !errors.is_empty() {
+        lines.push(Line::styled(format!("recent errors ({})", errors.len()), bold(RED)));
+        lines.extend(errors.iter().rev().map(|(at, e)| Line::from(vec![Span::styled(format!("{}  ", fmt_when(*at)), fg(DIM)), Span::styled(e.clone(), fg(TEXT))])));
+        lines.push(Line::raw(""));
+    }
+    lines.extend(keys.iter().map(|(k, d)| {
+        let style = if d.is_empty() { bold(MAUVE) } else { bold(PINK) };
+        Line::from(vec![Span::styled(format!("{k:>17}"), style), Span::styled(format!("   {d}"), fg(TEXT))])
+    }));
+    let (r, block) = overlay(f, centered(area, 60, lines.len() as u16 + 3), "keys", "j k scroll · q closes", MAUVE);
     scrolling(f, r, block, lines, sc);
 }
 
@@ -1092,4 +1135,18 @@ fn intro(f: &mut Frame, area: Rect, age: Duration, now: i64) {
         Line::from(vec![Span::styled(face[3].clone(), fg(PINK)), gap, Span::styled(if filled < 24 { "loading your board…" } else { "ready" }, fg(DIM))]),
     ];
     f.render_widget(Paragraph::new(lines), centered(area, 60, 4));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_counts_cells_and_cuts_between_whole_characters() {
+        assert_eq!(clip("日本語", 6), "日本語");
+        assert_eq!(clip("日本語", 4), "日…"); // two cells each, plus the ellipsis
+        assert_eq!(clip("e\u{301}tude", 3), "e\u{301}t…"); // é written as e + accent stays whole
+        assert_eq!(clip("👍🏽 ok", 3), "👍🏽…");
+        assert_eq!(pad("日本", 6), "日本  ");
+    }
 }
