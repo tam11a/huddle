@@ -92,6 +92,13 @@ fn every_entry_point_reads_one_config_file() {
     let t: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(t["due"], "Mon 2 Nov, 09:15"); // end_of_day from the config
     assert!(db.exists());
+    // a repeat with no due date: its next copy is due at end_of_day too, not a hard-coded 18:00
+    assert!(run(&["add", "Stretch", "--every", "daily"]).0);
+    let (ok, out, err) = run(&["move", "2", "done"]);
+    assert!(ok, "{err}");
+    let next = serde_json::from_str::<serde_json::Value>(&out).unwrap()["next"].as_str().unwrap().to_string();
+    let (_, out, _) = run(&["show", &next]);
+    assert!(out.contains(", 09:15\""), "{out}");
     assert!(run(&["hook", "session"]).1.contains("Ship it")); // the session hook sees the same board
     let (_, out, _) = run(&["config"]);
     let c: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -137,7 +144,10 @@ fn export_import_and_backup_round_trip_through_files() {
     assert!(shown.contains("Ship it") && shown.contains("Use semver") && shown.contains("release"), "{shown}");
     let (ok, _, err) = run("b.db", &["import", "board.json"]);
     assert!(!ok && err.contains("--merge"), "{err}");
-    assert!(run("b.db", &["import", "board.json", "--merge"]).0);
+    // b.db already holds this export, so merging it again would double every task: refused unless forced
+    let (ok, _, err) = run("b.db", &["import", "board.json", "--merge"]);
+    assert!(!ok && err.contains("already imported"), "{err}");
+    assert!(run("b.db", &["import", "board.json", "--merge", "--force"]).0);
     assert_eq!(run("b.db", &["list"]).1.matches("Ship it").count(), 2);
     let (_, csv, _) = run("a.db", &["export", "--format", "csv"]);
     assert!(csv.starts_with("id,title,status") && csv.contains("1,Ship it,todo,normal"), "{csv}");

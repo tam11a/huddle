@@ -38,6 +38,11 @@ pub fn start_of_day(ms: i64) -> i64 {
     at_local(local(ms).date_naive().and_time(NaiveTime::MIN))
 }
 
+/// The wall-clock time (hour, minute) on the local day of `ms`, safe across DST.
+pub fn at_time_on(ms: i64, (h, m): (u32, u32)) -> i64 {
+    at_local(local(ms).date_naive().and_hms_opt(h, m, 0).unwrap_or_default())
+}
+
 /// The next local midnight after `ms`, safe across DST.
 pub fn next_day(ms: i64) -> i64 {
     at_local((local(ms).date_naive() + Duration::days(1)).and_time(NaiveTime::MIN))
@@ -106,10 +111,27 @@ pub fn iso_date(ms: i64) -> String {
 
 /// A time the board can show as a real date: years 1000 to 9999.
 fn in_range(ms: i64, input: &str) -> Result<i64, String> {
-    match DateTime::from_timestamp_millis(ms) {
+    in_range_in(&Local, ms, input)
+}
+
+/// in_range, with the year counted on the calendar of `tz` (the local one), not UTC's.
+fn in_range_in<Tz: TimeZone>(tz: &Tz, ms: i64, input: &str) -> Result<i64, String> {
+    match DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(tz)) {
         Some(d) if (1000..=9999).contains(&d.year()) => Ok(ms),
         _ => Err(format!("\"{input}\" is too far away (years 1000-9999 only)")),
     }
+}
+
+/// RFC 3339 with or without seconds: "2026-12-31T09:30:00Z", "2026-12-31T09:30Z", "2026-12-31T09:30+01:00".
+fn rfc3339(input: &str) -> Option<i64> {
+    let s = input.trim().to_uppercase();
+    DateTime::parse_from_rfc3339(&s)
+        .ok()
+        .or_else(|| {
+            let s = s.strip_suffix('Z').map_or(s.clone(), |s| format!("{s}+00:00"));
+            DateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M%:z").ok()
+        })
+        .map(|d| d.timestamp_millis())
 }
 
 /// "+14d" or "in 2 weeks": counted from a moment rather than naming a day.
@@ -182,9 +204,7 @@ pub fn parse_when_eod(input: &str, now: i64, eod: (u32, u32)) -> Result<i64, Str
             return in_range(t, input);
         }
     }
-    DateTime::parse_from_rfc3339(input.trim())
-        .map(|d| d.timestamp_millis())
-        .ok()
+    rfc3339(input)
         .or_else(|| NaiveDateTime::parse_from_str(input.trim(), "%Y-%m-%dT%H:%M:%S").ok().map(at_local))
         .ok_or_else(|| format!("can't read the date/time \"{input}\" (try 2026-10-31, tomorrow 9:30, fri, next fri, +2h, +2w)"))
         .and_then(|ms| in_range(ms, input))
@@ -255,6 +275,20 @@ pub fn at(s: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rfc3339_without_seconds_reads_and_the_year_range_is_local() {
+        let utc = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+        assert_eq!(parse_when("2026-12-31T09:30Z", 0), Ok(utc("2026-12-31T09:30:00Z")));
+        assert_eq!(parse_when("2026-12-31t09:30z", 0), Ok(utc("2026-12-31T09:30:00Z")));
+        assert_eq!(parse_when("2026-12-31T09:30+01:00", 0), Ok(utc("2026-12-31T08:30:00Z")));
+        assert_eq!(parse_when("2026-12-31T09:30:15Z", 0), Ok(utc("2026-12-31T09:30:15Z")));
+        // 23:30 on 31 Dec 9999 in New York is already 10000 in UTC, but it's 9999 on the clock the user reads
+        let late = utc("9999-12-31T23:30:00-05:00");
+        assert_eq!(in_range_in(&FixedOffset::west_opt(5 * 3600).unwrap(), late, "x"), Ok(late));
+        assert!(in_range_in(&FixedOffset::east_opt(0).unwrap(), late, "x").is_err());
+        assert!(in_range_in(&FixedOffset::east_opt(0).unwrap(), i64::MAX, "x").is_err()); // past any calendar, not 1970
+    }
     use chrono::{FixedOffset, MappedLocalTime};
 
     /// A made-up zone like London in 2026: UTC+0, and UTC+1 from 29 Mar 01:00 UTC to 25 Oct 01:00 UTC.

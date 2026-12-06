@@ -75,15 +75,22 @@ pub fn db_file() -> Result<String> {
 
 /// The board file and what chose it: "SCRUM_DB", "config" or "default".
 pub fn db_source() -> Result<(String, &'static str)> {
-    db_file_from(|k| env::var_os(k), crate::config::get().db.as_deref())
+    db_file_from(|k| env::var_os(k), crate::config::get().db.as_deref(), cfg!(windows))
 }
 
 /// The board file from SCRUM_DB, the config file's `db`, XDG_DATA_HOME, HOME or USERPROFILE. With none of them it
 /// fails rather than fall back to a path relative to the current folder, which would quietly start a second board.
-fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option<&str>) -> Result<(String, &'static str)> {
+/// SCRUM_DB follows the config file's `db` rules (absolute, or `~/`; on Windows a drive letter, a network path or a Git
+/// Bash `/c/...` path), so a relative one can't start a board in every folder; ":memory:" is a board that lasts one run.
+fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option<&str>, windows: bool) -> Result<(String, &'static str)> {
     let var = |k: &str| var(k).filter(|v| !v.is_empty());
     if let Some(f) = var("SCRUM_DB") {
-        return Ok((f.to_string_lossy().into(), "SCRUM_DB"));
+        let f = f.to_string_lossy();
+        if f == ":memory:" {
+            return Ok((f.into(), "SCRUM_DB"));
+        }
+        let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);
+        return crate::config::board_path(&f, home.as_deref(), windows, "SCRUM_DB").map(|f| (f, "SCRUM_DB")).map_err(Error::invalid);
     }
     if let Some(f) = config {
         return Ok((f.into(), "config"));
@@ -169,12 +176,59 @@ pub fn open_db(file: &str) -> Result<Connection> {
         fs::create_dir_all(dir)?;
     }
     let db = Connection::open(file)?;
-    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    for (v, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-        tx(&db, || Ok(db.execute_batch(&format!("{sql}\nPRAGMA user_version = {};", v + 1))?))?;
+    // the timeout first, so a second process switching a new board to WAL at the same moment waits instead of failing
+    db.busy_timeout(Duration::from_secs(5))?;
+    // switching to WAL needs the file to itself, and SQLite skips the busy handler where waiting could deadlock, so a
+    // board opened by several processes at once retries for as long as the timeout would have waited
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)) {
+            Err(e) if is_busy(&e) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            r => {
+                r?;
+                break;
+            }
+        }
     }
+    db.execute_batch("PRAGMA foreign_keys=ON;")?;
+    migrate(&db)?;
     Ok(db)
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
+}
+
+/// Brings the board up to the newest schema, one migration per transaction. The version is read again inside each
+/// write transaction, so when several processes open a new or older board at once, each migration runs exactly once
+/// and the others see it done. A board from a newer huddle is refused rather than written with an older schema.
+fn migrate(db: &Connection) -> Result<()> {
+    let known = MIGRATIONS.len() as i64;
+    let newer = |v: i64| Error::invalid(format!("this board was made by a newer huddle (schema {v}; this huddle knows up to {known}); upgrade huddle"));
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > known {
+        return Err(newer(version));
+    }
+    if version == known {
+        return Ok(());
+    }
+    loop {
+        let done = tx(db, || {
+            let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if v > known {
+                return Err(newer(v));
+            }
+            if v == known {
+                return Ok(true);
+            }
+            let Some(sql) = usize::try_from(v).ok().and_then(|i| MIGRATIONS.get(i)) else { return Err(newer(v)) };
+            db.execute_batch(&format!("{sql}\nPRAGMA user_version = {};", v + 1))?;
+            Ok(false)
+        })?;
+        if done {
+            return Ok(());
+        }
+    }
 }
 
 /// Runs `f` in a write transaction; inside one already (one board call made of others), it joins that one.
@@ -693,38 +747,54 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
 
 /// Finishing a repeating task makes its next copy: same details, parent and sprint, back in todo, due at the next turn
 /// of its rule. If the task's sprint has closed, the copy goes in the current sprint, or none. Finishing it again after
-/// it was reopened gives back the copy made the first time instead of making a second one.
+/// it was reopened brings back the copy made the first time instead of making a second one, rebuilt from the task as
+/// it is now (its rule, title, sprint and tags may have changed meanwhile) with a due date that is never in the past.
+/// A task with no due date repeats from today at the configured end of day.
 fn repeat(db: &Connection, t: &Task, now: i64) -> Result<i64> {
     let earlier: Option<(i64, Option<i64>)> =
         db.query_row("SELECT id, deleted_at FROM tasks WHERE repeat_of = ?1 ORDER BY id DESC LIMIT 1", [t.id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    match earlier {
+    let reuse = match earlier {
         Some((id, None)) => return Ok(id),
-        Some((id, Some(_))) if withdrawn(db, id)? => {
-            db.execute("UPDATE tasks SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now])?;
-            log_event(db, "task.restore", Some(id), json!({ "fields": ["deleted_at"], "auto": format!("{} finished again", fmt_id(t.id)) }), now)?;
-            return Ok(id);
-        }
-        _ => {}
-    }
+        Some((id, Some(_))) if withdrawn(db, id)? => Some(id),
+        _ => None,
+    };
     let (project, sprint_closed, day): (Option<i64>, bool, Option<u32>) = db.query_row(
         "SELECT t.project_id, COALESCE(s.closed_at IS NOT NULL, 0), t.recur_day FROM tasks t LEFT JOIN sprints s ON s.id = t.sprint_id WHERE t.id = ?1",
         [t.id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let sprint = if sprint_closed { current_sprint(db, project, now).ok() } else { t.sprint_id };
-    let from = t.due_at.unwrap_or_else(|| start_of_day(now) + 18 * 3_600_000);
+    let from = t.due_at.unwrap_or_else(|| crate::time::at_time_on(now, crate::config::get().end_of_day));
     let day = day.unwrap_or_else(|| crate::time::day_of_month(from));
     let due = next_due(t.recur.as_deref().unwrap_or("daily"), from, now, Some(day));
-    db.execute(
-        "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, points, recur, sprint_id, repeat_of, recur_day, parent_id)
-         SELECT project_id, title, description, 'todo', priority, ?2, ?3, ?3, points, recur, ?4, id, ?5,
-             (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL)
-         FROM tasks t WHERE id = ?1",
-        params![t.id, due, now, sprint, day],
-    )?;
-    let id = db.last_insert_rowid();
+    let id = match reuse {
+        Some(id) => {
+            db.execute(
+                "UPDATE tasks SET (project_id, title, description, status, priority, due_at, updated_at, points, recur, sprint_id, recur_day, parent_id,
+                     blocked_reason, done_at, deleted_at) =
+                 (SELECT project_id, title, description, 'todo', priority, ?2, ?3, points, recur, ?4, ?5,
+                     (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL), NULL, NULL, NULL
+                  FROM tasks t WHERE t.id = ?1)
+                 WHERE id = ?6",
+                params![t.id, due, now, sprint, day, id],
+            )?;
+            log_event(db, "task.restore", Some(id), json!({ "fields": ["deleted_at", "due_at"], "auto": format!("{} finished again", fmt_id(t.id)) }), now)?;
+            id
+        }
+        None => {
+            db.execute(
+                "INSERT INTO tasks (project_id, title, description, status, priority, due_at, created_at, updated_at, points, recur, sprint_id, repeat_of, recur_day, parent_id)
+                 SELECT project_id, title, description, 'todo', priority, ?2, ?3, ?3, points, recur, ?4, id, ?5,
+                     (SELECT p.id FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL)
+                 FROM tasks t WHERE id = ?1",
+                params![t.id, due, now, sprint, day],
+            )?;
+            let id = db.last_insert_rowid();
+            log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id) }), now)?;
+            id
+        }
+    };
     set_tags(db, id, &t.tags)?;
-    log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id) }), now)?;
     Ok(id)
 }
 
@@ -803,13 +873,24 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
         if let Some(pr) = p.priority.filter(|x| !x.is_empty()) {
             put("priority", Sql::Integer(parse_priority(pr)?));
         }
-        if let Some(d) = p.due {
-            let due = if d.is_empty() || d == "none" { None } else { Some(parse_when(d, now)?) };
-            if due != cur.due_at {
-                put("due_at", due.map_or(Sql::Null, Sql::Integer));
-                // a due date set by hand is the day a monthly repeat keeps
-                put("recur_day", due.map_or(Sql::Null, |d| Sql::Integer(crate::time::day_of_month(d).into())));
-            }
+        let new_due = match p.due {
+            Some(d) => Some(if d.is_empty() || d == "none" { None } else { Some(parse_when(d, now)?) }),
+            None => None,
+        };
+        if let Some(due) = new_due.filter(|d| *d != cur.due_at) {
+            put("due_at", due.map_or(Sql::Null, Sql::Integer));
+        }
+        // The day a monthly repeat keeps is taken from the due date when the repeat is set, or when a task that doesn't
+        // repeat yet gets a due date. Moving one copy's due date (and moving it back, as an undo does) keeps the day,
+        // so a repeat on the 31st that lands on Feb 28 still comes back on Mar 31.
+        let day_of = |d: Option<i64>| d.map_or(Sql::Null, |d| Sql::Integer(crate::time::day_of_month(d).into()));
+        let recur_day: Option<i64> = db.query_row("SELECT recur_day FROM tasks WHERE id = ?1", [id], |r| r.get(0))?;
+        if p.recur.is_some_and(|r| !r.trim().is_empty()) {
+            put("recur_day", day_of(new_due.unwrap_or(cur.due_at)));
+        } else if let Some(due) = new_due.filter(|d| *d != cur.due_at)
+            && (cur.recur.is_none() || recur_day.is_none())
+        {
+            put("recur_day", day_of(due));
         }
         if let Some(pj) = p.project {
             put("project_id", project_id(db, Some(pj))?.map_or(Sql::Null, Sql::Integer));
@@ -1862,7 +1943,8 @@ fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// Live tasks (not deleted) as CSV, one row each, with a header. Dates are local ISO with the offset.
+/// Live tasks (not deleted) as CSV, one row each, with a header. Dates are local ISO with the offset. The tags cell
+/// joins a task's tags with commas, which a tag can never contain (tags are split on commas when set or imported).
 pub fn export_csv(db: &Connection) -> Result<String> {
     let mut out = String::from("id,title,status,priority,project,sprint,parent,points,due,tags,repeats,created,done,blocked_reason,description\r\n");
     let opt = |v: Option<i64>, f: fn(i64) -> String| v.map(f).unwrap_or_default();
@@ -1877,7 +1959,7 @@ pub fn export_csv(db: &Connection) -> Result<String> {
             opt(parent, |p| p.to_string()),
             opt(points, |p| p.to_string()),
             opt(due, iso_local),
-            tags.join(";"),
+            tags.join(","),
             recur.unwrap_or_default(),
             iso_local(created),
             opt(done, iso_local),
@@ -1956,6 +2038,12 @@ fn json_to_sql(v: &Value, what: &str) -> Result<Sql> {
     })
 }
 
+/// A short fingerprint of an export's content (64-bit FNV-1a of its JSON, in hex), the same for the same file.
+fn export_fingerprint(data: &Value) -> String {
+    let hash = data.to_string().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
 /// Counts of what an empty board would hold no rows of.
 fn board_is_empty(db: &Connection) -> Result<bool> {
     for table in EXPORT_TABLES {
@@ -1970,7 +2058,11 @@ fn board_is_empty(db: &Connection) -> Result<bool> {
 /// Restores a JSON export. Into an empty board everything keeps its id, so "#12" still means the same task. A board
 /// with anything on it is refused unless `merge`: then every row is added alongside what's there with a new id
 /// (references follow), and a project whose slug is already registered is the same project. All or nothing.
-pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Value> {
+///
+/// Each import records the export's fingerprint, so merging the same export into a board that already has it is
+/// refused unless `force` (it would add every task twice). A merged timer that was running when the export was taken
+/// is stopped at the export's time, so at most one timer runs.
+pub fn import(db: &Connection, data: &Value, merge: bool, force: bool, now: i64) -> Result<Value> {
     let version = data.get("huddle_export").and_then(Value::as_i64);
     if version != Some(EXPORT_VERSION) {
         return err(match version {
@@ -1982,12 +2074,28 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
     if data.get("schema").and_then(Value::as_i64).is_some_and(|s| s > schema) {
         return err("this export was made by a newer huddle; update huddle first");
     }
+    let fingerprint = export_fingerprint(data);
     tx(db, || {
         let empty = board_is_empty(db)?;
         if !empty && !merge {
             return err(
                 "the board isn't empty; import into a new board (set SCRUM_DB or db in the config file to a new file), or add --merge to add the export's rows alongside",
             );
+        }
+        if !empty && !force {
+            let before: Option<i64> = db
+                .query_row(
+                    "SELECT created_at FROM events WHERE type = 'board.import' AND json_extract(payload, '$.export') = ?1 ORDER BY id DESC LIMIT 1",
+                    [&fingerprint],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(at) = before {
+                return err(format!(
+                    "this export was already imported into this board ({}); importing it again would add every task twice. Add --force to do it anyway",
+                    fmt_when(at)
+                ));
+            }
         }
         let keep_ids = empty;
         let mut ids: std::collections::HashMap<&str, std::collections::HashMap<i64, i64>> = std::collections::HashMap::new();
@@ -2040,12 +2148,22 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
                 if table == "tasks" {
                     for tag in row.get("tags").and_then(Value::as_array).into_iter().flatten() {
                         let Some(tag) = tag.as_str() else { return err("a task's tags must be strings") };
-                        db.execute("INSERT OR IGNORE INTO tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+                        // the same rules as setting tags, so a tag never holds a comma
+                        for tag in parse_tags(tag) {
+                            db.execute("INSERT OR IGNORE INTO tags (task_id, tag) VALUES (?1, ?2)", params![id, tag])?;
+                        }
                     }
                 }
                 n += 1;
             }
             counts.insert(table.into(), json!(n));
+        }
+        if !keep_ids {
+            // a timer running when the export was taken stops then, so the board keeps one timer at most
+            let taken = data.get("exported_at").and_then(Value::as_i64).unwrap_or(now).min(now);
+            for id in ids.get("time_entries").into_iter().flat_map(|m| m.values()) {
+                db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE id = ?1 AND ended_at IS NULL", params![id, taken])?;
+            }
         }
         let tasks = ids.remove("tasks").unwrap_or_default();
         for (task, column, points_at) in later {
@@ -2053,15 +2171,15 @@ pub fn import(db: &Connection, data: &Value, merge: bool, now: i64) -> Result<Va
                 db.execute(&format!("UPDATE tasks SET {column} = ?1 WHERE id = ?2"), params![to, id])?;
             }
         }
-        let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids });
+        let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids, "export": fingerprint });
         log_event(db, "board.import", None, result.clone(), now)?;
         Ok(result)
     })
 }
 
 /// A consistent copy of the board in one SQLite file, taken with VACUUM INTO, so it is safe while Claude or the board
-/// is writing. By default it goes next to the board as `<name>-backup-<date>-<time>.db`; an existing file is never
-/// overwritten.
+/// is writing. By default it goes next to the board as `<name>-backup-<date>-<time>.db`, with `-2`, `-3`… added when
+/// that name is taken; a file named with `out` that already exists is refused. An existing file is never overwritten.
 pub fn backup(db: &Connection, out: Option<&str>, now: i64) -> Result<Value> {
     let board = db.path().unwrap_or_default();
     let file = match out {
@@ -2070,7 +2188,11 @@ pub fn backup(db: &Connection, out: Option<&str>, now: i64) -> Result<Value> {
         None => {
             let p = Path::new(board);
             let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scrum".into());
-            p.with_file_name(format!("{stem}-backup-{}.db", crate::time::stamp(now)))
+            let stamp = crate::time::stamp(now);
+            (1..)
+                .map(|n| p.with_file_name(if n == 1 { format!("{stem}-backup-{stamp}.db") } else { format!("{stem}-backup-{stamp}-{n}.db") }))
+                .find(|f| !f.exists())
+                .unwrap_or_default()
         }
     };
     if file.exists() {
@@ -2483,6 +2605,63 @@ mod tests {
         }
     }
 
+    fn remove_board(file: &Path) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{ext}", file.to_string_lossy()));
+        }
+    }
+
+    /// Opens `file` from `n` threads at the same moment, each with its own connection, as several sessions would.
+    fn open_at_once(file: &Path, n: usize) -> Vec<Result<i64>> {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = (0..n)
+            .map(|_| {
+                let (start, file) = (start.clone(), file.to_string_lossy().into_owned());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let db = open_db(&file)?;
+                    Ok(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    #[test]
+    fn many_sessions_opening_a_new_or_older_board_at_once_all_succeed() {
+        let known = MIGRATIONS.len() as i64;
+        for round in 0..10 {
+            let file = env::temp_dir().join(format!("huddle-race-{}-{round}.db", std::process::id()));
+            remove_board(&file);
+            if round % 2 == 1 {
+                // an older board: only migration 1, as huddle 0.6 left it
+                let old = Connection::open(&file).unwrap();
+                old.execute_batch(&format!("{}\nPRAGMA user_version = 1;", MIGRATIONS[0])).unwrap();
+            }
+            for r in open_at_once(&file, 8) {
+                assert_eq!(r.map_err(|e| e.0).unwrap(), known, "round {round}");
+            }
+            remove_board(&file);
+        }
+    }
+
+    #[test]
+    fn a_board_from_a_newer_huddle_is_refused_untouched() {
+        let file = env::temp_dir().join(format!("huddle-newer-{}.db", std::process::id()));
+        remove_board(&file);
+        let newer = MIGRATIONS.len() as i64 + 1;
+        {
+            let db = open_db(&file.to_string_lossy()).unwrap();
+            db.execute_batch(&format!("PRAGMA user_version = {newer};")).unwrap();
+        }
+        let e = open_db(&file.to_string_lossy()).unwrap_err().0;
+        assert!(e.contains(&format!("newer huddle (schema {newer}")) && e.contains("upgrade huddle"), "{e}");
+        let check = Connection::open(&file).unwrap();
+        assert_eq!(check.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), newer);
+        drop(check);
+        remove_board(&file);
+    }
+
     #[test]
     fn a_failed_commit_rolls_back() {
         let db = db();
@@ -2497,13 +2676,12 @@ mod tests {
     fn no_home_is_an_error_not_a_relative_path() {
         use std::ffi::OsString;
         let with_config = |vars: &'static [(&'static str, &'static str)], config: Option<&str>| {
-            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config).map(|(f, _)| f)
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config, false).map(|(f, _)| f)
         };
         let with = |vars| with_config(vars, None);
         assert!(with(&[]).unwrap_err().0.contains("HOME"));
         assert!(with(&[("HOME", "")]).is_err());
         assert!(with(&[("XDG_DATA_HOME", "relative/data")]).is_err()); // a relative XDG_DATA_HOME doesn't count
-        assert_eq!(with(&[("SCRUM_DB", "board.db")]).unwrap(), "board.db"); // asked for by name: fine
         let home = with(&[("USERPROFILE", "/u/me")]).unwrap();
         assert!(Path::new(&home).starts_with("/u/me") && home.ends_with("scrum.db"), "{home}");
     }
@@ -2512,12 +2690,30 @@ mod tests {
     fn the_config_file_chooses_the_board_unless_scrum_db_is_set() {
         use std::ffi::OsString;
         let with = |vars: &'static [(&'static str, &'static str)], config: Option<&str>| {
-            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config)
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), config, false)
         };
         assert_eq!(with(&[("HOME", "/u/me")], Some("/b/mine.db")).unwrap(), ("/b/mine.db".to_string(), "config"));
         assert_eq!(with(&[], Some("/b/mine.db")).unwrap(), ("/b/mine.db".to_string(), "config")); // no HOME needed
         assert_eq!(with(&[("SCRUM_DB", "/b/env.db")], Some("/b/mine.db")).unwrap(), ("/b/env.db".to_string(), "SCRUM_DB"));
         assert_eq!(with(&[("HOME", "/u/me")], None).unwrap().1, "default");
+    }
+
+    #[test]
+    fn scrum_db_must_be_absolute_like_the_config_files_db() {
+        use std::ffi::OsString;
+        let with = |vars: &'static [(&'static str, &'static str)], windows: bool| {
+            db_file_from(move |k| vars.iter().find(|v| v.0 == k).map(|v| OsString::from(v.1)), None, windows).map(|(f, _)| f).map_err(|e| e.0)
+        };
+        // a relative SCRUM_DB would start a new board in every folder
+        assert!(with(&[("SCRUM_DB", "board.db"), ("HOME", "/u/me")], false).unwrap_err().contains("SCRUM_DB must be an absolute path"));
+        assert!(with(&[("SCRUM_DB", "boards/b.db")], true).unwrap_err().contains("absolute path"));
+        assert_eq!(with(&[("SCRUM_DB", ":memory:")], false).unwrap(), ":memory:"); // tests use a board that lasts one run
+        assert_eq!(with(&[("SCRUM_DB", "/b/env.db")], false).unwrap(), "/b/env.db");
+        assert!(with(&[("SCRUM_DB", "~/b.db"), ("HOME", "/u/me")], false).unwrap().ends_with("b.db"));
+        // on Windows: a drive letter or network path, a Git Bash path read as its drive, nothing on "the current drive"
+        assert_eq!(with(&[("SCRUM_DB", r"C:\b\env.db")], true).unwrap(), r"C:\b\env.db");
+        assert_eq!(with(&[("SCRUM_DB", "/c/hudtest/x.db")], true).unwrap(), r"C:\hudtest\x.db");
+        assert!(with(&[("SCRUM_DB", r"\boards\env.db")], true).unwrap_err().contains("drive letter"));
     }
 
     #[test]
@@ -2602,10 +2798,13 @@ mod tests {
             dues.push(get_task(&db, id).unwrap().due_at);
         }
         assert_eq!(dues, [Some(at("2027-02-28T18:00")), Some(at("2027-03-31T18:00")), Some(at("2027-04-30T18:00"))]);
-        // moving the due date by hand moves the day it keeps
+        // moving one copy's due date keeps the day; setting the repeat again with it moves the day
         update_task(&db, &id.to_string(), &Patch { due: Some("2027-05-15"), ..Default::default() }, at("2027-04-01T09:00")).unwrap();
         let next = update_task(&db, &id.to_string(), &Patch { status: Some("done"), ..Default::default() }, at("2027-05-15T09:00")).unwrap().next.unwrap();
-        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-06-15T18:00")));
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-06-30T18:00")));
+        update_task(&db, &next.to_string(), &Patch { due: Some("2027-06-15"), recur: Some("monthly"), ..Default::default() }, at("2027-06-01T09:00")).unwrap();
+        let next = update_task(&db, &next.to_string(), &Patch { status: Some("done"), ..Default::default() }, at("2027-06-15T09:00")).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-07-15T18:00")));
     }
 
     #[test]
@@ -2766,6 +2965,41 @@ mod tests {
     }
 
     #[test]
+    fn finishing_again_rebuilds_the_copy_from_the_task_as_it_is_now() {
+        let db = db();
+        let fri = at("2026-10-30T10:00");
+        add_task(&db, &NewTask { title: "Weekly sync", recur: Some("weekly"), due: Some("2026-10-30T09:00"), tags: Some("team"), ..Default::default() }, fri).unwrap();
+        let copy = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, fri).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, copy).unwrap().due_at, Some(at("2026-11-06T09:00")));
+        update_task(&db, "1", &Patch { status: Some("doing"), ..Default::default() }, fri).unwrap(); // the copy is withdrawn
+        // a fortnight later the task has a new title, rule, sprint and tags, and the old copy's due date is past
+        let later = at("2026-11-13T12:00");
+        add_sprint(&db, "S1", None, Some("2026-11-09"), Some("+14d"), None, later).unwrap();
+        let p = Patch { title: Some("Daily sync"), recur: Some("daily"), sprint: Some("1"), tags: Some("standup"), ..Default::default() };
+        update_task(&db, "1", &p, later).unwrap();
+        let again = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, later).unwrap().next.unwrap();
+        assert_eq!(again, copy); // the same copy, not a second one
+        let c = get_task(&db, copy).unwrap();
+        assert_eq!((c.title.as_str(), c.recur.as_deref(), c.status.as_str(), c.deleted_at), ("Daily sync", Some("daily"), "todo", None));
+        assert_eq!((c.sprint_id, c.tags.clone()), (get_task(&db, 1).unwrap().sprint_id, vec!["standup".to_string()]));
+        assert_eq!(c.due_at, Some(at("2026-11-14T09:00"))); // the next turn of the new rule, after now
+    }
+
+    #[test]
+    fn moving_a_monthly_copys_due_date_and_back_keeps_its_day() {
+        let db = db();
+        add_task(&db, &NewTask { title: "Pay rent", recur: Some("monthly"), due: Some("2027-01-31"), ..Default::default() }, at("2027-01-01T10:00")).unwrap();
+        let copy = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, at("2027-01-31T09:00")).unwrap().next.unwrap();
+        let feb28 = get_task(&db, copy).unwrap().due_at;
+        assert_eq!(feb28, Some(at("2027-02-28T18:00")));
+        let c = copy.to_string();
+        update_task(&db, &c, &Patch { due: Some("2027-03-03"), ..Default::default() }, at("2027-02-01T09:00")).unwrap();
+        update_task(&db, &c, &Patch { due: Some(&crate::time::fmt_local_iso(feb28.unwrap())), ..Default::default() }, at("2027-02-01T09:01")).unwrap(); // the undo
+        let next = update_task(&db, &c, &Patch { status: Some("done"), ..Default::default() }, at("2027-02-28T09:00")).unwrap().next.unwrap();
+        assert_eq!(get_task(&db, next).unwrap().due_at, Some(at("2027-03-31T18:00")));
+    }
+
+    #[test]
     fn a_configured_work_week_drives_weekday_repeats_and_the_streak() {
         let sun_to_thu = [true, true, true, true, false, false, true];
         let thu = at("2026-10-29T18:00");
@@ -2824,12 +3058,12 @@ mod tests {
         assert_eq!(v["tasks"][1]["tags"], json!(["=sum(a1)", "pay"]));
         let fresh = open_db(":memory:").unwrap();
         // through text, as the CLI does
-        let r = import(&fresh, &serde_json::from_str(&v.to_string()).unwrap(), false, now).unwrap();
+        let r = import(&fresh, &serde_json::from_str(&v.to_string()).unwrap(), false, false, now).unwrap();
         assert_eq!((r["imported"]["tasks"].as_i64(), r["ids_kept"].as_bool()), (Some(6), Some(true)));
         assert_eq!(dump(&fresh), dump(&db));
         assert_eq!(get_task(&fresh, 1).unwrap().parent_id, Some(2)); // a parent that came after its subtask
         // importing again is refused: the board isn't empty any more
-        let again = import(&fresh, &v, false, now).unwrap_err().0;
+        let again = import(&fresh, &v, false, false, now).unwrap_err().0;
         assert!(again.contains("isn't empty") && again.contains("--merge"), "{again}");
     }
 
@@ -2840,7 +3074,7 @@ mod tests {
         let db = db();
         add_project(&db, "web", &env::temp_dir().to_string_lossy(), false).unwrap();
         add(&db, "Already here", None, None, now);
-        let r = import(&db, &v, true, now).unwrap();
+        let r = import(&db, &v, true, false, now).unwrap();
         assert_eq!((r["merged"].as_bool(), r["ids_kept"].as_bool()), (Some(true), Some(false)));
         assert_eq!(list_projects(&db).unwrap().len(), 1); // "web" is the same project
         let tasks = list_tasks(&db, &Filter { status: Some("all"), limit: Some(100), ..Default::default() }, now).unwrap();
@@ -2858,11 +3092,55 @@ mod tests {
     }
 
     #[test]
+    fn merging_the_same_export_twice_is_refused_unless_forced() {
+        let now = at("2026-10-28T10:00");
+        let v = export_json(&full_board(now), now).unwrap();
+        let db = db();
+        add(&db, "Already here", None, None, now);
+        import(&db, &v, true, false, now).unwrap();
+        let count = || db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0)).unwrap();
+        let after_one = count();
+        let e = import(&db, &v, true, false, now).unwrap_err().0;
+        assert!(e.contains("already imported") && e.contains("--force"), "{e}");
+        assert_eq!(count(), after_one); // nothing added
+        import(&db, &v, true, true, now).unwrap(); // asked for: done
+        assert_eq!(count(), after_one * 2 - 1);
+        // a board restored from the export already has it, so merging it in again is refused too
+        let restored = db_with(&v, now);
+        assert!(import(&restored, &v, true, false, now).unwrap_err().0.contains("already imported"));
+    }
+
+    fn db_with(v: &Value, now: i64) -> Connection {
+        let db = db();
+        import(&db, v, false, false, now).unwrap();
+        db
+    }
+
+    #[test]
+    fn a_merged_running_timer_stops_at_the_export_time_so_one_timer_runs() {
+        let now = at("2026-10-28T10:00");
+        let source = db();
+        add(&source, "Theirs", None, None, now);
+        start_timer(&source, "1", now).unwrap(); // still running when exported
+        let taken = now + 3_600_000;
+        let v = export_json(&source, taken).unwrap();
+        let db = db();
+        add(&db, "Mine", None, None, now);
+        start_timer(&db, "1", now + 60_000).unwrap();
+        import(&db, &v, true, false, now + 7_200_000).unwrap();
+        let open: i64 = db.query_row("SELECT COUNT(*) FROM time_entries WHERE ended_at IS NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(open, 1);
+        assert_eq!(running_timer(&db).unwrap().map(|t| t.1), Some(1)); // the board's own timer keeps running
+        let ended: i64 = db.query_row("SELECT ended_at FROM time_entries WHERE task_id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(ended, taken); // the merged one counts up to the export, not up to now
+    }
+
+    #[test]
     fn a_bad_export_is_refused_and_changes_nothing() {
         let now = at("2026-10-28T10:00");
         let db = db();
         let fails = |v: Value, with: &str| {
-            let e = import(&db, &v, false, now).unwrap_err().0;
+            let e = import(&db, &v, false, false, now).unwrap_err().0;
             assert!(e.contains(with), "{e}");
             assert!(board_is_empty(&db).unwrap(), "a failed import left rows behind");
         };
@@ -2884,7 +3162,11 @@ mod tests {
         let lines: Vec<&str> = csv.trim_end().split("\r\n").collect(); // records end in CRLF; a line break inside a field is quoted
         assert_eq!(lines[0], "id,title,status,priority,project,sprint,parent,points,due,tags,repeats,created,done,blocked_reason,description");
         assert_eq!(lines.len(), 6); // the header and five live tasks; the deleted one is left out
-        assert!(lines[2].starts_with("2,\"Checkout, \"\"v2\"\"\",doing,normal,web,Sprint 1,,3,,'=sum(a1);pay,"), "{}", lines[2]);
+        // tags are joined with a comma, which a tag can't contain, so the cell splits back exactly
+        assert!(lines[2].starts_with("2,\"Checkout, \"\"v2\"\"\",doing,normal,web,Sprint 1,,3,,\"'=sum(a1),pay\","), "{}", lines[2]);
+        update_task(&db, "1", &Patch { tags: Some("a;b, c"), ..Default::default() }, now).unwrap();
+        let csv = export_csv(&db).unwrap();
+        assert!(csv.split("\r\n").nth(1).unwrap().contains(",\"a;b,c\","), "{csv}");
         assert!(lines[1].starts_with("1,Write tests,todo,normal,,,2,,2026-10-30T18:00:00.000"), "{}", lines[1]);
         assert_eq!(csv_field("-1"), "'-1");
         assert_eq!(csv_field("a\nb"), "\"a\nb\"");
@@ -2924,9 +3206,13 @@ mod tests {
         assert_eq!(fs::canonicalize(file.parent().unwrap()).unwrap(), fs::canonicalize(&dir).unwrap());
         assert_eq!(b["tasks"], 1);
         assert_eq!(get_task(&open_db(&file.to_string_lossy()).unwrap(), 1).unwrap().title, "Keep me");
-        assert!(backup(&db, None, now).unwrap_err().0.contains("already exists"));
+        // a second backup in the same second gets its own name instead of an error
+        let second = backup(&db, None, now).unwrap();
+        assert!(second["file"].as_str().unwrap().ends_with(&format!("scrum-backup-{}-2.db", crate::time::stamp(now))), "{second}");
+        assert_eq!(second["tasks"], 1);
         let named = dir.join("sub").join("mine.db");
         assert_eq!(backup(&db, Some(&named.to_string_lossy()), now).unwrap()["tasks"], 1);
+        assert!(backup(&db, Some(&named.to_string_lossy()), now).unwrap_err().0.contains("already exists")); // a name given is never overwritten
         assert!(backup(&open_db(":memory:").unwrap(), None, now).unwrap_err().0.contains("--out"));
         drop(db);
         let _ = fs::remove_dir_all(&dir);
