@@ -191,8 +191,8 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 
 | ID | Requirement | Status |
 |---|---|---|
-| TR-REL-1 | Install with `cargo install --git https://github.com/tam11a/huddle` (needs `CARGO_NET_GIT_FETCH_WITH_CLI=true` while the repo is private) | Done |
+| TR-REL-1 | Install from source with `cargo install --git https://github.com/tam11a/huddle` (needs `CARGO_NET_GIT_FETCH_WITH_CLI=true` while the repo is private); prebuilt binaries come first (TR-REL-4) | Done |
 | TR-REL-2 | The Claude Code plugin installs from the repo's marketplace: `/plugin marketplace add tam11a/huddle`, `/plugin install huddle@huddle` | Done |
-| TR-REL-3 | The plugin version in `.claude-plugin/plugin.json` equals the crate version | Done (kept in step by hand) |
-| TR-REL-4 | Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64) on GitHub Releases, with Homebrew and Scoop/winget packages | Planned |
-| TR-REL-5 | A CHANGELOG entry for every release | Planned |
+| TR-REL-3 | The plugin version in `.claude-plugin/plugin.json` equals the crate version | Done (`scripts/set-version.sh`; checked by CI and `tests/versions.rs`) |
+| TR-REL-4 | Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64) on GitHub Releases, with SHA-256 checksums and shell/PowerShell installers, built by `.github/workflows/v-release.yml` (cargo-dist) only when a `v*` tag is pushed. **Gap:** Homebrew and Scoop/winget packages | Partial |
+| TR-REL-5 | A CHANGELOG entry for every release: `CHANGELOG.md` keeps an `Unreleased` section, and `tests/versions.rs` fails unless the crate version has its own section ([releasing](../releasing.md)) | Done |
