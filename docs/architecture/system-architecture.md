@@ -79,12 +79,12 @@ The arrows all point toward `board.rs`; nothing in `board.rs` knows which entry 
 | Module | Lines | Owns | Depends on |
 |---|---|---|---|
 | `main.rs` | 33 | Choosing the mode from the arguments and whether stdin/stdout are terminals; printing results and errors; the exit code | all entry points |
-| `board.rs` | 1,326 | The schema and migrations; the `Task` type and its JSON views; every validation and state rule; tasks, notes, projects, sprints, timers; `facts`, `report`, stats; reading commits | `time.rs`, rusqlite, git |
-| `cli.rs` | 143 | The usage text; argv parsing into positionals and options; mapping commands to board calls | `board.rs`, `hooks.rs` |
-| `mcp.rs` | 720 | The JSON-RPC loop and its error codes; `initialize`, version negotiation and server instructions; the 17 tool schemas; mapping tool arguments to board calls; the ritual prompts, sliced from `skills/scrum/SKILL.md` | `board.rs`, `hooks.rs`, `SKILL.md` |
+| `board.rs` | 1,717 | The schema and migrations; the `Task` type and its JSON views; every validation and state rule; tasks, notes, projects, sprints, timers; `facts`, `report`, stats; reading commits | `time.rs`, rusqlite, git |
+| `cli.rs` | 316 | The usage text; argv parsing, checked against what each command takes; mapping commands to board calls | `board.rs`, `hooks.rs` |
+| `mcp.rs` | 535 | The JSON-RPC loop and its error codes; `initialize`, version negotiation and server instructions; the 17 tool schemas; mapping tool arguments to board calls; the ritual prompts, sliced from `skills/scrum/SKILL.md` | `board.rs`, `hooks.rs`, `SKILL.md` |
 | `hooks.rs` | 205 | Parsing `#12` / `fixes #12` from commit messages; installing the post-commit hook; the session-start summary; registering projects with the hook | `board.rs`, git |
-| `tui.rs` | 644 | Board state (`Board`, `State`, prompts, focus, undo, filters); key handling; the event loop and the 2 s reload | `board.rs`, `ui.rs` |
-| `ui.rs` | 708 | All drawing: header, columns, cards, list view, detail, chart, projects, footer, overlays, intro; colours and animation timing | `tui.rs` types |
+| `tui.rs` | 980 | Board state (`Board`, `State`, prompts, focus, undo, filters); key handling; the event loop and the 2 s reload; the stand-up's git read on a background thread | `board.rs`, `ui.rs` |
+| `ui.rs` | 1,164 | All drawing: header, columns, cards, list view, detail, chart, projects, footer, overlays, intro; colours and animation timing | `tui.rs` types |
 | `time.rs` | 175 | Local-time helpers, DST-safe day boundaries, parsing human dates, formatting | chrono |
 
 ### Outside `src/`
@@ -175,7 +175,6 @@ All pieces find the binary through `PATH`, which is why the binary must be insta
 | Limit | Consequence | Planned change |
 |---|---|---|
 | No config file; settings come only from the environment | The git hook and terminal board can use a different board file than Claude | A config file (0.8) |
-| Each surface reloads everything | The board reloads all tasks 2–3 times per key; `facts` runs `git log` in every repo, twice per stand-up | Targeted queries; cache commits per call (0.10) |
+| Each surface reloads everything | The board reloads all tasks 2–3 times per key; each `facts` call runs `git log` once in every repo | Targeted queries (0.10) |
 | Correlated subqueries per task row (tags, subtasks, time) | Fine at hundreds of tasks; slower in the thousands | Joins or materialised counts if needed |
 | One-step undo held in memory | Undo is lost on quit and can't reverse side effects (repeat copies) | Undo through the event log |
-| `git` subprocesses with no timeout | A dead network mount can hang a stand-up | Timeouts (0.10) |

@@ -235,7 +235,7 @@ impl Args<'_> {
     }
 }
 
-const TOOLS: [&str; 17] = [
+pub const TOOLS: [&str; 17] = [
     "add_task",
     "move_task",
     "update_task",

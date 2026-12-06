@@ -92,7 +92,7 @@
     <text class="csec mono" x="344" y="223" font-size="14">huddle add · move · facts</text>
     <rect class="box" x="324" y="248" width="240" height="60" rx="12"/>
     <text class="ink sans" x="344" y="273" font-size="16" font-weight="600">MCP server</text>
-    <text class="csec mono" x="344" y="295" font-size="14">huddle mcp · 15 tools</text>
+    <text class="csec mono" x="344" y="295" font-size="14">huddle mcp · 17 tools</text>
     <rect class="box" x="324" y="320" width="240" height="60" rx="12"/>
     <text class="ink sans" x="344" y="345" font-size="16" font-weight="600">Hooks</text>
     <text class="csec mono" x="344" y="367" font-size="14">hook commit · hook session</text>

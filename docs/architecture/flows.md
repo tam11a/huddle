@@ -53,10 +53,10 @@ sequenceDiagram
     C->>M: facts {period: "last_workday"}
     M->>B: facts("last_workday")
     B->>DB: latest event before today (14-day lookback)
-    B->>G: git log --author=<user.email> (14 days)
+    B->>G: git log --author=<user.email> (14 days, once, 5 s a repo)
     Note over B: last workday = the latest day with an event or a commit
     B->>DB: done, added, moved, decisions in that day
-    B->>G: git log for that day
+    Note over B: that day's commits come from the same read
     B-->>C: facts JSON
     C->>M: facts {period: "today"}
     M->>B: facts("today")
@@ -66,7 +66,7 @@ sequenceDiagram
     C-->>U: one code block: Yesterday / Today / Blockers
 ```
 
-The `last_workday` window is why Monday's stand-up covers Friday. Each registered repo is asked separately; a repo that is missing, isn't git or has no `user.email` is skipped rather than failing the stand-up.
+The `last_workday` window is why Monday's stand-up covers Friday. Each registered repo is asked separately; a repo that is missing, isn't git or has no `user.email` is skipped rather than failing the stand-up. git gets 5 s a repo; a repo it gives up on, a missing git or an unreadable project list adds a line to `warnings`, so Claude can say commits may be missing. On the terminal board, `s` runs the git read on another thread and shows "reading your commits…" until it answers.
 
 ## 3. A commit moves tasks
 

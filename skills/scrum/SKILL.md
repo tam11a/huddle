@@ -9,20 +9,26 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 
 | Tool | Command | What it does |
 |---|---|---|
-| `add_task` | `add "<title>" [--project p] [--due d] [--priority p] [--status s] [--reason text] [--desc text]` | Create a task; returns it with its id (`#12`) |
+| `add_task` | `add "<title>" [--project p] [--due d] [--priority p] [--status s] [--reason text] [--desc text] [--sprint id] [--points n] [--parent id] [--every rule] [--tags a,b]` | Create a task; returns it with its id (`#12`) |
 | `move_task` | `move <id> <status> [--reason text]` | Move a task: `backlog`, `todo`, `doing`, `review`, `blocked` (needs a reason), `done` |
-| `update_task` | `update <id> [--title t] [--due d\|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]` | Change a task |
-| `list_tasks` | `list [--status s\|open\|all] [--project p] [--query words] [--due-before d]` | Open tasks by default, most urgent first |
+| `update_task` | `update <id> [--title t] [--due d\|none] [--priority p] [--project p] [--status s] [--reason text] [--desc text] [--sprint id\|none] [--points n\|none] [--parent id\|none] [--every rule\|none] [--tags a,b] [--delete] [--restore]` | Change a task; `--tags` replaces them (`""` clears) |
+| `list_tasks` | `list [--status s\|open\|all\|deleted] [--all] [--deleted] [--project p] [--query words] [--due-before d] [--sprint id\|current\|none] [--tag t] [--parent id] [--limit n] [--offset n] [--with-total]` | Open tasks by default, most urgent first, 50 at a time |
+| `get_task` | `show <id>` | One task in full: subtasks, notes, time entries and history; deleted tasks too |
 | `add_note` | `note "<text>" [--kind note\|decision\|report] [--task id] [--project p]` | Save a note; `report` notes are read back by the next stand-up |
-| `add_project` / `list_projects` | `project add <slug> [path] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
-| `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing) |
+| `list_notes` | `notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]` | Notes, newest first |
+| `add_project` / `list_projects` | `project add <slug> [path] [--no-hook] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
+| `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing), and `warnings` when commits may be missing (say so) |
 | `report` | `report [today\|week]` | The numbers for a report: done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
 | `add_sprint` / `list_sprints` / `sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint close <id>` | Time-boxed sprints with a goal; `sprint` gives progress and a burndown |
 | `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time |
 
-Tasks can also have a sprint (`sprint`: an id or `current`), story `points`, a `parent` (making them subtasks), `repeats` (`daily`, `weekdays`, `weekly`, `monthly`: finishing one makes the next) and `tags`.
+Tasks can also have a sprint (`sprint`: an id like `#3`, or `current`), story `points`, a `parent` (making them subtasks), a repeat rule (`daily`, `weekdays`, `weekly`, `monthly`: finishing one makes the next) and `tags`. The MCP field `repeats` is `--every` on the command line, and `description` is `--desc`. A tag can't contain a comma.
 
-Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T09:30`, `today`, `tomorrow 9:30`, `fri`, `next fri`, `+2h`, `+3d`, `+2w`. A date with no time means 18:00.
+- **Lists come in pages.** `list_tasks` and `list_notes` return `{tasks or notes, total, offset, has_more}`; when `has_more` is true, ask again with `offset` (or a bigger `limit`, up to 500) before saying what's on the board. On the command line, `list` prints a plain array and says on stderr when it was cut; `--with-total` prints the object.
+- **The trash:** `list_tasks` with status `deleted` (`list --deleted`) lists deleted tasks, so you can find the id to restore (`update_task` with `restore`).
+- **On the command line,** put a title, name, note or path with spaces in one pair of quotes, or after `--` (`huddle add --due fri -- Fix the login`). Stray words are refused, not added to the title.
+
+Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T09:30`, `today`, `tomorrow 9:30`, `fri`, `next fri`, `+2h`, `+3d`, `+2w`. A date with no time means 18:00. Tasks come back with `due` ("Mon 2 Nov, 18:00", for reading) and `due_iso` (with the year and offset, for comparing), and `priority_name` next to the number.
 
 ## Rules
 
@@ -88,7 +94,7 @@ Use the matching one when the user asks for it. Anything the user adds after the
 
 1. `list_tasks` (open) and `list_sprints`. If a sprint is still open, say so and offer to close it first.
 2. Propose: a name, the dates (default two weeks from today), a one-line goal, and the tasks to include as a table: id · title · points (suggest points where missing: 1, 2, 3, 5, 8). Keep the total near what got done in past sprints (`list_sprints` with `all`), if there are any.
-3. Ask "Start it?" and stop. On yes, `add_sprint`, then `update_task` each chosen task with `sprint: "current"` and its points. Confirm in one line.
+3. Ask "Start it?" and stop. On yes, `add_sprint` and note the id it returns (like `#4`), then `update_task` each chosen task with that id as `sprint` (not `current`: the new sprint may start later, or belong to another project) and its points. Confirm in one line.
 
 ### Sprint review ("how's the sprint going", "close the sprint")
 

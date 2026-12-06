@@ -46,3 +46,21 @@ fn mcp_speaks_json_rpc_over_stdio() {
     assert_eq!((replies[3]["id"].is_null(), replies[3]["error"]["code"].as_i64()), (true, Some(-32600))); // no batches
     assert!(replies[4]["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("**Blockers**"));
 }
+
+#[test]
+fn a_cut_off_list_says_so_on_stderr_and_stray_words_fail() {
+    let db = std::env::temp_dir().join(format!("huddle-cli-page-{}.db", std::process::id()));
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_huddle")).args(args).env("SCRUM_DB", &db).output().unwrap();
+    for i in 0..3 {
+        assert!(run(&["add", &format!("Task {i}")]).status.success());
+    }
+    let o = run(&["list", "--limit", "2"]);
+    let tasks: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(tasks.as_array().unwrap().len(), 2); // stdout stays a plain array
+    assert!(String::from_utf8_lossy(&o.stderr).contains("showing tasks 1-2 of 3"));
+    let o = run(&["add", "Fix", "the", "login"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("in quotes"));
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", db.to_string_lossy()));
+    }
+}

@@ -25,13 +25,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-TASK-1 | Create a task with a required title and optional project, due date, priority, status (default todo), description, sprint, points (0–1000), parent, repeat rule and tags; return it with its id (`#12`). A task created blocked needs a reason | Done | `board.rs:579` |
 | FR-TASK-2 | Change any field of a task; `none` clears due, sprint, points, parent and repeat; an empty tag list clears tags | Done | `board.rs:523` |
-| FR-TASK-3 | Soft-delete and restore a task; deleted tasks stay out of every list except the trash (`list_tasks` with status `deleted`, most recently deleted first), which gives the ids to restore | Done | `board.rs:588` |
+| FR-TASK-3 | Soft-delete and restore a task; deleted tasks stay out of every list except the trash (`list_tasks` with status `deleted`, `list --deleted`, most recently deleted first), which gives the ids to restore | Done | `board.rs:588` |
 | FR-TASK-4 | Accept task ids as `#12`, `12` or with a letter-hyphen prefix, `O-12`; "v2" or "Q4" is text, not an id | Done | `board.rs:276` |
 | FR-TASK-5 | Support four priorities: urgent, high, normal (default), low; output gives both the number (0–3) and `priority_name` | Done | `board.rs:260` |
 | FR-TASK-6 | Store tags lowercased, without `#`, deduplicated and sorted; filter lists by one tag | Done | `board.rs:370` |
 | FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. Loops (A→B→A) and deleted parents are refused | Done | `board.rs:492` |
 | FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past, with the same parent and sprint (the current one if that sprint has closed). Monthly keeps its day (31 Jan → 28 Feb → 31 Mar). Reopening withdraws an untouched copy and finishing again reuses it, so undo never leaves duplicates | Done | `board.rs:628` |
-| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. Pages of 50 by default (`limit` up to 500, `offset`), with the total and `has_more`, so a cut-off list says so | Done | `board.rs:850` |
+| FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. Pages of 50 by default (`limit` up to 500, `offset`), with the total and `has_more`, so a cut-off list says so; the CLI keeps a plain array and says it on stderr, or prints the object with `--with-total` | Done | `board.rs:850` |
 | FR-TASK-10 | Record that a task is blocked by others, and recommend the next ready task by an urgency score | Planned | — |
 | FR-TASK-11 | Hold acceptance criteria per task and refuse done until they are met (optional Definition of Done) | Planned | — |
 | FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
@@ -61,7 +61,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-NOTE-1 | Save a note of kind note, decision or report, optionally tied to a task or project | Done | `board.rs:692` |
 | FR-NOTE-2 | Include the period's decisions and the latest saved report in stand-up facts | Done | `board.rs:1064` |
-| FR-NOTE-3 | Read notes back, newest first, by task, project or kind (`list_notes`), and with the task they belong to (`get_task`) | Done | `board.rs`, `mcp.rs` |
+| FR-NOTE-3 | Read notes back, newest first, by task, project or kind (`list_notes`, `huddle notes`), with the task they belong to (`get_task`, `huddle show`), and on the board's task page | Done | `board.rs`, `mcp.rs` |
 
 ## Sprints
 
@@ -105,7 +105,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-CLI-1 | Print results as JSON on stdout; print `Error: …` on stderr and exit non-zero on failure | Done | `main.rs:23` |
-| FR-CLI-2 | Accept `--name value` and `--name=value`; reject unknown options with the usage text | Done | `cli.rs:42` |
+| FR-CLI-2 | Accept `--name value` and `--name=value`; reject unknown options, options the command doesn't take, single-dash options and stray words with the usage text, so nothing slips into a title; text after `--` is taken as is | Done | `cli.rs:42` |
 | FR-CLI-3 | Read dates as ISO dates or times, today, tomorrow, whole weekday names, `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, each with an optional time; a date with no time means 18:00; today's weekday after its time means next week; out-of-range values are errors | Done | `time.rs:112` |
 | FR-CLI-4 | With no command and no terminal, print the usage instead of opening the board | Done | `main.rs:16` |
 
@@ -120,7 +120,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:440`, `ui.rs:603` |
 | FR-TUI-6 | Run a 25-minute focus timer on the selected task that records its time. The header shows any running timer, wherever it was started; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
 | FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear | Done | `tui.rs:437` |
-| FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, history); fold columns on screens under 90 columns; edit prompts at a cursor (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:185`, `tui.rs:464`, `ui.rs:305` |
+| FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, notes, history); fold columns on screens under 90 columns; edit prompts at a cursor (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:185`, `tui.rs:464`, `ui.rs:305` |
 
 ### Terminal board keys
 
