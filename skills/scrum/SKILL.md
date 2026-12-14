@@ -9,11 +9,12 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 
 | Tool | Command | What it does |
 |---|---|---|
-| `add_task` | `add "<title>" [--project p] [--due d] [--priority p] [--status s] [--reason text] [--desc text] [--sprint id\|current] [--points n] [--parent id] [--every rule] [--tags a,b]` | Create a task; returns it with its id (`#12`). `reason` only with status `blocked` |
-| `move_task` | `move <id> <status> [--reason text]` | Move a task: `backlog`, `todo`, `doing`, `review`, `blocked` (needs a reason), `done` |
-| `update_task` | `update <id> [--title t] [--due d\|none] [--priority p] [--project p\|none] [--status s] [--reason text] [--desc text] [--sprint id\|current\|none] [--points n\|none] [--parent id\|none] [--every rule\|none] [--tags a,b] [--delete] [--restore]` | Change a task (MCP: `id`, `title`, `due`, `priority`, `project`, `status`, `reason`, `description`, `sprint`, `points`, `parent`, `repeats`, `tags`, `delete`, `restore`). `"none"` or `""` clears project, due, sprint, points, parent and repeats; `tags` replaces them (`""` or `[]` clears). `reason` only for a task that is or becomes `blocked` |
+| `add_task` | `add "<title>" [--project p] [--due d] [--priority p] [--status s] [--reason text] [--desc text] [--sprint id\|current] [--points n] [--parent id] [--every rule] [--tags a,b] [--blocked-by id,id] [--criteria "a; b"]` | Create a task; returns it with its id (`#12`). `reason` only with status `blocked` |
+| `move_task` | `move <id> <status> [--reason text]` | Move a task: `inbox`, `backlog`, `todo`, `doing`, `review`, `blocked` (needs a reason), `done` |
+| `update_task` | `update <id> [--title t] [--due d\|none] [--priority p] [--project p\|none] [--status s] [--reason text] [--desc text] [--sprint id\|current\|none] [--points n\|none] [--parent id\|none] [--every rule\|none] [--tags a,b] [--blocked-by id,id\|none] [--criteria "a; b"\|none] [--check n,n\|all] [--uncheck n,n\|all] [--delete] [--restore]` | Change a task (MCP: `id`, `title`, `due`, `priority`, `project`, `status`, `reason`, `description`, `sprint`, `points`, `parent`, `repeats`, `tags`, `blocked_by`, `criteria`, `check`, `uncheck`, `delete`, `restore`). `"none"` or `""` clears project, due, sprint, points, parent and repeats; `tags`, `blocked_by` and `criteria` replace what was there (`""` or `[]` clears). `reason` only for a task that is or becomes `blocked` |
 | `list_tasks` | `list [--status s\|open\|all\|deleted] [--all] [--deleted] [--project p] [--query words] [--due-before d] [--sprint id\|current\|none] [--tag t] [--parent id] [--limit n] [--offset n] [--with-total]` | Open tasks by default, most urgent first, 50 at a time |
 | `get_task` | `show <id>` | One task in full: subtasks, notes, time entries and history; deleted tasks too |
+| `next_task` | `next [--project p] [--sprint id\|current] [--limit n]` | The task to work on next: the most urgent open task nothing holds up, with its `urgency` and `why`, the next few (`then`), and the tasks `waiting` on unfinished work |
 | `add_note` | `note "<text>" [--kind note\|decision\|report] [--task id] [--project p]` | Save a note; `report` notes are read back by the next stand-up |
 | `list_notes` | `notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]` | Notes, newest first |
 | `add_project` / `list_projects` | `project add <slug> [path] [--no-hook] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
@@ -22,7 +23,9 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 | `add_sprint` / `list_sprints` / `sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint close <id\|current>` | Time-boxed sprints with a goal; `sprint` gives progress and a burndown |
 | `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time |
 
-Tasks can also have a sprint (`sprint`: an id like `#3`, or `current`), story `points`, a `parent` (making them subtasks), a repeat rule (`daily`, `weekdays`, `weekly`, `monthly`: finishing one makes the next) and `tags`. The MCP field `repeats` is `--every` on the command line, and `description` is `--desc`. A tag can't contain a comma.
+**The inbox** is for quick capture: when the user mentions something to look at later, without saying when, add it with status `inbox` rather than guessing a priority or due date. It's cleared during "plan today". `next_task` skips it.
+
+Tasks can also have a sprint (`sprint`: an id like `#3`, or `current`), story `points`, a `parent` (making them subtasks), a repeat rule (`daily`, `weekdays`, `weekly`, `monthly`: finishing one makes the next), `tags`, and `blocked_by`: the tasks it waits for (`--blocked-by` on the command line). A task shows `waiting_on` while any of those isn't done, and isn't ready to start until then. Tasks can also have acceptance `criteria` (`--criteria "a; b"`, separated by `;` on the command line): each comes back as `{n, text, met}`, and the task can't be done until every one is met. Check them by number with `check` (`[1, 3]` or `"all"`), and `uncheck` the same way; checking and moving to done can go in one `update_task`. A Definition of Done in the config file (`definition_of_done`) adds the same criteria to every new task. The MCP field `repeats` is `--every` on the command line, and `description` is `--desc`. A tag can't contain a comma.
 
 - **Arguments are checked.** A tool refuses an argument its schema doesn't list (`state` for `status`, `due_date` for `due`) with an error naming the ones it takes, and changes nothing: fix the name and call it again.
 - **Lists come in pages.** `list_tasks` and `list_notes` return `{tasks or notes, total, offset, has_more}`; when `has_more` is true, ask again with `offset` (or a bigger `limit`, up to 500) before saying what's on the board. On the command line, `list` prints a plain array and says on stderr when it was cut; `--with-total` prints the object.
@@ -35,6 +38,8 @@ Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T
 
 - **Facts come from the board, words come from you.** Never invent a task, commit or blocker. If `facts` returns nothing for a section, say so.
 - **Keep the board true while you work.** When you start, finish, hand off for review or get blocked on work that matches a task on the board, move that task and say so in one line.
+- **Acceptance criteria:** when moving a task to done is refused because criteria aren't met, check only the ones you have actually seen met (a test passed, the user confirmed), then finish it; otherwise say which are still open. A commit saying "fixes #12" moves a task with criteria not met to `review` instead of done.
+- When the user asks what to do next, call `next_task` and suggest its `next`, saying why in a few words from `why`. Don't pick by reading the whole list yourself.
 - Pass the id the user gives (`#12`, `12`) straight to `move_task` or `update_task`; there's no need to look it up first.
 - Titles are short and start with a verb.
 - If the current folder is a git repo that isn't registered (`list_projects`), offer once to register it, so its commits show up in stand-ups. Registering adds a post-commit hook: a commit naming `#12` starts that task, `fixes #12` finishes it, but only if task 12 belongs to that repo's project. Tasks with no project never move from commits.
@@ -69,10 +74,11 @@ Use the matching one when the user asks for it. Anything the user adds after the
 
 ### Plan today
 
-1. Get `facts` for `today`, and `list_tasks`.
-2. Propose at most 5 tasks, in order: overdue and due today first, then by priority, then what's already in doing. One line each: `id · title · why`.
-3. Ask "OK?" and stop. Change nothing yet.
-4. After the user agrees (with or without edits), `move_task` each chosen task to `doing` and give any without a due date a due of `today` with `update_task`. Confirm in one line.
+1. Get `facts` for `today`, and `next_task` with a `limit` of 10.
+2. If `facts` has an `inbox`, clear it first: for each task there, propose one line, `id · title · → todo, backlog or delete`, with a short reason.
+3. Propose at most 5 tasks for today, taken from `next_task` in its order (`next`, then `then`); a task the user is waiting to hear about can be left out. One line each: `id · title · why`, using its `why`.
+4. Ask "OK?" and stop. Change nothing yet.
+5. After the user agrees (with or without edits), move each inbox task where they agreed (`move_task`, or `update_task` with `delete`), then `move_task` each chosen task to `doing` and give any without a due date a due of `today` with `update_task`. Confirm in one line.
 
 ### End of day
 

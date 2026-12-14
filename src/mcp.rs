@@ -125,18 +125,34 @@ impl<'a> Session<'a> {
                 self.version = negotiate(asked);
                 json!({
                     "protocolVersion": self.version,
-                    "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
+                    "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false }, "resources": { "listChanged": false } },
                     "serverInfo": { "name": "huddle", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": INSTRUCTIONS,
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": tools() }),
+            "tools/list" => json!({ "tools": offered() }),
             "tools/call" => match self.call_tool(params) {
                 Ok(r) => r,
                 Err((code, message)) => return Some(error(id, code, message)),
             },
             "prompts/list" => json!({ "prompts": prompts() }),
+            "resources/list" => json!({ "resources": [{
+                "uri": BOARD_URI,
+                "name": "board",
+                "title": "The huddle board",
+                "description": "The board at a glance: open tasks per status, doing, blocked, review, the inbox, overdue, due today, the task to do next, sprints and any running timer",
+                "mimeType": "application/json",
+            }] }),
+            "resources/templates/list" => json!({ "resourceTemplates": [] }),
+            "resources/read" => match params["uri"].as_str() {
+                Some(BOARD_URI) => match board::board_summary(self.db, now()) {
+                    Ok(v) => json!({ "contents": [{ "uri": BOARD_URI, "mimeType": "application/json", "text": v.to_string() }] }),
+                    Err(e) => return Some(error(id, -32603, e.0)),
+                },
+                Some(u) => return Some(error(id, -32002, format!("Resource not found: {u}"))),
+                None => return Some(error(id, -32602, "resources/read needs a uri")),
+            },
             "prompts/get" => match get_prompt(params) {
                 Ok(r) => r,
                 Err(message) => return Some(error(id, -32602, message)),
@@ -153,6 +169,9 @@ impl<'a> Session<'a> {
         let Some(name) = params["name"].as_str() else { return Err((-32602, "tools/call needs a tool name".into())) };
         if !TOOLS.contains(&name) {
             return Err((-32602, format!("Unknown tool: {name}")));
+        }
+        if !offers(name) {
+            return Err((-32602, format!("{name} isn't offered: the config file sets mcp_tools = \"lean\"; set it to \"all\", or run `huddle` on the command line")));
         }
         let empty = Value::Object(Map::new());
         let args = match &params["arguments"] {
@@ -237,31 +256,71 @@ impl Args<'_> {
             v => err(format!("{k} must be true or false, got {v}")),
         }
     }
-    /// ["a", "b"] or "a, b". In a list, every tag must be a string without a comma (a comma separates tags).
-    fn tags(&self) -> Result<Option<String>> {
-        match &self.0["tags"] {
+    /// ["a", "b"] (each one line) or a string with one per line: for criteria, whose text may hold commas.
+    fn lines(&self, k: &str) -> Result<Option<String>> {
+        match &self.0[k] {
             Value::Array(t) => {
-                let mut tags = vec![];
+                let mut items = vec![];
                 for x in t {
                     match x.as_str() {
-                        Some(s) if s.contains(',') => return err(format!("a tag can't contain a comma: \"{s}\"; give each tag on its own")),
-                        Some(s) => tags.push(s),
-                        None => return err(format!("tags must be strings, got {x}")),
+                        Some(s) if s.contains('\n') => return err(format!("an item of {k} is one line; give each on its own")),
+                        Some(s) => items.push(s),
+                        None => return err(format!("{k} must be strings, got {x}")),
                     }
                 }
-                Ok(Some(tags.join(",")))
+                Ok(Some(items.join("\n")))
             }
-            _ => self.s("tags"),
+            _ => self.s(k),
+        }
+    }
+
+    /// ["a", "b"] or "a, b". In a list, every item must be a string (or, for ids, a number) without a comma (a comma
+    /// separates them).
+    fn list(&self, k: &str) -> Result<Option<String>> {
+        match &self.0[k] {
+            Value::Array(t) => {
+                let mut items = vec![];
+                for x in t {
+                    match x {
+                        Value::String(s) if s.contains(',') => return err(format!("an item of {k} can't contain a comma: \"{s}\"; give each on its own")),
+                        Value::String(s) => items.push(s.clone()),
+                        Value::Number(n) if k != "tags" => items.push(n.to_string()),
+                        _ => return err(format!("{k} must be strings, got {x}")),
+                    }
+                }
+                Ok(Some(items.join(",")))
+            }
+            _ => self.s(k),
         }
     }
 }
 
-pub const TOOLS: [&str; 17] = [
+const BOARD_URI: &str = "huddle://board";
+
+/// The tools a lean server offers (`mcp_tools = "lean"` in the config file): daily work, without sprints, timers,
+/// projects or reports, which the CLI still covers.
+const LEAN: [&str; 8] = ["add_task", "move_task", "update_task", "list_tasks", "get_task", "next_task", "add_note", "facts"];
+
+fn offers(name: &str) -> bool {
+    offers_in(crate::config::get().mcp_tools, name)
+}
+
+fn offers_in(mode: &str, name: &str) -> bool {
+    mode != "lean" || LEAN.contains(&name)
+}
+
+/// The tools this server lists: all of them, or the lean set.
+fn offered() -> Value {
+    tools().as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(offers)).cloned().collect()
+}
+
+pub const TOOLS: [&str; 18] = [
     "add_task",
     "move_task",
     "update_task",
     "list_tasks",
     "get_task",
+    "next_task",
     "add_note",
     "list_notes",
     "add_project",
@@ -279,7 +338,10 @@ pub const TOOLS: [&str; 17] = [
 fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
     let a = Args(a);
     let (project, due, priority, status, description) = (a.s("project")?, a.s("due")?, a.s("priority")?, a.s("status")?, a.s("description")?);
-    let (sprint, points, parent, repeats, tags, reason) = (a.s("sprint")?, a.s("points")?, a.s("parent")?, a.s("repeats")?, a.tags()?, a.s("reason")?);
+    let (sprint, points, parent, repeats, tags, reason) = (a.s("sprint")?, a.s("points")?, a.s("parent")?, a.s("repeats")?, a.list("tags")?, a.s("reason")?);
+    let blocked_by = a.list("blocked_by")?;
+    let criteria = a.lines("criteria")?;
+    let (check, uncheck) = (a.list("check")?, a.list("uncheck")?);
     let n = now();
     Ok(match name {
         "add_task" => board::add_task(
@@ -297,6 +359,8 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 parent: parent.as_deref(),
                 recur: repeats.as_deref(),
                 tags: tags.as_deref(),
+                blocked_by: blocked_by.as_deref(),
+                criteria: criteria.as_deref(),
             },
             n,
         )?
@@ -322,6 +386,10 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 parent: parent.as_deref(),
                 recur: repeats.as_deref(),
                 tags: tags.as_deref(),
+                blocked_by: blocked_by.as_deref(),
+                criteria: criteria.as_deref(),
+                check: check.as_deref(),
+                uncheck: uncheck.as_deref(),
             },
             n,
         )?
@@ -347,6 +415,10 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
             .view("tasks", Task::view)
         }
         "get_task" => board::task_detail(db, &a.need("id")?, n)?,
+        "next_task" => {
+            let (limit, _) = board::paging(a.s("limit")?.as_deref().or(Some("3")), None, 3)?;
+            board::next_task(db, project.as_deref(), sprint.as_deref(), limit, n)?
+        }
         "add_note" => board::add_note(db, &a.need("content")?, a.s("kind")?.as_deref(), a.s("task")?.as_deref(), project.as_deref(), n)?,
         "list_notes" => {
             let (limit, offset) = board::paging(a.s("limit")?.as_deref(), a.s("offset")?.as_deref(), board::PAGE)?;
@@ -406,6 +478,9 @@ fn tools() -> Value {
     let parent = text("The parent task's id, which makes this a subtask; \"none\" or \"\" clears");
     let repeats = json!({ "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "none", ""], "description": "Finishing it makes the next copy, due at the next turn; \"none\" or \"\" clears" });
     let tags = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags, like [\"frontend\", \"bug\"]. A tag can't contain a comma" });
+    let criteria = json!({ "type": "array", "items": { "type": "string" }, "description": "Acceptance criteria, like [\"Login works on mobile\", \"Docs updated\"]: the task can't be done until each is checked. Replaces the list, keeping which were met; [] clears it" });
+    let check = |met: &str| json!({ "type": ["array", "string"], "items": { "type": ["integer", "string"] }, "description": format!("Criteria to mark {met}, by number from 1 (as in criteria[].n), like [1, 3], or \"all\"") });
+    let blocked_by = json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "The tasks this one waits for, like [\"#3\", \"#4\"]: it isn't ready until they are done. Replaces the list; [] clears it" });
     let mut tools = json!([
         {
             "name": "add_task",
@@ -423,11 +498,13 @@ fn tools() -> Value {
                 "parent": parent,
                 "repeats": repeats,
                 "tags": tags,
+                "blocked_by": blocked_by,
+                "criteria": criteria,
             }},
         },
         {
             "name": "move_task",
-            "description": "Move a task to another status: when work on it starts (doing), goes to review, gets blocked (needs a reason) or is finished (done).",
+            "description": "Move a task to another status: when work on it starts (doing), goes to review, gets blocked (needs a reason) or is finished (done). A task with acceptance criteria not yet checked can't be done: check them with update_task first.",
             "inputSchema": { "type": "object", "required": ["id", "status"], "properties": {
                 "id": id,
                 "status": { "type": "string", "enum": STATUSES },
@@ -453,6 +530,10 @@ fn tools() -> Value {
                 "parent": parent,
                 "repeats": repeats,
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Replaces the tags; [] clears them" },
+                "blocked_by": blocked_by,
+                "criteria": criteria,
+                "check": check("met"),
+                "uncheck": check("not met"),
             }},
         },
         {
@@ -476,6 +557,16 @@ fn tools() -> Value {
             "description": "One task in full, deleted or not: its details, subtasks, notes, time entries and latest changes.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": id } },
+        },
+        {
+            "name": "next_task",
+            "description": "What to work on next: the most urgent open task nothing holds up, with its urgency score and why (priority, due date, already started, tasks waiting on it, the running sprint, age), the next few after it, and the tasks waiting on unfinished work. Use it when the user asks what to do next.",
+            "annotations": read_only,
+            "inputSchema": { "type": "object", "properties": {
+                "project": text("Only this project's tasks"),
+                "sprint": text("Only this sprint's tasks: an id or \"current\""),
+                "limit": json!({ "type": ["integer", "string"], "description": "How many to list after the next one, 1-20; defaults to 3" }),
+            }},
         },
         {
             "name": "add_note",
@@ -758,6 +849,44 @@ mod tests {
         assert_eq!(tool(&db, "list_tasks", json!({ "status": "deleted" })).1["total"], 0);
         assert!(!tool(&db, "update_task", json!({ "id": 2, "delete": "yes" })).0);
         assert_eq!(tool(&db, "list_sprints", json!({ "all": "false" })).1, json!([]));
+    }
+
+    #[test]
+    fn the_board_is_a_resource_and_the_lean_set_is_a_subset() {
+        let db = board::open_db(":memory:").unwrap();
+        tool(&db, "add_task", json!({ "title": "Write the docs", "status": "doing" }));
+        tool(&db, "add_task", json!({ "title": "Idea", "status": "inbox" }));
+        let init = rpc(&db, "initialize", json!({ "protocolVersion": "2025-11-25" }));
+        assert_eq!(init["result"]["capabilities"]["resources"]["listChanged"], false);
+        let list = rpc(&db, "resources/list", json!({}));
+        assert_eq!(list["result"]["resources"][0]["uri"], "huddle://board");
+        let read = rpc(&db, "resources/read", json!({ "uri": "huddle://board" }));
+        let v: Value = serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((v["open"].as_i64(), v["counts"]["doing"].as_i64(), v["counts"]["inbox"].as_i64()), (Some(2), Some(1), Some(1)));
+        assert_eq!(v["next"]["title"], "Write the docs");
+        assert!(v["counts"].get("done").is_none() && v["timer"].is_null());
+        assert_eq!(rpc(&db, "resources/read", json!({ "uri": "huddle://nope" }))["error"]["code"], -32002);
+        assert_eq!(rpc(&db, "resources/templates/list", json!({}))["result"]["resourceTemplates"], json!([]));
+        // lean: daily work only, every one a real tool
+        assert!(LEAN.iter().all(|t| TOOLS.contains(t)));
+        assert!(offers_in("lean", "next_task") && !offers_in("lean", "close_sprint") && offers_in("all", "close_sprint"));
+        assert_eq!(offered().as_array().unwrap().len(), TOOLS.len()); // the default is all
+    }
+
+    #[test]
+    fn criteria_and_dependencies_come_as_lists() {
+        let db = board::open_db(":memory:").unwrap();
+        let (ok, t) = tool(&db, "add_task", json!({ "title": "API", "criteria": ["Has tests, docs", "Deployed"] }));
+        assert!(ok && t["criteria"][0]["text"] == "Has tests, docs", "{t}");
+        let (ok, e) = tool(&db, "move_task", json!({ "id": 1, "status": "done" }));
+        assert!(!ok && e.as_str().unwrap().contains("can't be done yet"), "{e}");
+        let (ok, t) = tool(&db, "update_task", json!({ "id": 1, "check": [1, 2], "status": "done" }));
+        assert!(ok && t["status"] == "done", "{t}");
+        tool(&db, "add_task", json!({ "title": "UI", "blocked_by": [1, "#1"] }));
+        let (_, n) = tool(&db, "next_task", json!({}));
+        assert_eq!(n["next"]["id"], "#2"); // its blocker is done
+        let (ok, e) = tool(&db, "add_task", json!({ "title": "x", "criteria": ["two\nlines"] }));
+        assert!(!ok && e.as_str().unwrap().contains("one line"), "{e}");
     }
 
     #[test]

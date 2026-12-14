@@ -26,13 +26,13 @@ flowchart LR
 | **Done:** cursor editing, bracketed paste, multi-line descriptions, mouse | FR-TUI-8 |
 | **Done:** a layout that works at 80×24 | NFR-USE-2 |
 | **Done:** show any running timer in the header; quitting during focus stops its timer and says so | FR-TUI-6 |
-| Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
+| **Done:** fix repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
 | **Done:** one config file read by every entry point (ends the `SCRUM_DB` split); `huddle config` | NFR-PRIV-3, TR-DATA-8 |
 | **Done:** lists report totals and support paging (MCP and CLI); ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
 | **Done:** `list_notes`, `get_task` with notes and history; a trash list (MCP and CLI: `notes`, `show`, `list --deleted`) | FR-NOTE-3, FR-TASK-3 |
 | **Done:** the CLI refuses stray words and short options instead of adding them to the title; the skill lists every option | FR-CLI-2 |
 | **Done:** `git` calls time out (5 s a repo), commits are read once per `facts`, and the board's stand-up doesn't freeze | NFR-REL-5 |
-| Commit hook falls back to `huddle.cmd` and logs failures | FR-PROJ-3, NFR-PORT-1 |
+| **Done:** commit hook falls back to `huddle.cmd` and says when it can't run | FR-PROJ-3, NFR-PORT-1 |
 | **Done:** CI (test, clippy, fmt) on Linux, macOS, Windows; a release workflow for prebuilt binaries on a `v*` tag, with install scripts (the first tag is still to push) | NFR-MAINT-3, NFR-USE-3, TR-REL-4 |
 
 **Exit gate:** no screen cuts content at 80×24, CI is green on all three operating systems, and a clean machine installs without Rust.
@@ -41,12 +41,12 @@ flowchart LR
 
 | Item | Requirements |
 |---|---|
-| Task dependencies (`blocked_by`) and a `next_task` tool with an urgency score | FR-TASK-10 |
-| Acceptance criteria per task; an optional Definition of Done checked on done | FR-TASK-11 |
-| An `inbox` status for quick capture, cleared in "plan my day" | FR-TASK-12 |
-| Claude Code hooks: mirror TaskCreated/TaskCompleted; a Stop hook for work with no task moved | FR-HOOK-2 |
+| **Done:** task dependencies (`blocked_by`) and a `next_task` tool with an urgency score | FR-TASK-10 |
+| **Done:** acceptance criteria per task; an optional Definition of Done checked on done | FR-TASK-11 |
+| **Done:** an `inbox` status for quick capture, cleared in "plan my day" | FR-TASK-12 |
+| **Done:** Claude Code hooks: mirror TaskCreated/TaskCompleted (where a to-do names a task); a Stop hook for work with no task moved | FR-HOOK-2 |
 | **Done:** rituals as MCP prompts; protocol version negotiation; JSON-RPC error codes; `structuredContent` | FR-MCP-5, NFR-COMP-2 |
-| Board summary as an MCP resource; a lean default tool set | FR-MCP-5 |
+| **Done:** board summary as an MCP resource; a lean tool set (`mcp_tools = "lean"`; the default stays `all`, since the rituals use the sprint and report tools) | FR-MCP-5 |
 
 **Exit gate:** asked "what next?", Claude picks a task using only `next_task`, and a session that edits code without moving a task gets a reminder.
 

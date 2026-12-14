@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const KEYS: [&str; 7] = ["db", "workdays", "end_of_day", "focus_minutes", "theme", "colors", "intro"];
+pub const KEYS: [&str; 9] = ["db", "workdays", "end_of_day", "focus_minutes", "theme", "colors", "intro", "definition_of_done", "mcp_tools"];
+pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
 pub const COLORS: [&str; 4] = ["auto", "truecolor", "256", "16"];
@@ -29,6 +30,10 @@ pub struct Config {
     pub theme: &'static str,
     pub colors: &'static str,
     pub intro: bool,
+    /// Acceptance criteria every new task gets, so none is done until they are met.
+    pub definition_of_done: Vec<String>,
+    /// "all" tools over MCP, or the "lean" set for daily work.
+    pub mcp_tools: &'static str,
     /// The keys the file set, for `huddle config`.
     pub set: Vec<&'static str>,
     /// Mistakes in settings only the terminal board reads (TUI_KEYS), as "line N: …"; those settings keep their defaults.
@@ -48,6 +53,8 @@ impl Default for Config {
             theme: "dark",
             colors: "auto",
             intro: true,
+            definition_of_done: vec![],
+            mcp_tools: "all",
             set: vec![],
             warnings: vec![],
         }
@@ -153,13 +160,20 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
             let v = value_of(value.trim()).map_err(at)?;
             let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
             match (key, &v) {
-                ("db" | "end_of_day" | "theme" | "colors", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
+                ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
                 ("intro", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
                     return Err(at(format!("intro must be true or false in lower case: intro = {}", w.to_lowercase())));
                 }
                 ("intro", Toml::Bare(w)) => return Err(at(format!("intro must be true or false, not {w}"))),
                 ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
                 ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
+                ("definition_of_done", Toml::List(items)) => {
+                    c.definition_of_done = items.iter().map(|i| i.trim().to_string()).filter(|i| !i.is_empty()).collect();
+                    if items.iter().any(|i| i.contains('\n')) {
+                        return Err(at("each item of definition_of_done is one line".into()));
+                    }
+                }
+                ("definition_of_done", _) => return Err(want("a list like [\"Tests pass\", \"Docs updated\"]")),
                 ("db", Toml::Str(s)) => c.db = Some(board_path(s, home, cfg!(windows), "db").map_err(at)?),
                 ("workdays", Toml::List(days)) => c.workdays = workdays(days).map_err(at)?,
                 ("end_of_day", Toml::Str(s)) => c.end_of_day = hh_mm(s).ok_or_else(|| at(format!("end_of_day must be a time like \"18:00\", not \"{s}\"")))?,
@@ -167,8 +181,9 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
                 ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
                 ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
+                ("mcp_tools", Toml::Str(s)) => c.mcp_tools = one_of(s, &MCP_TOOLS, key).map_err(at)?,
                 ("intro", Toml::Bool(b)) => c.intro = *b,
-                ("db" | "end_of_day" | "theme" | "colors", _) => return Err(want("a quoted string")),
+                ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
                 ("focus_minutes", _) => return Err(want("a whole number")),
                 _ => return Err(want("true or false")),
@@ -338,6 +353,8 @@ impl Config {
                 "theme": item(json!(self.theme), self.from("theme")),
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
+                "definition_of_done": item(json!(self.definition_of_done), self.from("definition_of_done")),
+                "mcp_tools": item(json!(self.mcp_tools), self.from("mcp_tools")),
             }
         });
         if !self.warnings.is_empty() {
@@ -375,6 +392,13 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 
 # The short greeting when the board opens.
 # intro = true
+
+# A Definition of Done: acceptance criteria every new task gets. A task can't be done until each is checked.
+# definition_of_done = ["Tests pass", "Docs updated"]
+
+# The tools Claude gets over MCP: "all", or "lean" (tasks, next task, notes and facts only; sprints, timers, projects
+# and reports stay on the command line). Fewer tools leave Claude more room.
+# mcp_tools = "all"
 "#;
 
 /// Writes TEMPLATE to the config file unless one is already there; true when it wrote one.
@@ -499,6 +523,18 @@ mod tests {
             assert!(parse(text, None).is_err(), "{text:?}");
         }
         assert_eq!(parse("intro = false", None).unwrap().tui_error(), None);
+    }
+
+    #[test]
+    fn a_definition_of_done_is_a_list_of_one_line_criteria() {
+        let c = parse("definition_of_done = [\"Tests pass\", \" \", 'Docs, updated']", None).unwrap();
+        assert_eq!(c.definition_of_done, ["Tests pass", "Docs, updated"]); // blank items dropped
+        assert_eq!(c.view(Ok(("/b.db".into(), "default")))["settings"]["definition_of_done"]["from"], "config");
+        assert!(parse("definition_of_done = \"Tests pass\"", None).unwrap_err().0.contains("a list like"));
+        assert!(parse("definition_of_done = [\"a\\nb\"]", None).unwrap_err().0.contains("one line"));
+        assert!(Config::default().definition_of_done.is_empty());
+        assert_eq!(parse("mcp_tools = \"Lean\"", None).unwrap().mcp_tools, "lean");
+        assert!(parse("mcp_tools = \"some\"", None).unwrap_err().0.contains("all, lean"));
     }
 
     #[test]

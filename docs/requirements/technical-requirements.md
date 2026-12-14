@@ -42,7 +42,7 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
 | TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes, also when made with a delete or restore). A failed `COMMIT` rolls back | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
-| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`. A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
+| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
 
 ## CLI contract
 
@@ -60,11 +60,12 @@ Adding a dependency needs a reason that the standard library and these can't cov
 
 | Command | Arguments | Returns |
 |---|---|---|
-| `add "<title>"` | `--project --due --priority --status --reason --desc --sprint --points --parent --every --tags` | task |
+| `add "<title>"` | `--project --due --priority --status --reason --desc --sprint --points --parent --every --tags --blocked-by --criteria` (`;`-separated) | task |
 | `move <id> <status>` | `--reason` | task |
-| `update <id>` | `--title --due --priority --project --status --reason --desc --delete --restore --sprint --points --parent --every --tags` | task |
+| `update <id>` | `--title --due --priority --project --status --reason --desc --delete --restore --sprint --points --parent --every --tags --blocked-by --criteria --check --uncheck` (`--check`/`--uncheck`: numbers from 1, or `all`) | task |
 | `list` | `--status` (a status, `open`, `all`, `deleted`) `--all --deleted --project --query --due-before --sprint --tag --parent --limit --offset --with-total` | task[] (50 by default, up to 500); with `--with-total` `{tasks, total, offset, has_more}` |
 | `show <id>` | — | `{task, subtasks, notes, time_entries, history}` |
+| `next` | `--project --sprint --limit` (1–20, default 3) | `{next, then, ready, waiting}`: `next` and each of `then` are tasks in the short form with `urgency` (number) and `why` (string[]); `ready` counts the tasks that could start; `waiting` lists `{id, title, waiting_on}` |
 | `note "<text>"` | `--kind --task --project` | `{id, kind, saved, saved_iso}` |
 | `notes` | `--task --project --kind --limit --offset --with-total` | note[] (`{id, kind, content, task, project, written, written_iso}`), newest first; with `--with-total` `{notes, total, offset, has_more}` |
 | `project add <slug> [path]` | `--no-hook`, `--replace` | `{slug, path, hook}` |
@@ -76,10 +77,10 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
 | `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
 | `report [period]` | `today` (default), `week` | report object |
-| `hook <commit\|session>` | — | plain text |
+| `hook <commit\|session\|claude-task\|stop>` | `session [startup\|resume\|…]`, `claude-task created\|completed` | plain text; `stop` prints `{"decision":"block","reason"}` or nothing. Claude Code's hooks read its JSON on stdin (`session_id`, `task_subject`, `task_description`, `stop_hook_active`); `session` records a `session.start` event and `stop` a `session.remind` one |
 | `mcp` | — (any argument is an error) | runs the MCP server |
 | `--help`, `-h`, `help` / `--version` | — | the usage / `huddle <version>`, plain text; no board is opened |
-| `export` | `--format` (`json` default, `csv`, `md`) `--out` | json: `{huddle_export: 1, huddle_version, schema, exported_at, exported_iso, projects, sprints, tasks (each with tags), notes, time_entries, reminders, events}` with raw rows and ids; csv: live tasks, one row each, tags joined with commas (which a tag can't contain); md: a readable summary. With `--out`: `{file, format, bytes}`; an existing file is never overwritten |
+| `export` | `--format` (`json` default, `csv`, `md`) `--out` | json: `{huddle_export: 1, huddle_version, schema, exported_at, exported_iso, projects, sprints, tasks (each with tags, and `blocked_by` ids when it waits on others), criteria, notes, time_entries, reminders, events}` with raw rows and ids; csv: live tasks, one row each, tags joined with commas (which a tag can't contain); md: a readable summary. With `--out`: `{file, format, bytes}`; an existing file is never overwritten |
 | `import <file.json>` | `--merge` `--force` | `{imported: {<table>: count}, merged, ids_kept, export}`. Into an empty board ids are kept; a board in use is refused unless `--merge`, which adds rows with new ids, keeps their links and matches projects by slug, and stops a merged running timer at the export's time. `export` is the file's fingerprint, kept in the `board.import` event; merging an export the board already has is refused unless `--force`. Reads UTF-8 (with or without a byte-order mark) and UTF-16 with one. One transaction |
 | `backup` | `--out` | `{file, bytes, tasks}`; a `VACUUM INTO` copy, by default `<board>-backup-<YYYYMMDD-HHMMSS>.db` next to the board, with `-2`, `-3`… when that name is taken; never overwrites |
 | `config` | — | `{file, file_from, file_exists, settings: {<key>: {value, from}}}`; `from` is `default`, `config`, or for `db` also `SCRUM_DB` |
@@ -109,6 +110,9 @@ Keys appear in this order; optional keys are left out when empty.
 | `subtasks` | string? | `"1/2 done"` | |
 | `time_spent` | string? | `"1h05"` | |
 | `next` | string? | `"#13"` | Only right after finishing a repeating task |
+| `blocked_by` | string[]? | `["#3"]` | The tasks it waits for |
+| `waiting_on` | string[]? | `["#3"]` | Those of them not done yet; also in `facts` |
+| `criteria` | object[]? | `[{"n":1,"text":"Tested","met":true}]` | Acceptance criteria; in `facts` and `next_task` the short form `"1/2 met"` |
 | `description` | string? | | Left out of `facts` |
 | `deleted`, `deleted_iso` | string? | | Only on a deleted task (the trash, `get_task`) |
 
@@ -119,10 +123,10 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | ID | Requirement | Status |
 |---|---|---|
 | TR-MCP-1 | Transport: stdio, one JSON-RPC 2.0 message per line, UTF-8 (a line that isn't gets −32700 and the server goes on); the server exits at end of input | Done |
-| TR-MCP-2 | Methods: `initialize` (returns `protocolVersion`, `capabilities.tools` and `capabilities.prompts`, `serverInfo`, `instructions`), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; any other request gets −32601 | Done |
+| TR-MCP-2 | Methods: `initialize` (returns `protocolVersion`, `capabilities.tools` `capabilities.prompts` and `capabilities.resources`, `serverInfo`, `instructions`), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, `resources/list`, `resources/templates/list` (empty), `resources/read` (`huddle://board`: `{now, now_iso, open, counts, doing, blocked, review, inbox, overdue, due_today, next, sprints, timer}`; an unknown uri gets −32002); any other request gets −32601 | Done |
 | TR-MCP-3 | Messages without an `id` are notifications and get no reply, nor do responses from the client | Done |
 | TR-MCP-4 | A tool result is `{"content":[{"type":"text","text":"<JSON>"}]}`. Bad input (a wrong id, date, status or argument type) sets `isError: true` with the message as text, so Claude can fix it; a board failure (the database) is JSON-RPC error −32603 | Done |
-| TR-MCP-5 | Arguments given as numbers are accepted as text; booleans also as `"true"`/`"false"`; any other wrong type is a tool error. `tags` may be an array of strings or a comma-separated string; a tag can't contain a comma, and a non-string or comma in an array item is an error. Every `inputSchema` sets `additionalProperties: false`, and an argument the schema doesn't list is a tool error (`invalid params: <tool> doesn't take the argument "x"; it takes …. Nothing was changed`) before anything runs. `"none"` or `""` clears as in TR-CLI-7 | Done |
+| TR-MCP-5 | Arguments given as numbers are accepted as text; booleans also as `"true"`/`"false"`; any other wrong type is a tool error. `tags` and `blocked_by` may be an array or a comma-separated string; an item can't contain a comma, and a comma in an array item, or an item that isn't a string (or, in `blocked_by`, a number), is an error. Every `inputSchema` sets `additionalProperties: false`, and an argument the schema doesn't list is a tool error (`invalid params: <tool> doesn't take the argument "x"; it takes …. Nothing was changed`) before anything runs. `"none"` or `""` clears as in TR-CLI-7 | Done |
 | TR-MCP-6 | Supported protocol versions: `2025-11-25`, `2025-06-18`, `2024-11-05`. `initialize` answers with the client's version when it is one of these, otherwise the newest supported version older than the one asked for, otherwise `2025-11-25`; the session keeps it. `2025-03-26` is not supported because it requires JSON-RPC batches, which the server doesn't take: its clients get `2024-11-05` | Done |
 | TR-MCP-7 | From `2025-06-18` on, a tool result whose JSON is an object also carries it as `structuredContent` (lists of projects or sprints are arrays, so text only). **Gap:** no `outputSchema` yet | Partial |
 | TR-MCP-8 | Errors: a line that isn't UTF-8 or isn't JSON gets −32700 with `id: null`; a batch (array) or any non-object gets −32600 with `id: null`; a request with no method, a non-string method, a wrong `jsonrpc` or an `id` that is null or not a string or integer gets −32600; `params` that aren't an object, an unknown tool, `arguments` that aren't an object and an unknown prompt get −32602 | Done |
@@ -133,11 +137,12 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 
 | Tool | Required | Optional | Read-only |
 |---|---|---|---|
-| `add_task` | `title` | `project, due, priority, status, reason, description, sprint, points, parent, repeats, tags` | |
+| `add_task` | `title` | `project, due, priority, status, reason, description, sprint, points, parent, repeats, tags, blocked_by, criteria` | |
 | `move_task` | `id, status` | `reason` | |
-| `update_task` | `id` | `title, due, priority, project, status, reason, description, delete, restore, sprint, points, parent, repeats, tags` | |
+| `update_task` | `id` | `title, due, priority, project, status, reason, description, delete, restore, sprint, points, parent, repeats, tags, blocked_by, criteria, check, uncheck` | |
 | `list_tasks` | — | `status` (a status, `open`, `all` or `deleted`), `project, query, due_before, sprint, tag, parent, limit, offset` | yes |
 | `get_task` | `id` | — (returns `{task, subtasks, notes, time_entries, history}`; deleted tasks too) | yes |
+| `next_task` | — | `project, sprint, limit` (returns `{next, then, ready, waiting}`, as `huddle next`) | yes |
 | `add_note` | `content` | `kind, task, project` | |
 | `list_notes` | — | `task, project, kind, limit, offset` | yes |
 | `add_project` | `slug` | `path, hook, replace` | |

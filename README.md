@@ -22,7 +22,7 @@
 
 huddle is a personal scrum board and stand-up assistant for [Claude Code](https://claude.com/claude-code). It's for a developer who works with Claude and doesn't want to rebuild yesterday from memory every morning, or run a team tracker for a personal list. You tell Claude what you're working on and it keeps the board; each morning it writes your stand-up from what actually happened.
 
-- **A board** with backlog, todo, doing, review, blocked and done, plus priorities, due dates, projects, tags, subtasks and repeating tasks.
+- **A board** with inbox, backlog, todo, doing, review, blocked and done, plus priorities, due dates, projects, tags, subtasks and repeating tasks.
 - **Rituals:** stand-up, plan today, end of day, weekly review, reports, sprint planning and review, and turning a document into tasks.
 - **Sprints and time:** sprints with a burndown, and timers that show up on cards, stand-ups and reports.
 - **Git-aware:** your commits feed the stand-up, and in a registered repo a commit naming `#12` starts that project's task, `fixes #12` finishes it.
@@ -63,7 +63,7 @@ The reasoning and trade-offs behind each one are in [design decisions](docs/arch
 .claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
 brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
-hooks/            SessionStart hook that shows Claude what's in flight
+hooks/            Claude Code hooks: what's in flight at session start, task-list mirroring, a Stop reminder
 skills/scrum/     the skill: the tools, rules and rituals Claude follows
 src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks, config file
 tests/            end-to-end tests of the built binary

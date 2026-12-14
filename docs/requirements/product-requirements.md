@@ -60,7 +60,7 @@ Each ritual is triggered by plain words to Claude and defined in [`skills/scrum/
 | Surface | Used by | Features in 0.7.0 |
 |---|---|---|
 | `scrum` skill | Claude | The nine journeys above; rules for ids, titles, project registration, timers |
-| MCP server (`huddle mcp`) | Claude Code, Claude Desktop, any MCP client | 17 tools and 7 ritual prompts: tasks, notes, projects, facts, report, sprints, timers |
+| MCP server (`huddle mcp`) | Claude Code, Claude Desktop, any MCP client | 18 tools and 7 ritual prompts: tasks, next task, notes, projects, facts, report, sprints, timers |
 | CLI (`huddle <command>`) | Claude without MCP, scripts, the user | The same operations as the tools, with JSON output |
 | Terminal board (`huddle`) | The user | Six columns, list view, search, project filter, editing keys, focus timer, undo, stand-up, report and sprint screens |
 | Git post-commit hook | The user's commits | `#12` starts a task, `fixes #12` finishes it, scoped to the repo's project |
@@ -70,7 +70,7 @@ Each ritual is triggered by plain words to Claude and defined in [`skills/scrum/
 
 | Attribute | Values |
 |---|---|
-| Status | backlog, todo, doing, review, blocked (needs a reason), done |
+| Status | inbox (quick capture, cleared in "plan today"), backlog, todo, doing, review, blocked (needs a reason), done |
 | Priority | urgent, high, normal (default), low |
 | Due | a date and time; a date alone means 18:00 |
 | Project | a registered slug, tied to a repo path |

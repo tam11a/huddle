@@ -32,15 +32,15 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. Loops (A→B→A) and deleted parents are refused | Done | `board.rs:492` |
 | FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past, with the same parent and sprint (the current one if that sprint has closed). Monthly keeps its day (31 Jan → 28 Feb → 31 Mar). Reopening withdraws an untouched copy and finishing again reuses it, so undo never leaves duplicates | Done | `board.rs:628` |
 | FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. Pages of 50 by default (`limit` up to 500, `offset`), with the total and `has_more`, so a cut-off list says so; the CLI keeps a plain array and says it on stderr, or prints the object with `--with-total` | Done | `board.rs:850` |
-| FR-TASK-10 | Record that a task is blocked by others, and recommend the next ready task by an urgency score | Planned | — |
-| FR-TASK-11 | Hold acceptance criteria per task and refuse done until they are met (optional Definition of Done) | Planned | — |
-| FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
+| FR-TASK-10 | Record that a task is blocked by others (`blocked_by`; `waiting_on` while any isn't done; loops refused), and recommend the next ready task by an urgency score with the reasons (`next_task`, `huddle next`); the board shows "⧗ waiting on" | Done | `board.rs` `set_deps`, `next_task` |
+| FR-TASK-11 | Hold acceptance criteria per task (`criteria`, checked with `check`/`uncheck` or 1-9 on the task page) and refuse done until they are met; `definition_of_done` in the config adds criteria to every new task; a "fixes #12" commit moves a task with criteria not met to review | Done | `board.rs` `set_criteria`, `check_criteria` |
+| FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning: `facts` lists it as `inbox`, "plan today" proposes where each goes, `next_task` skips it, and the board shows its column when it has tasks or is picked | Done | `board.rs` migration 6, `skills/scrum/SKILL.md` |
 
 ## Workflow
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-FLOW-1 | Allow any move between backlog, todo, doing, review, blocked and done | Done | `board.rs:576` |
+| FR-FLOW-1 | Allow any move between inbox, backlog, todo, doing, review, blocked and done | Done | `board.rs:576` |
 | FR-FLOW-2 | Require a reason to block a task (a new one or the one it already has); clear the reason when it leaves blocked | Done | `board.rs:531` |
 | FR-FLOW-3 | Set the done time when a task moves to done and clear it when it moves out | Done | `board.rs:582` |
 | FR-FLOW-4 | Log every add, move, change, delete and restore as an event with from, to and the fields changed | Done | `board.rs:611` |
@@ -86,7 +86,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, decisions, commits, last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
+| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, the inbox, decisions, commits, last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
 | FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak (weekdays only, no cap), cycle time (median and average, for tasks seen in doing), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:1191` |
 | FR-FACT-3 | Report on a month or a custom range and compare with the previous period | Planned | — |
 
@@ -95,10 +95,10 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize` (agreeing a protocol version), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; notifications get no reply; malformed messages get the JSON-RPC error codes | Done | `mcp.rs` |
-| FR-MCP-2 | Offer 17 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
+| FR-MCP-2 | Offer 18 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
 | FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
-| FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill). **Gap:** no board-summary resource yet | Partial | `mcp.rs` |
+| FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill), the board at a glance as the resource `huddle://board`, and a lean tool set (`mcp_tools = "lean"`: tasks, next task, notes and facts) | Done | `mcp.rs`, `board.rs` `board_summary` |
 
 ## CLI
 
@@ -146,4 +146,4 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-HOOK-1 | At Claude Code session start, print what is doing, blocked, in review and overdue (at most 5 tasks a line, about 2,000 characters in all, with the true open count) and whether the folder is a huddle project; offer to register an unregistered repo only on a new session, not on resume, clear or compact; print nothing when there is nothing to say | Done | `hooks.rs:250` |
-| FR-HOOK-2 | Catch work a session did with no task moved (Stop hook) and mirror Claude Code's own task list (TaskCreated, TaskCompleted) | Planned | — |
+| FR-HOOK-2 | Catch work a session did with no task moved: a Stop hook reminds Claude once per session when files in a registered repo changed (uncommitted, or committed since the session began) and no task moved. Mirror Claude Code's own task list where it names the board: a TaskCreated to-do naming #12 starts task 12, TaskCompleted finishes it (review while criteria aren't met); only this folder's project, and to-dos naming no task change nothing | Done | `hooks.rs` `on_stop`, `on_claude_task` |

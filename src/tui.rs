@@ -264,7 +264,7 @@ impl State {
         let t = Instant::now();
         State {
             sel: None,
-            col: 2,
+            col: board::col("doing"),
             rows: vec![0; STATUSES.len()],
             prompt: None,
             standup: None,
@@ -320,9 +320,9 @@ pub fn shown(b: &Board, s: &State) -> Vec<Vec<Task>> {
     b.cols.iter().map(|c| c.iter().filter(|t| keep(t)).cloned().collect()).collect()
 }
 
-/// Every shown task in one list, most urgent first: doing, blocked, review, todo, backlog, done.
+/// Every shown task in one list, most urgent first: doing, blocked, review, todo, inbox, backlog, done.
 pub fn listed(cols: &[Vec<Task>]) -> Vec<Task> {
-    [2, 4, 3, 1, 0, 5].iter().flat_map(|&i| cols[i].iter().cloned()).collect()
+    ["doing", "blocked", "review", "todo", "inbox", "backlog", "done"].iter().flat_map(|s| cols[board::col(s)].iter().cloned()).collect()
 }
 
 /// The selected task, in whichever view is showing. The cursor first moves to wherever the selected task is now;
@@ -466,6 +466,10 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
                     parent: parent.as_deref(),
                     recur: recur.as_deref(),
                     tags: tags.as_deref(),
+                    blocked_by: None,
+                    criteria: None,
+                    check: None,
+                    uncheck: None,
                 },
                 now,
             )?;
@@ -487,9 +491,20 @@ pub fn screen_open(s: &State) -> bool {
 }
 
 /// Keys on an open screen: scroll it, or close it with q or esc. Anything else does nothing, so a stray key
-/// can't close a long report you're reading. A task page also takes E (write the description) and f (focus on the
-/// task, or stop), the two keys its hints name (TB-11).
+/// can't close a long report you're reading. A task page also takes E (write the description), f (focus on the
+/// task, or stop) and 1-9 (check or uncheck that acceptance criterion), the keys its hints name (TB-11).
 fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
+    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone())
+        && let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=t.criteria.len().min(9)).contains(n))
+    {
+        let n_ = n.to_string();
+        let met = t.criteria[n - 1].1;
+        let patch = if met { Patch { uncheck: Some(&n_), ..Default::default() } } else { Patch { check: Some(&n_), ..Default::default() } };
+        board::update_task(db, &t.id.to_string(), &patch, now)?;
+        s.task_page = Some(load_page(db, t.id, now)?);
+        s.msg = format!("{} criterion {n} {}", fmt_id(t.id), if met { "unchecked" } else { "met" });
+        return Ok(());
+    }
     if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "E" | "f")) {
         return if k == "E" {
             ask(s, "Description", &t.description, Action::Description(t.id));
@@ -531,7 +546,7 @@ fn toggle_focus(s: &mut State, db: &Connection, t: Option<&Task>, now: i64) -> R
         return Ok(());
     }
     let Some(t) = t else { return Ok(()) };
-    board::start_timer(db, &t.id.to_string(), now)?; // also moves backlog/todo to doing
+    board::start_timer(db, &t.id.to_string(), now)?; // also moves inbox, backlog and todo to doing
     s.flash = Some((t.id, Instant::now()));
     s.focus = Some(Focus { id: t.id, title: t.title.clone(), started: Instant::now(), length: s.focus_length });
     s.msg = format!("focus: {} min on {} {}", s.focus_length.as_secs() / 60, fmt_id(t.id), t.title);
@@ -1080,13 +1095,14 @@ mod tests {
         add("Late thing", None, Some("2026-10-27"), mon);
 
         let b = load_board(&db, wed).unwrap();
-        assert_eq!(b.cols[5].iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fresh win"]);
+        assert_eq!(b.cols[board::col("done")].iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fresh win"]);
         assert_eq!(b.per_day[13], 1);
         let lines = screen(&mut State::new(), &b, wed);
         assert!(has(&lines, "1 open") && has(&lines, "1 overdue") && has(&lines, "1 done today"), "{}", lines.join("\n"));
-        for st in STATUSES {
+        for st in STATUSES.iter().filter(|s| **s != "inbox") {
             assert!(has(&lines, st), "column {st}");
         }
+        assert!(!has(&lines, "inbox"), "an empty inbox takes no room");
         assert!(has(&lines, "#3 Late thing"));
         assert!(!has(&lines, "Old win"));
     }
@@ -1588,9 +1604,9 @@ then the receipt",
         keys(&mut s, &db, &["d"]);
         assert_eq!(board::get_task(&db, 2).unwrap().status, "done");
         screen(&mut s, &board_now(&db), now());
-        let (x, y) = spot(&s, Hit::Column(0));
+        let (x, y) = spot(&s, Hit::Column(board::col("backlog")));
         click(&mut s, x, y + 5, &db, now()); // the empty backlog column
-        assert_eq!(s.col, 0);
+        assert_eq!(s.col, board::col("backlog"));
         keys(&mut s, &db, &["tab"]);
         screen(&mut s, &board_now(&db), now());
         let (x, y) = spot(&s, Hit::Task(3));
@@ -1903,6 +1919,55 @@ then the receipt",
         assert!(s.err && s.standup.is_none(), "{}", s.msg);
         assert_eq!(s.errors.len(), ERRORS);
         assert_eq!(s.errors[0].1, "old 1");
+    }
+
+    #[test]
+    fn a_task_waiting_on_another_says_so_on_its_strip_and_page() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Build the API", "todo");
+        board::add_task(&db, &NewTask { title: "Build the UI", status: Some("doing"), blocked_by: Some("1"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new(); // the board opens on doing
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "⧗ waiting on #1"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["return"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(s.task_page.is_some() && has(&lines, "Build the UI") && has(&lines, "⧗ waiting on #1   "), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn number_keys_check_criteria_on_the_task_page() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Ship", status: Some("doing"), criteria: Some("Tested\nDocs"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        screen(&mut s, &board_now(&db), now()); // the board picks its first task when drawn
+        keys(&mut s, &db, &["return", "2"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().met(), 1);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "Acceptance criteria 1/2") && has(&lines, "✔ 2. Docs") && has(&lines, "1-9 check"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["2", "9"]); // unchecks; 9 is no criterion
+        assert_eq!(board::get_task(&db, 1).unwrap().met(), 0);
+        keys(&mut s, &db, &["escape", "d"]); // done is refused, and says why
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
+        assert!(s.msg.contains("can't be done yet"), "{}", s.msg);
+    }
+
+    #[test]
+    fn the_inbox_column_shows_when_it_has_tasks_or_is_picked() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        screen(&mut s, &board_now(&db), now());
+        keys(&mut s, &db, &["left", "left", "left"]); // doing → todo → backlog → inbox
+        assert_eq!(STATUSES[s.col], "inbox");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "inbox 0"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["a"]);
+        for k in typed("Call the bank") {
+            press(&mut s, &k, &db, now());
+        }
+        keys(&mut s, &db, &["return", "right"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "inbox");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "inbox 1") && has(&lines, "#1 Call the"), "{}", lines.join("\n"));
     }
 
     #[test]

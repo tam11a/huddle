@@ -19,18 +19,24 @@ pub fn usage() -> String {
   --help, -h, help | --version                this text | the version; neither opens the board
   mcp                                         serve these commands as MCP tools over stdio (Claude connects to it; no arguments)
   add "<title>" [--project p] [--due d] [--priority urgent|high|normal|low] [--status s] [--reason text] [--desc text]
-      [--sprint id|current] [--points n] [--parent id] [--every daily|weekdays|weekly|monthly] [--tags a,b]
+      [--sprint id|current] [--points n] [--parent id] [--every daily|weekdays|weekly|monthly] [--tags a,b] [--blocked-by id,id]
+      [--criteria "a; b"]
   move <id> <status> [--reason text]          statuses: {} (blocked needs --reason)
   update <id> [--title t] [--due d|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]
-      [--sprint id|current|none] [--points n|none] [--parent id|none] [--every rule|none] [--tags a,b]   (--tags replaces; "" clears)
+      [--sprint id|current|none] [--points n|none] [--parent id|none] [--every rule|none] [--tags a,b] [--blocked-by id,id|none]
+      [--criteria "a; b"|none] [--check n,n|all] [--uncheck n,n|all]
+                               (--tags, --blocked-by and --criteria replace; "" clears. A task with criteria not
+                               checked can't be done; config's definition_of_done adds criteria to every new task)
   list [--status s|open|all|deleted] [--all] [--deleted] [--project p] [--query words|id] [--due-before d]
       [--sprint id|current|none] [--tag t] [--parent id] [--limit n] [--offset n] [--with-total]
                                open tasks, most urgent first, 50 at a time (--limit up to 500); --all adds done ones,
                                --deleted lists the trash; --with-total prints {{tasks, total, offset, has_more}}
   show <id>                    one task in full: subtasks, notes, time entries, history (deleted ones too)
+  next [--project p] [--sprint id|current] [--limit n]   the task to work on next, by urgency, with why, and the n after it
+                               (default 3); work waiting on an unfinished task isn't ready
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint close <id|current>
-  start <id>                   track time on a task (stops any running timer; backlog/todo moves to doing)
+  start <id>                   track time on a task (stops any running timer; inbox, backlog and todo move to doing)
   stop                         stop the running timer
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
   notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]   notes, newest first
@@ -55,7 +61,7 @@ dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +
     )
 }
 
-const VALUES: [&str; 24] = [
+const VALUES: [&str; 28] = [
     "format",
     "out",
     "project",
@@ -74,6 +80,10 @@ const VALUES: [&str; 24] = [
     "parent",
     "every",
     "tags",
+    "blocked-by",
+    "criteria",
+    "check",
+    "uncheck",
     "tag",
     "start",
     "end",
@@ -134,18 +144,41 @@ struct Spec {
     opts: &'static [&'static str],
 }
 
-const TASK_OPTS: [&str; 11] = ["project", "due", "priority", "status", "reason", "desc", "sprint", "points", "parent", "every", "tags"];
+const TASK_OPTS: [&str; 13] = ["project", "due", "priority", "status", "reason", "desc", "sprint", "points", "parent", "every", "tags", "blocked-by", "criteria"];
 
 fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
     let s = |words, args, text, opts| Some(Spec { words, args, text, opts });
     match (cmd?, sub) {
         ("add", _) => s(1, (1, 1), true, &TASK_OPTS),
         ("move", _) => s(1, (2, 2), false, &["reason"]),
-        ("update", _) => {
-            s(1, (1, 1), false, &["title", "due", "priority", "project", "status", "reason", "desc", "delete", "restore", "sprint", "points", "parent", "every", "tags"])
-        }
+        ("update", _) => s(
+            1,
+            (1, 1),
+            false,
+            &[
+                "title",
+                "due",
+                "priority",
+                "project",
+                "status",
+                "reason",
+                "desc",
+                "delete",
+                "restore",
+                "sprint",
+                "points",
+                "parent",
+                "every",
+                "tags",
+                "blocked-by",
+                "criteria",
+                "check",
+                "uncheck",
+            ],
+        ),
         ("list", _) => s(1, (0, 0), false, &["status", "all", "deleted", "project", "query", "due-before", "sprint", "tag", "parent", "limit", "offset", "with-total"]),
         ("show", _) => s(1, (1, 1), false, &[]),
+        ("next", _) => s(1, (0, 0), false, &["project", "sprint", "limit"]),
         ("note", _) => s(1, (1, 1), true, &["kind", "task", "project"]),
         ("notes", _) => s(1, (0, 0), false, &["task", "project", "kind", "limit", "offset", "with-total"]),
         ("project", Some("add")) => s(2, (1, 2), false, &["no-hook", "replace"]),
@@ -270,6 +303,8 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
     let arg = |i: usize| p.get(i).map(String::as_str);
     let json = |v: Value| Ok(Out::Json(v));
     let task = |t: board::Task| json(t.view());
+    // criteria are separated by ; on the command line, one per line on the board
+    let criteria = o("criteria").map(|c| c.split(';').map(str::trim).collect::<Vec<_>>().join("\n"));
 
     match what.as_str() {
         "add" => task(board::add_task(
@@ -287,6 +322,8 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
                 parent: o("parent"),
                 recur: o("every"),
                 tags: o("tags"),
+                blocked_by: o("blocked-by"),
+                criteria: criteria.as_deref(),
             },
             now(),
         )?),
@@ -314,6 +351,10 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
                 parent: o("parent"),
                 recur: o("every"),
                 tags: o("tags"),
+                blocked_by: o("blocked-by"),
+                criteria: criteria.as_deref(),
+                check: o("check"),
+                uncheck: o("uncheck"),
             },
             now(),
         )?),
@@ -340,6 +381,10 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             Ok(paged(board::list_page(db, &f, now())?.view("tasks", board::Task::view), "tasks", o("with-total").is_some()))
         }
         "show" => json(board::task_detail(db, need(arg(0), "task id")?, now())?),
+        "next" => {
+            let (limit, _) = board::paging(o("limit").or(Some("3")), None, 3)?;
+            json(board::next_task(db, o("project"), o("sprint"), limit, now())?)
+        }
         "note" => json(board::add_note(db, need(arg(0), "note text")?, o("kind"), o("task"), o("project"), now())?),
         "notes" => {
             let (limit, offset) = board::paging(o("limit"), o("offset"), board::PAGE)?;

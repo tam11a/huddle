@@ -9,7 +9,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
 
-pub const STATUSES: [&str; 6] = ["backlog", "todo", "doing", "review", "blocked", "done"];
+pub const STATUSES: [&str; 7] = ["inbox", "backlog", "todo", "doing", "review", "blocked", "done"];
+
+/// A status's place in STATUSES: its column on the board.
+pub fn col(status: &str) -> usize {
+    STATUSES.iter().position(|s| *s == status).unwrap_or(0)
+}
 pub const NOTE_KINDS: [&str; 3] = ["note", "decision", "report"];
 pub const PERIODS: [&str; 3] = ["last_workday", "today", "week"];
 const LOOKBACK_DAYS: i64 = 14;
@@ -122,8 +127,9 @@ fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option
 // Append-only: never edit a shipped migration, add a new one.
 // Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
-// it came from and keeps the day of the month a monthly repeat falls on.
-const MIGRATIONS: [&str; 3] = [
+// it came from and keeps the day of the month a monthly repeat falls on; migration 4 adds dependencies (a task blocked by
+// others until they are done); migration 5 adds acceptance criteria; migration 6 adds the inbox status.
+const MIGRATIONS: [&str; 6] = [
     "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -179,6 +185,29 @@ const MIGRATIONS: [&str; 3] = [
   ALTER TABLE tasks ADD COLUMN repeat_of INTEGER REFERENCES tasks(id) ON DELETE SET NULL;
   ALTER TABLE tasks ADD COLUMN recur_day INTEGER CHECK (recur_day BETWEEN 1 AND 31);
   CREATE INDEX tasks_repeat_of ON tasks(repeat_of);
+",
+    "
+  CREATE TABLE deps (
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    blocked_by INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, blocked_by), CHECK (task_id != blocked_by)
+  ) STRICT;
+  CREATE INDEX deps_blocker ON deps(blocked_by);
+",
+    "
+  CREATE TABLE criteria (
+    id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, done_at INTEGER, created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX criteria_task ON criteria(task_id);
+",
+    // SQLite can't alter a CHECK constraint, and rebuilding tasks would fire the cascades on tags and time entries.
+    // Widening it in the stored schema is SQLite's documented way: no row changes, and every old row still passes.
+    "
+  PRAGMA writable_schema = ON;
+  UPDATE sqlite_schema SET sql = replace(sql, 'CHECK (status IN (''backlog'',', 'CHECK (status IN (''inbox'',''backlog'',')
+    WHERE type = 'table' AND name = 'tasks';
+  PRAGMA writable_schema = OFF;
 ",
 ];
 
@@ -236,6 +265,15 @@ fn migrate(db: &Connection) -> Result<()> {
             }
             let Some(sql) = usize::try_from(v).ok().and_then(|i| MIGRATIONS.get(i)) else { return Err(newer(v)) };
             db.execute_batch(&format!("{sql}\nPRAGMA user_version = {};", v + 1))?;
+            if sql.contains("writable_schema") {
+                // a schema edited in place needs a new schema version, so every connection reads it again
+                let sv: i64 = db.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+                db.execute_batch(&format!("PRAGMA schema_version = {};", sv + 1))?;
+                let ok: bool = db.query_row("SELECT sql LIKE '%''inbox''%' FROM sqlite_schema WHERE type = 'table' AND name = 'tasks'", [], |r| r.get(0))?;
+                if !ok {
+                    return Err(Error(format!("migration {} couldn't add the inbox status to this board's tasks table", v + 1), Kind::Internal, None));
+                }
+            }
             Ok(false)
         })?;
         if done {
@@ -291,6 +329,11 @@ pub struct Task {
     pub spent: i64,
     /// The next copy of a recurring task, when finishing this one just created it.
     pub next: Option<i64>,
+    /// The tasks this one waits for, and those of them not done yet (a deleted one doesn't hold it up).
+    pub blocked_by: Vec<i64>,
+    pub waiting_on: Vec<i64>,
+    /// Acceptance criteria in order: (text, met). The task can't be done while any isn't met.
+    pub criteria: Vec<(String, bool)>,
 }
 
 pub fn fmt_minutes(ms: i64) -> String {
@@ -329,6 +372,15 @@ impl Task {
         if let Some(n) = self.next {
             put("next", fmt_id(n).into());
         }
+        if !self.blocked_by.is_empty() {
+            put("blocked_by", ids(&self.blocked_by));
+        }
+        if !self.waiting_on.is_empty() {
+            put("waiting_on", ids(&self.waiting_on));
+        }
+        if !self.criteria.is_empty() {
+            put("criteria", self.criteria.iter().enumerate().map(|(i, (text, met))| json!({ "n": i + 1, "text": text, "met": met })).collect());
+        }
         if !self.description.is_empty() {
             put("description", self.description.clone().into());
         }
@@ -350,7 +402,18 @@ impl Task {
         if let Some(b) = v.shift_remove("blocked_reason") {
             v.insert("blocked_reason".into(), b);
         }
+        if !self.waiting_on.is_empty() {
+            v.insert("waiting_on".into(), ids(&self.waiting_on));
+        }
+        if !self.criteria.is_empty() {
+            v.insert("criteria".into(), format!("{}/{} met", self.met(), self.criteria.len()).into());
+        }
         Value::Object(v)
+    }
+
+    /// How many acceptance criteria are met.
+    pub fn met(&self) -> usize {
+        self.criteria.iter().filter(|c| c.1).count()
     }
 
     fn brief_base(&self) -> Map<String, Value> {
@@ -377,6 +440,10 @@ impl Task {
 
 pub fn fmt_id(id: i64) -> String {
     format!("#{id}")
+}
+
+fn ids(xs: &[i64]) -> Value {
+    xs.iter().map(|x| Value::from(fmt_id(*x))).collect()
 }
 
 /// "#42", "42", or an id with a letter-hyphen prefix like "O-42" → 42. "v2" or "Q4" is not an id, so searches find them as text.
@@ -418,7 +485,7 @@ fn check_status(s: &str) -> Result<&'static str> {
     STATUSES.iter().find(|x| **x == s).copied().ok_or_else(|| Error::invalid(format!("status must be one of {}; got \"{s}\"", STATUSES.join(", "))))
 }
 
-fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now: i64) -> Result<()> {
+pub(crate) fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now: i64) -> Result<()> {
     db.execute("INSERT INTO events (type, source, task_id, payload, created_at) VALUES (?1, 'scrum', ?2, ?3, ?4)", params![kind, task, payload.to_string(), now])?;
     Ok(())
 }
@@ -500,7 +567,11 @@ const TASK_SELECT: &str = "SELECT t.id, t.title, t.description, t.status, t.prio
     (SELECT group_concat(tag, ',') FROM (SELECT tag FROM tags WHERE task_id = t.id ORDER BY tag)),
     (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.deleted_at IS NULL AND c.status = 'done'),
     (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.deleted_at IS NULL),
-    (SELECT COALESCE(SUM(COALESCE(e.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) - e.started_at), 0) FROM time_entries e WHERE e.task_id = t.id)
+    (SELECT COALESCE(SUM(COALESCE(e.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) - e.started_at), 0) FROM time_entries e WHERE e.task_id = t.id),
+    (SELECT group_concat(blocked_by, ',') FROM (SELECT blocked_by FROM deps WHERE task_id = t.id ORDER BY blocked_by)),
+    (SELECT group_concat(id, ',') FROM (SELECT b.id FROM deps d JOIN tasks b ON b.id = d.blocked_by
+        WHERE d.task_id = t.id AND b.status != 'done' AND b.deleted_at IS NULL ORDER BY b.id)),
+    (SELECT json_group_array(json_array(text, json(IIF(done_at IS NULL, 'false', 'true')))) FROM (SELECT text, done_at FROM criteria WHERE task_id = t.id ORDER BY id))
   FROM tasks t LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN sprints s ON s.id = t.sprint_id";
 
 fn tasks(db: &Connection, sql: &str, args: Vec<Sql>) -> Result<Vec<Task>> {
@@ -525,9 +596,97 @@ fn tasks(db: &Connection, sql: &str, args: Vec<Sql>) -> Result<Vec<Task>> {
             subtasks: (r.get(15)?, r.get(16)?),
             spent: r.get(17)?,
             next: None,
+            blocked_by: id_list(r.get(18)?),
+            waiting_on: id_list(r.get(19)?),
+            criteria: serde_json::from_str::<Vec<(String, bool)>>(&r.get::<_, String>(20)?).unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn id_list(s: Option<String>) -> Vec<i64> {
+    s.map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default()
+}
+
+/// The tasks `id` waits for: "#3, 4" (replacing what it had), or "none" / "" for none. Each must be a live task other
+/// than this one, and none may already wait on this one, directly or through others (A → B → A would never start).
+fn set_deps(db: &Connection, id: i64, list: &str) -> Result<()> {
+    let mut want = vec![];
+    if !clears(list) {
+        for r in list.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+            let b = get_row(db, parse_id(r)?)?;
+            if b.id == id {
+                return err("a task can't be blocked by itself");
+            }
+            if b.deleted_at.is_some() {
+                return err(format!("{} is deleted, so nothing can wait on it; restore it first", fmt_id(b.id)));
+            }
+            let looped: bool = db.query_row(
+                "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT d.blocked_by FROM deps d JOIN up ON d.task_id = up.id) SELECT EXISTS (SELECT 1 FROM up WHERE id = ?2)",
+                [b.id, id],
+                |r| r.get(0),
+            )?;
+            if looped {
+                return err(format!("{} already waits on {}, so {} can't wait on it", fmt_id(b.id), fmt_id(id), fmt_id(id)));
+            }
+            want.push(b.id);
+        }
+    }
+    db.execute("DELETE FROM deps WHERE task_id = ?1", [id])?;
+    for b in want {
+        db.execute("INSERT OR IGNORE INTO deps (task_id, blocked_by) VALUES (?1, ?2)", [id, b])?;
+    }
+    Ok(())
+}
+
+/// Replaces a task's acceptance criteria with `list` (one per line; "none" or "" for none). A criterion whose text is
+/// already there keeps whether it was met. Returns whether anything changed.
+fn set_criteria(db: &Connection, id: i64, list: &str, now: i64) -> Result<bool> {
+    let want: Vec<&str> = if clears(list) { vec![] } else { list.lines().map(str::trim).filter(|l| !l.is_empty()).collect() };
+    let have: Vec<(String, Option<i64>)> = db
+        .prepare("SELECT text, done_at FROM criteria WHERE task_id = ?1 ORDER BY id")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if have.iter().map(|h| h.0.as_str()).eq(want.iter().copied()) {
+        return Ok(false);
+    }
+    db.execute("DELETE FROM criteria WHERE task_id = ?1", [id])?;
+    for w in want {
+        let done = have.iter().find(|h| h.0 == w).and_then(|h| h.1);
+        db.execute("INSERT INTO criteria (task_id, text, done_at, created_at) VALUES (?1, ?2, ?3, ?4)", params![id, w, done, now])?;
+    }
+    Ok(true)
+}
+
+/// Marks criteria met (or not): their numbers from 1, comma-separated, or "all". Returns whether anything changed.
+fn check_criteria(db: &Connection, id: i64, which: &str, met: bool, now: i64) -> Result<bool> {
+    let rows: Vec<(i64, Option<i64>)> = db
+        .prepare("SELECT id, done_at FROM criteria WHERE task_id = ?1 ORDER BY id")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return err(format!("{} has no acceptance criteria to check; add them with criteria", fmt_id(id)));
+    }
+    let picked: Vec<usize> = if which.trim().eq_ignore_ascii_case("all") {
+        (0..rows.len()).collect()
+    } else {
+        let mut v = vec![];
+        for n in which.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            match n.trim_start_matches('#').parse::<usize>() {
+                Ok(i) if (1..=rows.len()).contains(&i) => v.push(i - 1),
+                _ => return err(format!("\"{n}\" isn't one of {}'s criteria: give their numbers, 1 to {}, or all", fmt_id(id), rows.len())),
+            }
+        }
+        v
+    };
+    let mut changed = false;
+    for i in picked {
+        if rows[i].1.is_some() != met {
+            db.execute("UPDATE criteria SET done_at = ?2 WHERE id = ?1", params![rows[i].0, met.then_some(now)])?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
@@ -725,6 +884,10 @@ pub struct NewTask<'a> {
     pub recur: Option<&'a str>,
     /// comma-separated
     pub tags: Option<&'a str>,
+    /// the tasks it waits for, comma-separated ids
+    pub blocked_by: Option<&'a str>,
+    /// acceptance criteria, one per line; the config's definition_of_done is added after them
+    pub criteria: Option<&'a str>,
 }
 
 pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
@@ -771,6 +934,10 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
         )?;
         let id = db.last_insert_rowid();
         set_tags(db, id, &parse_tags(t.tags.unwrap_or("")))?;
+        set_deps(db, id, t.blocked_by.unwrap_or(""))?;
+        let mut criteria: Vec<&str> = t.criteria.unwrap_or("").lines().collect();
+        criteria.extend(crate::config::get().definition_of_done.iter().map(String::as_str));
+        set_criteria(db, id, &criteria.join("\n"), now)?;
         log_event(db, "task.add", Some(id), json!({ "title": title, "status": status }), now)?;
         get_row(db, id)
     })
@@ -826,6 +993,9 @@ fn repeat(db: &Connection, t: &Task, now: i64) -> Result<i64> {
         }
     };
     set_tags(db, id, &t.tags)?;
+    let criteria: Vec<&str> = t.criteria.iter().map(|c| c.0.as_str()).collect();
+    db.execute("DELETE FROM criteria WHERE task_id = ?1", [id])?;
+    set_criteria(db, id, &criteria.join("\n"), now)?;
     Ok(id)
 }
 
@@ -875,6 +1045,13 @@ pub struct Patch<'a> {
     pub recur: Option<&'a str>,
     /// replaces the tags; "" clears them
     pub tags: Option<&'a str>,
+    /// replaces the tasks it waits for (comma-separated ids); "none" or "" clears them
+    pub blocked_by: Option<&'a str>,
+    /// replaces the acceptance criteria (one per line), keeping which were met; "none" or "" clears them
+    pub criteria: Option<&'a str>,
+    /// criteria to mark met, or not met: numbers from 1, comma-separated, or "all"
+    pub check: Option<&'a str>,
+    pub uncheck: Option<&'a str>,
 }
 
 pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task> {
@@ -972,7 +1149,43 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             put("deleted_at", Sql::Null);
         }
         let tags = p.tags.map(parse_tags).filter(|t| *t != cur.tags);
-        if set.is_empty() && tags.is_none() {
+        let deps = match p.blocked_by {
+            Some(b) => {
+                set_deps(db, id, b)?;
+                let now_by: Vec<i64> =
+                    db.prepare("SELECT blocked_by FROM deps WHERE task_id = ?1 ORDER BY blocked_by")?.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                now_by != cur.blocked_by
+            }
+            None => false,
+        };
+        let mut crit = false;
+        if let Some(c) = p.criteria {
+            crit |= set_criteria(db, id, c, now)?;
+        }
+        if let Some(c) = p.check.filter(|c| !c.trim().is_empty()) {
+            crit |= check_criteria(db, id, c, true, now)?;
+        }
+        if let Some(c) = p.uncheck.filter(|c| !c.trim().is_empty()) {
+            crit |= check_criteria(db, id, c, false, now)?;
+        }
+        if changes.get("to").is_some_and(|t| t == "done") {
+            let open: Vec<(i64, String)> = db
+                .prepare("SELECT ROW_NUMBER() OVER (ORDER BY id), text, done_at FROM criteria WHERE task_id = ?1 ORDER BY id")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?)))?
+                .filter_map(|r| r.map(|(n, t, d)| d.is_none().then_some((n, t))).transpose())
+                .collect::<rusqlite::Result<_>>()?;
+            if !open.is_empty() {
+                let list: Vec<String> = open.iter().map(|(n, t)| format!("{n}. {t}")).collect();
+                return err(format!(
+                    "{} can't be done yet: {} of its acceptance criteria {} met ({}); check them when they are (check), or change the criteria",
+                    fmt_id(id),
+                    open.len(),
+                    if open.len() == 1 { "isn't" } else { "aren't" },
+                    list.join("; ")
+                ));
+            }
+        }
+        if set.is_empty() && tags.is_none() && !deps && !crit {
             return Ok(cur);
         }
 
@@ -986,6 +1199,12 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
         if let Some(tags) = &tags {
             set_tags(db, id, tags)?;
             fields.push("tags");
+        }
+        if deps {
+            fields.push("blocked_by");
+        }
+        if crit {
+            fields.push("criteria");
         }
 
         let moved = changes.contains_key("to");
@@ -1136,7 +1355,7 @@ pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
     let order = if f.status.map(str::trim) == Some("deleted") {
         "t.deleted_at DESC, t.id DESC"
     } else {
-        "CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'backlog' THEN 4 ELSE 5 END,
+        "CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'inbox' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END,
                   t.priority, t.due_at IS NULL, t.due_at, t.id"
     };
     args.extend([Sql::Integer(f.limit.unwrap_or(200)), Sql::Integer(f.offset.unwrap_or(0))]);
@@ -1148,6 +1367,91 @@ pub fn list_page(db: &Connection, f: &Filter, now: i64) -> Result<Page<Task>> {
     let (wh, args) = task_where(db, f, now)?;
     let total = db.query_row(&format!("SELECT COUNT(*) FROM tasks t WHERE {wh}"), params_from_iter(args), |r| r.get(0))?;
     Ok(Page { items: list_tasks(db, f, now)?, total, offset: f.offset.unwrap_or(0) })
+}
+
+/// How urgent an open task is, and why: Taskwarrior's idea, in huddle's terms. Priority (urgent 6, high 3.9, normal
+/// 1.8), a due date (12 when overdue or due today, falling to 2.4 two weeks out), work already started (4), tasks
+/// waiting on it (8), the running sprint (3), backlog (-2) and age (up to 2 over a year).
+fn urgency(t: &Task, blocks: i64, in_sprint: bool, created: i64, now: i64) -> (f64, Vec<String>) {
+    let mut why = vec![];
+    let mut score = [6.0, 3.9, 1.8, 0.0][t.priority.clamp(0, 3) as usize];
+    if t.priority < 2 {
+        why.push(priority_name(t.priority).to_string());
+    }
+    if let Some(due) = t.due_at {
+        let days = (due - now) as f64 / DAY as f64;
+        score += 12.0 * (0.2 + 0.8 * ((14.0 - days) / 14.0)).clamp(0.2, 1.0);
+        why.push(if due < start_of_day(now) {
+            format!("overdue since {}", fmt_day(due))
+        } else if due < next_day(now) {
+            "due today".into()
+        } else {
+            format!("due {}", fmt_day(due))
+        });
+    }
+    match t.status.as_str() {
+        "doing" => {
+            score += 4.0;
+            why.push("already started".into());
+        }
+        "backlog" => score -= 2.0,
+        _ => {}
+    }
+    if blocks > 0 {
+        score += 8.0;
+        why.push(format!("{blocks} {} waiting on it", if blocks == 1 { "task is" } else { "tasks are" }));
+    }
+    if in_sprint {
+        score += 3.0;
+        why.push(format!("in the running sprint{}", t.sprint.as_deref().map(|s| format!(" \"{s}\"")).unwrap_or_default()));
+    }
+    score += 2.0 * ((now - created) as f64 / (365.0 * DAY as f64)).clamp(0.0, 1.0);
+    ((score * 10.0).round() / 10.0, why)
+}
+
+/// The task to work on next, and the next few after it: open work (doing, todo, backlog) that nothing holds up, most
+/// urgent first. A task waiting on another that isn't done, or with subtasks still open, isn't ready; blocked and
+/// review are waiting on someone else. Only `project` or `sprint` when given.
+pub fn next_task(db: &Connection, project: Option<&str>, sprint: Option<&str>, limit: i64, now: i64) -> Result<Value> {
+    let f = Filter { project, sprint, status: Some("open"), limit: Some(-1), ..Default::default() };
+    let open = list_tasks(db, &f, now)?;
+    let running: Vec<i64> = db
+        .prepare("SELECT id FROM sprints WHERE closed_at IS NULL AND starts_at <= ?1 AND ends_at > ?1")?
+        .query_map([now], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut waiting = vec![];
+    let mut ready = vec![];
+    for t in open.into_iter().filter(|t| ["doing", "todo", "backlog"].contains(&t.status.as_str())) {
+        if !t.waiting_on.is_empty() {
+            waiting.push(json!({ "id": fmt_id(t.id), "title": t.title, "waiting_on": ids(&t.waiting_on) }));
+            continue;
+        }
+        if t.subtasks.0 < t.subtasks.1 {
+            continue; // its subtasks are the work
+        }
+        let (blocks, created): (i64, i64) = db.query_row(
+            "SELECT (SELECT COUNT(*) FROM deps d JOIN tasks w ON w.id = d.task_id WHERE d.blocked_by = ?1 AND w.status != 'done' AND w.deleted_at IS NULL),
+                    created_at FROM tasks WHERE id = ?1",
+            [t.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (score, why) = urgency(&t, blocks, t.sprint_id.is_some_and(|s| running.contains(&s)), created, now);
+        ready.push((score, t, why));
+    }
+    ready.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    let pick = |(score, t, why): &(f64, Task, Vec<String>)| {
+        let mut v = t.brief();
+        v["urgency"] = json!(score);
+        v["why"] = json!(why);
+        v
+    };
+    let mut it = ready.iter();
+    Ok(json!({
+        "next": it.next().map(pick),
+        "then": it.take(limit.clamp(0, 20) as usize).map(pick).collect::<Vec<_>>(),
+        "ready": ready.len(),
+        "waiting": waiting,
+    }))
 }
 
 pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option<&str>, project: Option<&str>, now: i64) -> Result<Value> {
@@ -1409,6 +1713,34 @@ fn live_sprints(db: &Connection, now: i64) -> Result<Vec<Value>> {
     Ok(list_sprints(db, false, now)?.into_iter().filter(|s| s["state"] == "running" || s["state"] == "over").collect())
 }
 
+/// The board at a glance, for the MCP resource `huddle://board`: open tasks per status, what's in flight or stuck,
+/// what's due, the inbox, the task to do next, sprints running or over, and any running timer.
+pub fn board_summary(db: &Connection, now: i64) -> Result<Value> {
+    let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?;
+    let (today, tomorrow) = (start_of_day(now), next_day(now));
+    let some = |f: &dyn Fn(&Task) -> bool| open.iter().filter(|t| f(t)).map(Task::brief).collect::<Value>();
+    let counts: Map<String, Value> = STATUSES.iter().filter(|s| **s != "done").map(|s| (s.to_string(), json!(open.iter().filter(|t| t.status == *s).count()))).collect();
+    let timer = running_timer(db)?.map(|(_, task, started)| {
+        let t = get_row(db, task).ok();
+        json!({ "id": fmt_id(task), "title": t.map(|t| t.title), "since": fmt_when(started), "since_iso": iso_local(started) })
+    });
+    Ok(json!({
+        "now": fmt_when(now),
+        "now_iso": iso_local(now),
+        "open": open.len(),
+        "counts": counts,
+        "doing": some(&|t| t.status == "doing"),
+        "blocked": some(&|t| t.status == "blocked"),
+        "review": some(&|t| t.status == "review"),
+        "inbox": some(&|t| t.status == "inbox"),
+        "overdue": some(&|t| t.due_at.is_some_and(|d| d < today)),
+        "due_today": some(&|t| t.due_at.is_some_and(|d| d >= today && d < tomorrow)),
+        "next": next_task(db, None, None, 1, now)?["next"],
+        "sprints": live_sprints(db, now)?,
+        "timer": timer,
+    }))
+}
+
 // ---------- time ----------
 
 /// Starts tracking time on a task (stopping any timer already running). A task in backlog or todo moves to doing.
@@ -1422,7 +1754,7 @@ pub fn start_timer(db: &Connection, r: &str, now: i64) -> Result<Value> {
     tx(db, || {
         let stopped = if running_timer(db)?.is_some() { Some(stop_timer(db, now)?) } else { None };
         db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])?;
-        let t = if t.status == "backlog" || t.status == "todo" {
+        let t = if ["inbox", "backlog", "todo"].contains(&t.status.as_str()) {
             update_task(db, &id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now)?
         } else {
             get_row(db, id)?
@@ -1845,6 +2177,7 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
         "due_today": briefs(&|t| t.due_at.is_some_and(|d| d >= today && d < tomorrow)),
         "overdue": briefs(&|t| t.due_at.is_some_and(|d| d < today)),
         "todo_count": open.iter().filter(|t| t.status == "todo").count(),
+        "inbox": briefs(&|t| t.status == "inbox"),
         "decisions": decisions,
         "commits": log.commits.iter().filter(|c| c.at >= from && c.at < to).map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
         "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "written_iso": iso_local(at), "text": text })),
@@ -1864,14 +2197,15 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
 pub const EXPORT_VERSION: i64 = 1;
 pub const EXPORT_FORMATS: [&str; 3] = ["json", "csv", "md"];
 /// Every table in the order import fills them: what a row points at comes before it. A task's tags travel inside it.
-const EXPORT_TABLES: [&str; 7] = ["projects", "sprints", "tasks", "notes", "time_entries", "reminders", "events"];
+const EXPORT_TABLES: [&str; 8] = ["projects", "sprints", "tasks", "criteria", "notes", "time_entries", "reminders", "events"];
 /// The columns that hold another row's id, and that row's table. Import maps them to the ids the rows get.
-const REFS: [(&str, &str, &str); 10] = [
+const REFS: [(&str, &str, &str); 11] = [
     ("sprints", "project_id", "projects"),
     ("tasks", "project_id", "projects"),
     ("tasks", "sprint_id", "sprints"),
     ("tasks", "parent_id", "tasks"),
     ("tasks", "repeat_of", "tasks"),
+    ("criteria", "task_id", "tasks"),
     ("notes", "project_id", "projects"),
     ("notes", "task_id", "tasks"),
     ("time_entries", "task_id", "tasks"),
@@ -1912,12 +2246,20 @@ pub fn export_json(db: &Connection, now: i64) -> Result<Value> {
         let (task, tag) = row?;
         tags.entry(task).or_default().push(tag);
     }
+    let mut deps: std::collections::HashMap<i64, Vec<i64>> = std::collections::HashMap::new();
+    for row in db.prepare("SELECT task_id, blocked_by FROM deps ORDER BY task_id, blocked_by")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (task, by) = row?;
+        deps.entry(task).or_default().push(by);
+    }
     for table in EXPORT_TABLES {
         let mut rows = table_rows(db, table)?;
         if table == "tasks" {
             for r in &mut rows {
                 let id = r["id"].as_i64().unwrap_or(0);
                 r.insert("tags".into(), json!(tags.remove(&id).unwrap_or_default()));
+                if let Some(by) = deps.remove(&id) {
+                    r.insert("blocked_by".into(), json!(by));
+                }
             }
         }
         out.insert(table.into(), Value::Array(rows.into_iter().map(Value::Object).collect()));
@@ -2140,6 +2482,7 @@ pub fn import(db: &Connection, data: &Value, merge: bool, force: bool, now: i64)
         let keep_ids = empty;
         let mut ids: std::collections::HashMap<&str, std::collections::HashMap<i64, i64>> = std::collections::HashMap::new();
         let mut later: Vec<(i64, &str, i64)> = vec![]; // (task, column, old id it points at): set once every task has its id
+        let mut waits: Vec<(i64, i64)> = vec![]; // (task, old id of a task it waits for), the same way
         let mut counts = Map::new();
         for table in EXPORT_TABLES {
             let rows = match data.get(table) {
@@ -2162,7 +2505,7 @@ pub fn import(db: &Connection, data: &Value, merge: bool, force: bool, now: i64)
                 }
                 let (mut names, mut values) = (vec![], vec![]);
                 for (k, v) in row {
-                    if (table == "tasks" && k == "tags") || (k == "id" && !keep_ids) {
+                    if (table == "tasks" && (k == "tags" || k == "blocked_by")) || (k == "id" && !keep_ids) {
                         continue;
                     }
                     if !cols.contains(k) {
@@ -2186,6 +2529,9 @@ pub fn import(db: &Connection, data: &Value, merge: bool, force: bool, now: i64)
                 let id = if keep_ids { old } else { db.last_insert_rowid() };
                 ids.entry(table).or_default().insert(old, id);
                 if table == "tasks" {
+                    for by in row.get("blocked_by").and_then(Value::as_array).into_iter().flatten() {
+                        waits.push((old, by.as_i64().ok_or_else(|| Error::invalid("a task's blocked_by must be task ids"))?));
+                    }
                     for tag in row.get("tags").and_then(Value::as_array).into_iter().flatten() {
                         let Some(tag) = tag.as_str() else { return err("a task's tags must be strings") };
                         // the same rules as setting tags, so a tag never holds a comma
@@ -2209,6 +2555,13 @@ pub fn import(db: &Connection, data: &Value, merge: bool, force: bool, now: i64)
         for (task, column, points_at) in later {
             if let (Some(id), Some(to)) = (tasks.get(&task), tasks.get(&points_at)) {
                 db.execute(&format!("UPDATE tasks SET {column} = ?1 WHERE id = ?2"), params![to, id])?;
+            }
+        }
+        for (task, by) in waits {
+            if let (Some(id), Some(by)) = (tasks.get(&task), tasks.get(&by))
+                && id != by
+            {
+                db.execute("INSERT OR IGNORE INTO deps (task_id, blocked_by) VALUES (?1, ?2)", [id, by])?;
             }
         }
         let result = json!({ "imported": counts, "merged": !empty, "ids_kept": keep_ids, "export": fingerprint });
@@ -2719,7 +3072,7 @@ mod tests {
             old.execute("INSERT INTO tasks (title, created_at, updated_at, recur, due_at) VALUES ('Pay rent', 1, 1, 'monthly', ?1)", [at("2026-01-31T18:00")]).unwrap();
         }
         let db = open_db(&file.to_string_lossy()).unwrap();
-        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), MIGRATIONS.len() as i64);
         // an old repeating task has no anchor day yet; it falls back to its due date's day
         let t = update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, at("2026-01-31T19:00")).unwrap();
         let next = get_task(&db, t.next.unwrap()).unwrap();
@@ -3161,7 +3514,18 @@ mod tests {
         update_task(&db, &daily.id.to_string(), &Patch { status: Some("done"), ..Default::default() }, now).unwrap(); // makes the copy
         let gone = add(&db, "Old idea", None, None, now);
         update_task(&db, &gone.id.to_string(), &Patch { delete: true, ..Default::default() }, now).unwrap();
-        t("Waiting", NewTask { status: Some("blocked"), blocked_reason: Some("design, then\nsign-off"), ..Default::default() });
+        let child_id = child.id.to_string();
+        let w = t(
+            "Waiting",
+            NewTask {
+                status: Some("blocked"),
+                blocked_reason: Some("design, then\nsign-off"),
+                blocked_by: Some(&child_id),
+                criteria: Some("Signed off\nLogged"),
+                ..Default::default()
+            },
+        );
+        update_task(&db, &w.id.to_string(), &Patch { check: Some("2"), ..Default::default() }, now).unwrap();
         add_note(&db, "Stripe, not Adyen", Some("decision"), Some(&parent.id.to_string()), Some("web"), now).unwrap();
         start_timer(&db, &parent.id.to_string(), now).unwrap();
         stop_timer(&db, now + 3_600_000).unwrap();
@@ -3216,6 +3580,145 @@ mod tests {
         let note: i64 = db.query_row("SELECT task_id FROM notes", [], |r| r.get(0)).unwrap();
         let spent: i64 = db.query_row("SELECT task_id FROM time_entries", [], |r| r.get(0)).unwrap();
         assert_eq!((note, spent), (parent.id, parent.id));
+        assert_eq!(find("Waiting").blocked_by, [child.id]); // a dependency follows its task's new id
+        assert_eq!(find("Waiting").criteria, [("Signed off".to_string(), false), ("Logged".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_task_with_criteria_not_met_cant_be_done() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        let t = add_task(&db, &NewTask { title: "Ship login", criteria: Some("Works on mobile\n\nDocs, updated"), ..Default::default() }, now).unwrap();
+        assert_eq!(t.criteria, [("Works on mobile".to_string(), false), ("Docs, updated".to_string(), false)]);
+        assert_eq!(t.view()["criteria"][1], json!({ "n": 2, "text": "Docs, updated", "met": false }));
+        assert_eq!(t.brief()["criteria"], "0/2 met");
+        let upd = |p: Patch| update_task(&db, "1", &p, now);
+        let e = upd(Patch { status: Some("done"), ..Default::default() }).unwrap_err().0;
+        assert!(e.contains("2 of its acceptance criteria aren't met") && e.contains("1. Works on mobile; 2. Docs, updated"), "{e}");
+        assert_eq!(get_task(&db, 1).unwrap().status, "todo"); // nothing changed
+        let t = upd(Patch { check: Some("2"), ..Default::default() }).unwrap();
+        assert_eq!(t.met(), 1);
+        assert_eq!(task_history(&db, 1, 1).unwrap()[0].2["fields"], json!(["criteria"]));
+        assert!(upd(Patch { check: Some("3"), ..Default::default() }).unwrap_err().0.contains("1 to 2"));
+        // replacing keeps what was met, by text
+        let t = upd(Patch { criteria: Some("Docs, updated\nReviewed"), ..Default::default() }).unwrap();
+        assert_eq!(t.criteria, [("Docs, updated".to_string(), true), ("Reviewed".to_string(), false)]);
+        // checking and finishing in one call works
+        let t = upd(Patch { check: Some("all"), status: Some("done"), ..Default::default() }).unwrap();
+        assert_eq!(t.status, "done");
+        let t = upd(Patch { status: Some("doing"), uncheck: Some("1"), ..Default::default() }).unwrap();
+        assert_eq!(t.met(), 1);
+        upd(Patch { criteria: Some("none"), ..Default::default() }).unwrap();
+        assert!(upd(Patch { check: Some("1"), ..Default::default() }).unwrap_err().0.contains("no acceptance criteria"));
+        assert_eq!(upd(Patch { status: Some("done"), ..Default::default() }).unwrap().status, "done");
+        // a repeat's copy starts with the same criteria, none met
+        let r = add_task(&db, &NewTask { title: "Weekly backup", recur: Some("weekly"), criteria: Some("Copied"), ..Default::default() }, now).unwrap();
+        let done = update_task(&db, &r.id.to_string(), &Patch { check: Some("1"), status: Some("done"), ..Default::default() }, now).unwrap();
+        assert_eq!(get_task(&db, done.next.unwrap()).unwrap().criteria, [("Copied".to_string(), false)]);
+    }
+
+    #[test]
+    fn migration_6_adds_the_inbox_to_a_board_in_use_and_loses_nothing() {
+        let file = env::temp_dir().join(format!("huddle-upgrade6-{}.db", std::process::id()));
+        let _ = fs::remove_file(&file);
+        {
+            let old = Connection::open(&file).unwrap();
+            old.execute_batch(&format!("{}\nPRAGMA user_version = 5;", MIGRATIONS[..5].join("\n"))).unwrap();
+            old.execute_batch(
+                "INSERT INTO tasks (title, created_at, updated_at) VALUES ('Old', 1, 1);
+                 INSERT INTO tags VALUES (1, 'kept'); INSERT INTO time_entries (task_id, started_at, ended_at) VALUES (1, 1, 60001);",
+            )
+            .unwrap();
+            assert!(old.execute("INSERT INTO tasks (title, status, created_at, updated_at) VALUES ('x', 'inbox', 1, 1)", []).is_err());
+        }
+        let other = Connection::open(&file).unwrap(); // a second process with the board open across the upgrade
+        let db = open_db(&file.to_string_lossy()).unwrap();
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), MIGRATIONS.len() as i64);
+        let t = add(&db, "Idea from the shower", Some("inbox"), None, 2);
+        assert_eq!(t.status, "inbox");
+        let old = get_task(&db, 1).unwrap();
+        assert_eq!((old.tags, old.spent), (vec!["kept".to_string()], 60_000));
+        assert_eq!(db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        other.execute("INSERT INTO tasks (title, status, created_at, updated_at) VALUES ('From the other', 'inbox', 3, 3)", []).unwrap();
+        assert!(db.execute("UPDATE tasks SET status = 'someday' WHERE id = 1", []).is_err(), "the check still holds");
+        drop((db, other));
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn the_inbox_is_open_work_that_facts_list_and_next_task_skips() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        add(&db, "Look into Sentry", Some("inbox"), None, now);
+        add(&db, "Write the docs", None, None, now);
+        let f = facts(&db, "today", now).unwrap();
+        assert_eq!(f["inbox"][0]["title"], "Look into Sentry");
+        assert_eq!(list_tasks(&db, &Filter::default(), now).unwrap().len(), 2); // open, after todo
+        assert_eq!(list_tasks(&db, &Filter::default(), now).unwrap()[1].status, "inbox");
+        assert_eq!(next_task(&db, None, None, 5, now).unwrap()["ready"], 1); // not triaged yet
+    }
+
+    #[test]
+    fn a_task_waits_for_others_and_never_in_a_loop() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        let (a, b, c) = (add(&db, "Design", None, None, now), add(&db, "Build", None, None, now), add(&db, "Ship", None, None, now));
+        let upd = |id: i64, by: &str| update_task(&db, &id.to_string(), &Patch { blocked_by: Some(by), ..Default::default() }, now);
+        let t = upd(b.id, "#1").unwrap();
+        assert_eq!((t.blocked_by.clone(), t.waiting_on.clone()), (vec![1], vec![1]));
+        assert_eq!(t.view()["waiting_on"], json!(["#1"]));
+        upd(c.id, "2, #1").unwrap();
+        assert!(upd(a.id, "3").unwrap_err().0.contains("already waits on #1"), "a loop through #2");
+        assert!(upd(a.id, "1").unwrap_err().0.contains("itself"));
+        assert!(upd(a.id, "99").unwrap_err().0.contains("no task #99"));
+        // done: still listed, no longer waited on
+        update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, now).unwrap();
+        let t = get_task(&db, b.id).unwrap();
+        assert_eq!((t.blocked_by, t.waiting_on), (vec![1], vec![]));
+        // a change is logged once, and setting the same list again is no change
+        let before = task_history(&db, c.id, 50).unwrap().len();
+        upd(c.id, "1,2").unwrap();
+        assert_eq!(task_history(&db, c.id, 50).unwrap().len(), before);
+        upd(c.id, "none").unwrap();
+        assert!(get_task(&db, c.id).unwrap().blocked_by.is_empty());
+        assert_eq!(task_history(&db, c.id, 1).unwrap()[0].2["fields"], json!(["blocked_by"]));
+        // a deleted blocker doesn't hold anything up, and can't be added
+        upd(c.id, "2").unwrap();
+        update_task(&db, "2", &Patch { delete: true, ..Default::default() }, now).unwrap();
+        assert!(get_task(&db, c.id).unwrap().waiting_on.is_empty());
+        assert!(upd(a.id, "2").unwrap_err().0.contains("deleted"));
+    }
+
+    #[test]
+    fn next_task_picks_the_most_urgent_ready_work_and_says_why() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        let t = |title, p: NewTask| add_task(&db, &NewTask { title, ..p }, now).unwrap();
+        let low = t("Tidy the readme", NewTask { priority: Some("low"), ..Default::default() });
+        let api = t("Build the API", NewTask { priority: Some("high"), ..Default::default() });
+        let ui = t("Build the UI", NewTask { priority: Some("urgent"), blocked_by: Some("2"), ..Default::default() });
+        let late = t("Send the invoice", NewTask { due: Some("2026-10-26"), ..Default::default() });
+        t("Waiting on legal", NewTask { status: Some("blocked"), blocked_reason: Some("legal"), priority: Some("urgent"), ..Default::default() });
+        let parent = t("Launch", NewTask { priority: Some("urgent"), ..Default::default() });
+        t("Launch: tweet", NewTask { parent: Some("6"), ..Default::default() });
+        let n = next_task(&db, None, None, 10, now).unwrap();
+        assert_eq!(n["next"]["id"], fmt_id(late.id), "{n:#}"); // overdue beats priority
+        assert!(n["next"]["why"][0].as_str().unwrap().starts_with("overdue since"), "{n:#}");
+        let order: Vec<&str> = n["then"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+        // the API holds up the UI, so it comes before the urgent subtask-less work; the UI waits; Launch has open subtasks
+        assert_eq!(order, [fmt_id(api.id), "#7".into(), fmt_id(low.id)], "{n:#}");
+        assert!(n["then"][0]["why"].as_array().unwrap().iter().any(|w| w == "1 task is waiting on it"), "{n:#}");
+        assert_eq!(n["waiting"][0]["id"], fmt_id(ui.id));
+        assert_eq!(n["ready"], 4);
+        assert!(!order.contains(&fmt_id(parent.id).as_str()));
+        // work already started comes first among equals
+        update_task(&db, &low.id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now).unwrap();
+        let n = next_task(&db, None, None, 10, now).unwrap();
+        assert!(n["then"].as_array().unwrap().iter().any(|t| t["id"] == fmt_id(low.id) && t["why"].as_array().unwrap().iter().any(|w| w == "already started")));
+        // nothing ready: no next, and the waiting still listed
+        let empty = open_db(":memory:").unwrap();
+        let n = next_task(&empty, None, None, 3, now).unwrap();
+        assert!(n["next"].is_null() && n["then"] == json!([]));
     }
 
     #[test]
