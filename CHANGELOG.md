@@ -18,6 +18,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - TaskCreated and TaskCompleted: a to-do of Claude's that names a board task (#12) of this folder's project starts it, and completing the to-do finishes it (review while criteria aren't met). To-dos naming no task change nothing.
   - Stop: once per session, when files in a registered repo changed and no task moved, Claude is asked to move the matching task or say there is none.
 - **MCP:** the board at a glance as the resource `huddle://board`, and `mcp_tools = "lean"` in the config for a smaller tool set.
+- **Sprints:** edit and reopen a sprint (`update_sprint`, `sprint edit`, `sprint reopen`); close it `into` another sprint or a `new` next one, moving its unfinished work; the burndown draws scope added mid-sprint from the day it came in (`planned`, `added`, per-day `scope`); and `capacity` suggests a load from the last three closed sprints.
 - **An inbox:** a status for quick capture (migration 6). `facts` lists it, "plan today" clears it first, `next_task` skips it, and the board shows the column when it has tasks or you move onto it.
 
 - **Prebuilt binaries:**

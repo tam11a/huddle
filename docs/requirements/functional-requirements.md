@@ -69,9 +69,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-SPR-1 | Create a sprint with a name, optional goal and project, a start (default today) and an end: a last day, or a length (`+14d` is 14 days); default two weeks | Done | `board.rs:941` |
 | FR-SPR-2 | Put tasks in a sprint by id or as `current` | Done | `board.rs:386` |
-| FR-SPR-3 | Report progress in points (tasks when none have points), days left, and a daily burndown with an ideal line. **Gap:** scope added mid-sprint is drawn as if present from day one | Partial | `board.rs:740` |
-| FR-SPR-4 | List open or all sprints, with a sprint past its end but not closed shown as `over` (in facts and reports too; `sprint current` names it); close one and return what is unfinished; closing a closed sprint is refused. **Gap:** no edit or reopen | Partial | `board.rs:1041` |
-| FR-SPR-5 | Roll unfinished work into the next sprint and suggest capacity from past velocity | Planned | — |
+| FR-SPR-3 | Report progress in points (tasks when none have points), days left, scope `planned` at the start and `added` since, and a daily burndown with remaining, scope and done per day and an ideal line drawn from the planned scope. A task counts from the day an event put it in the sprint (`sprint` in its `task.add`/`task.update`/`task.status` payload; older tasks from their creation) | Done | `board.rs` `sprint_detail` |
+| FR-SPR-4 | List open or all sprints, with a sprint past its end but not closed shown as `over` (in facts and reports too; `sprint current` names it); close one and return what is unfinished; closing a closed sprint is refused; edit a sprint's name, goal and dates, and reopen a closed one (`update_sprint`, `sprint edit`, `sprint reopen`) | Done | `board.rs` `update_sprint` |
+| FR-SPR-5 | Roll unfinished work into another sprint or a new next one when closing (`into`: an id, `current` or `new`, same length and project, named "Sprint 13" after "Sprint 12"), and suggest capacity from past velocity (`capacity`: the mean done of the last three closed sprints of the project, in the same unit) | Done | `board.rs` `close_sprint`, `capacity` |
 
 ## Time
 
@@ -95,7 +95,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize` (agreeing a protocol version), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; notifications get no reply; malformed messages get the JSON-RPC error codes | Done | `mcp.rs` |
-| FR-MCP-2 | Offer 18 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
+| FR-MCP-2 | Offer 19 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
 | FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
 | FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill), the board at a glance as the resource `huddle://board`, and a lean tool set (`mcp_tools = "lean"`: tasks, next task, notes and facts) | Done | `mcp.rs`, `board.rs` `board_summary` |

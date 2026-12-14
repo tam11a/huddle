@@ -35,7 +35,10 @@ pub fn usage() -> String {
   next [--project p] [--sprint id|current] [--limit n]   the task to work on next, by urgency, with why, and the n after it
                                (default 3); work waiting on an unfinished task isn't ready
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
-  sprint list [--all] | sprint show <id|current> | sprint close <id|current>
+  sprint list [--all] | sprint show <id|current> | sprint reopen <id>
+  sprint edit <id|current> [--name n] [--goal text] [--start d] [--end d|+14d]
+  sprint close <id|current> [--into id|current|new]   unfinished work moves on with --into ("new" starts the next
+                               sprint, same length, named like "Sprint 13"); without it, it's listed to move by hand
   start <id>                   track time on a task (stops any running timer; inbox, backlog and todo move to doing)
   stop                         stop the running timer
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
@@ -61,7 +64,7 @@ dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +
     )
 }
 
-const VALUES: [&str; 28] = [
+const VALUES: [&str; 30] = [
     "format",
     "out",
     "project",
@@ -88,6 +91,8 @@ const VALUES: [&str; 28] = [
     "start",
     "end",
     "goal",
+    "name",
+    "into",
     "limit",
     "offset",
 ];
@@ -186,7 +191,9 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("sprint", Some("add")) => s(2, (1, 1), true, &["project", "start", "end", "goal"]),
         ("sprint", Some("list")) => s(2, (0, 0), false, &["all"]),
         ("sprint", Some("show")) => s(2, (0, 1), false, &[]),
-        ("sprint", Some("close")) => s(2, (1, 1), false, &[]),
+        ("sprint", Some("close")) => s(2, (1, 1), false, &["into"]),
+        ("sprint", Some("edit")) => s(2, (1, 1), false, &["name", "goal", "start", "end"]),
+        ("sprint", Some("reopen")) => s(2, (1, 1), false, &[]),
         ("start", _) => s(1, (1, 1), false, &[]),
         ("stop", _) => s(1, (0, 0), false, &[]),
         ("facts", _) => s(1, (1, 1), false, &[]),
@@ -293,7 +300,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         return match (cmd, sub) {
             (Some("help") | None, _) => Ok(Out::Text(usage())),
             (Some("project"), _) => err(format!("project add|list\n\n{}", usage())),
-            (Some("sprint"), _) => err(format!("sprint add|list|show|close\n\n{}", usage())),
+            (Some("sprint"), _) => err(format!("sprint add|list|show|edit|close|reopen\n\n{}", usage())),
             (Some(c), _) => err(format!("unknown command \"{c}\"\n\n{}", usage())),
         };
     };
@@ -399,7 +406,12 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         "sprint add" => json(board::add_sprint(db, need(arg(0), "sprint name")?, o("project"), o("start"), o("end"), o("goal"), now())?),
         "sprint list" => json(board::list_sprints(db, o("all").is_some(), now())?.into()),
         "sprint show" => json(board::sprint_detail(db, arg(0).unwrap_or("current"), now())?),
-        "sprint close" => json(board::close_sprint(db, need(arg(0), "sprint id")?, now())?),
+        "sprint close" => json(board::close_sprint(db, need(arg(0), "sprint id")?, o("into"), now())?),
+        "sprint edit" => {
+            let p = board::SprintPatch { name: o("name"), goal: o("goal"), start: o("start"), end: o("end"), reopen: false };
+            json(board::update_sprint(db, need(arg(0), "sprint id")?, &p, now())?)
+        }
+        "sprint reopen" => json(board::update_sprint(db, need(arg(0), "sprint id")?, &board::SprintPatch { reopen: true, ..Default::default() }, now())?),
         "start" => json(board::start_timer(db, need(arg(0), "task id")?, now())?),
         "stop" => json(board::stop_timer(db, now())?),
         "facts" => json(board::facts(db, need(arg(0), "period")?, now())?),

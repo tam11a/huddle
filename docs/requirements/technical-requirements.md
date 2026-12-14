@@ -73,7 +73,9 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `sprint add "<name>"` | `--project --start --end --goal` | sprint detail |
 | `sprint list` | `--all` | sprint summary[] |
 | `sprint show <id\|current>` | — | sprint detail |
-| `sprint close <id\|current>` | — | sprint detail with `unfinished` |
+| `sprint close <id\|current>` | `--into` (an id, `current` or `new`) | sprint detail with `unfinished`; with `--into`, `moved` and `into` (the target sprint's detail) instead |
+| `sprint edit <id\|current>` | `--name --goal --start --end` | sprint detail |
+| `sprint reopen <id>` | — | sprint detail |
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
 | `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
 | `report [period]` | `today` (default), `week` | report object |
@@ -152,7 +154,8 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | `add_sprint` | `name` | `project, start, end, goal` | |
 | `list_sprints` | — | `all` | yes |
 | `sprint` | — | `sprint` | yes |
-| `close_sprint` | `sprint` | — | |
+| `close_sprint` | `sprint` | `into` | |
+| `update_sprint` | `sprint` | `name, goal, start, end, reopen` | |
 | `start_timer` | `id` | — | |
 | `stop_timer` | — | — | |
 

@@ -938,7 +938,7 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
         let mut criteria: Vec<&str> = t.criteria.unwrap_or("").lines().collect();
         criteria.extend(crate::config::get().definition_of_done.iter().map(String::as_str));
         set_criteria(db, id, &criteria.join("\n"), now)?;
-        log_event(db, "task.add", Some(id), json!({ "title": title, "status": status }), now)?;
+        log_event(db, "task.add", Some(id), json!({ "title": title, "status": status, "sprint": sprint }), now)?;
         get_row(db, id)
     })
 }
@@ -988,7 +988,7 @@ fn repeat(db: &Connection, t: &Task, now: i64) -> Result<i64> {
                 params![t.id, due, now, sprint, day],
             )?;
             let id = db.last_insert_rowid();
-            log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id) }), now)?;
+            log_event(db, "task.add", Some(id), json!({ "title": t.title, "status": "todo", "repeats": fmt_id(t.id), "sprint": sprint }), now)?;
             id
         }
     };
@@ -1214,6 +1214,15 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE task_id = ?1 AND ended_at IS NULL", params![id, now])?;
         }
         changes.insert("fields".into(), fields.clone().into());
+        // the sprint a task joins (or null when it leaves), so a burndown can draw scope from the day it was added
+        let joined = fields.contains(&"sprint_id").then(|| set.iter().find(|(k, _)| *k == "sprint_id").map(|(_, v)| v.clone()));
+        let joined = joined.flatten().map(|v| match v {
+            Sql::Integer(i) => json!(i),
+            _ => Value::Null,
+        });
+        if let Some(j) = &joined {
+            changes.insert("sprint".into(), j.clone());
+        }
         // a status change always gets its own event, even alongside a delete or restore, so cycle time and "moved" see it
         if moved {
             log_event(db, "task.status", Some(id), Value::Object(changes), now)?;
@@ -1226,7 +1235,11 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             } else {
                 "task.update"
             };
-            log_event(db, kind, Some(id), json!({ "fields": fields }), now)?;
+            let mut payload = json!({ "fields": fields });
+            if let Some(j) = joined {
+                payload["sprint"] = j;
+            }
+            log_event(db, kind, Some(id), payload, now)?;
         }
         if cur.status == "done" && moved {
             withdraw_copies(db, id, now)?;
@@ -1621,23 +1634,34 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
     )?;
     let work = tasks(db, &format!("{TASK_SELECT} WHERE t.deleted_at IS NULL AND t.sprint_id = ?"), vec![Sql::Integer(id)])?;
-    let done_at: Vec<(i64, Option<i64>)> = db
-        .prepare("SELECT COALESCE(points, 1), done_at FROM tasks WHERE deleted_at IS NULL AND sprint_id = ?1")?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+    // (weight, done at, joined at): a task joins when an event last put it in this sprint, else when it was made
+    let rows: Vec<(i64, Option<i64>, i64)> = db
+        .prepare(
+            "SELECT COALESCE(t.points, 1), t.done_at, COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = t.id
+                 AND e.type IN ('task.add', 'task.update', 'task.status', 'task.restore') AND json_extract(e.payload, '$.sprint') = ?1), t.created_at)
+             FROM tasks t WHERE t.deleted_at IS NULL AND t.sprint_id = ?1",
+        )?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let uses_points = work.iter().any(|t| t.points.is_some());
     let weight = |w: i64| if uses_points { w } else { 1 };
-    let scope: i64 = done_at.iter().map(|(w, _)| weight(*w)).sum();
-    let finished: i64 = done_at.iter().filter(|(_, d)| d.is_some()).map(|(w, _)| weight(*w)).sum();
+    let scope: i64 = rows.iter().map(|r| weight(r.0)).sum();
+    let finished: i64 = rows.iter().filter(|r| r.1.is_some()).map(|r| weight(r.0)).sum();
+    // what was in the sprint when it started; work added later raises the scope from the day it came in
+    let planned: i64 = rows.iter().filter(|r| r.2 < next_day(starts)).map(|r| weight(r.0)).sum();
 
     let mut days = vec![];
     let mut day = starts;
     let span = ((ends - starts) as f64 / DAY as f64).round().max(1.0);
     while day < ends && day <= now {
         let end = next_day(day);
-        let left = scope - done_at.iter().filter(|(_, d)| d.is_some_and(|d| d < end)).map(|(w, _)| weight(*w)).sum::<i64>();
-        let ideal = scope as f64 * (1.0 - ((end - starts) as f64 / DAY as f64).round() / span);
-        days.push(json!({ "day": fmt_day(day), "date": iso_date(day), "remaining": left, "ideal": (ideal * 10.0).round() / 10.0 }));
+        let in_scope: i64 = rows.iter().filter(|r| r.2 < end).map(|r| weight(r.0)).sum();
+        let done: i64 = rows.iter().filter(|r| r.2 < end && r.1.is_some_and(|d| d < end)).map(|r| weight(r.0)).sum();
+        let ideal = planned as f64 * (1.0 - ((end - starts) as f64 / DAY as f64).round() / span);
+        days.push(json!({
+            "day": fmt_day(day), "date": iso_date(day), "remaining": in_scope - done, "scope": in_scope, "done": done,
+            "ideal": (ideal * 10.0).round() / 10.0,
+        }));
         day = end;
     }
     let state = if closed.is_some() {
@@ -1663,10 +1687,46 @@ pub fn sprint_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
         "unit": if uses_points { "points" } else { "tasks" },
         "done": finished,
         "scope": scope,
+        "planned": planned,
+        "added": scope - planned,
         "tasks": { "done": work.iter().filter(|t| t.status == "done").count(), "total": work.len() },
+        "capacity": if closed.is_none() { capacity(db, id, if uses_points { "points" } else { "tasks" })? } else { Value::Null },
         "burndown": days,
         "open": work.iter().filter(|t| t.status != "done").map(Task::brief).collect::<Value>(),
     }))
+}
+
+/// How much past sprints of the same project got done, as a guide for this one: the mean of the last three closed
+/// sprints that counted in the same unit, or null when there are none yet.
+fn capacity(db: &Connection, id: i64, unit: &str) -> Result<Value> {
+    let past: Vec<i64> = db
+        .prepare(
+            "SELECT p.id FROM sprints p, sprints s WHERE s.id = ?1 AND p.id != s.id AND p.closed_at IS NOT NULL AND p.project_id IS s.project_id
+             ORDER BY p.ends_at DESC, p.id DESC",
+        )?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut done = vec![];
+    for p in past {
+        let (pts, n): (i64, i64) = db.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN t.done_at <= s.closed_at THEN t.points END), 0), COUNT(CASE WHEN t.done_at <= s.closed_at THEN 1 END)
+             FROM sprints s LEFT JOIN tasks t ON t.sprint_id = s.id AND t.deleted_at IS NULL WHERE s.id = ?1",
+            [p],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let any_points: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE sprint_id = ?1 AND points IS NOT NULL)", [p], |r| r.get(0))?;
+        if any_points == (unit == "points") {
+            done.push(if any_points { pts } else { n });
+        }
+        if done.len() == 3 {
+            break;
+        }
+    }
+    if done.is_empty() {
+        return Ok(Value::Null);
+    }
+    let mean = done.iter().sum::<i64>() as f64 / done.len() as f64;
+    Ok(json!({ "unit": unit, "average_done": (mean * 10.0).round() / 10.0, "from_sprints": done.len(), "done_each": done }))
 }
 
 /// Open sprints (or every sprint with `all`), newest first, each with its progress.
@@ -1687,23 +1747,123 @@ pub fn list_sprints(db: &Connection, all: bool, now: i64) -> Result<Vec<Value>> 
         .collect()
 }
 
-/// Closes a sprint; its unfinished tasks stay where they are and come back in the answer, to move on or put in the next sprint.
-pub fn close_sprint(db: &Connection, r: &str, now: i64) -> Result<Value> {
+/// A change to a sprint: its name, goal or dates, or reopening it once closed.
+#[derive(Default)]
+pub struct SprintPatch<'a> {
+    pub name: Option<&'a str>,
+    pub goal: Option<&'a str>,
+    pub start: Option<&'a str>,
+    /// the last day, or a length from the start like "+14d"
+    pub end: Option<&'a str>,
+    pub reopen: bool,
+}
+
+pub fn update_sprint(db: &Connection, r: &str, p: &SprintPatch, now: i64) -> Result<Value> {
     let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error::invalid("which sprint? give its id or \"current\""))?;
     tx(db, || {
-        let closed: Option<i64> = db.query_row("SELECT closed_at FROM sprints WHERE id = ?1", [id], |r| r.get(0))?;
+        let (starts, ends, closed): (i64, i64, Option<i64>) =
+            db.query_row("SELECT starts_at, ends_at, closed_at FROM sprints WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let starts = p.start.filter(|s| !s.trim().is_empty()).map(|s| parse_when(s, now)).transpose()?.map_or(starts, start_of_day);
+        let ends = match p.end.filter(|e| !e.trim().is_empty()) {
+            Some(e) if crate::time::is_relative(e) => start_of_day(parse_when(e, starts)?),
+            Some(e) => next_day(parse_when(e, starts)?),
+            None => ends,
+        };
+        if ends <= starts {
+            return err("a sprint has to end after it starts");
+        }
+        if p.reopen && closed.is_none() {
+            return err(format!("sprint {} isn't closed", fmt_id(id)));
+        }
+        let name = p.name.map(str::trim);
+        if name == Some("") {
+            return err("a sprint needs a name");
+        }
+        db.execute(
+            "UPDATE sprints SET name = COALESCE(?2, name), goal = COALESCE(?3, goal), starts_at = ?4, ends_at = ?5, closed_at = IIF(?6, NULL, closed_at) WHERE id = ?1",
+            params![id, name, p.goal.map(str::trim), starts, ends, p.reopen],
+        )?;
+        log_event(db, if p.reopen { "sprint.reopen" } else { "sprint.update" }, None, json!({ "sprint": id }), now)?;
+        sprint_detail(db, &id.to_string(), now)
+    })
+}
+
+/// "Sprint 12" → "Sprint 13"; a name not ending in a number gets " 2".
+fn next_name(name: &str) -> String {
+    let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    match name[name.len() - digits..].parse::<u64>() {
+        Ok(n) if digits > 0 => format!("{}{}", &name[..name.len() - digits], n + 1),
+        _ => format!("{name} 2"),
+    }
+}
+
+/// Closes a sprint. Its unfinished tasks come back in the answer; with `into` they move on: into another sprint (an
+/// id or "current"), or "new", a next sprint of the same length and project that starts when this one ended (today,
+/// if that has passed), named like "Sprint 13" after "Sprint 12".
+pub fn close_sprint(db: &Connection, r: &str, into: Option<&str>, now: i64) -> Result<Value> {
+    let id = sprint_ref(db, r, None, now)?.ok_or_else(|| Error::invalid("which sprint? give its id or \"current\""))?;
+    let into = into.map(str::trim).filter(|i| !i.is_empty());
+    let target = tx(db, || {
+        let (closed, name, starts, ends, project): (Option<i64>, String, i64, i64, Option<i64>) =
+            db.query_row("SELECT closed_at, name, starts_at, ends_at, project_id FROM sprints WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
         if let Some(at) = closed {
             return err(format!("sprint {} was already closed on {}", fmt_id(id), fmt_when(at)));
         }
         db.execute("UPDATE sprints SET closed_at = ?2 WHERE id = ?1", params![id, now])?;
         log_event(db, "sprint.close", None, json!({ "sprint": id }), now)?;
-        Ok(())
+        let target = match into {
+            None => None,
+            Some("new") => {
+                let from = ends.max(start_of_day(now));
+                let next = next_name(&name);
+                db.execute(
+                    "INSERT INTO sprints (project_id, name, goal, starts_at, ends_at, created_at) VALUES (?1, ?2, '', ?3, ?4, ?5)",
+                    params![project, next, from, from + (ends - starts), now],
+                )?;
+                let new = db.last_insert_rowid();
+                log_event(db, "sprint.add", None, json!({ "sprint": new, "name": next, "after": id }), now)?;
+                Some(new)
+            }
+            Some(r) => match sprint_ref(db, r, project, now)? {
+                Some(t) if t == id => return err("a sprint's unfinished work can't move into the same sprint"),
+                Some(t) => {
+                    let shut: Option<i64> = db.query_row("SELECT closed_at FROM sprints WHERE id = ?1", [t], |r| r.get(0))?;
+                    if shut.is_some() {
+                        return err(format!("sprint {} is closed; reopen it first or pick another", fmt_id(t)));
+                    }
+                    Some(t)
+                }
+                None => None,
+            },
+        };
+        let mut moved = vec![];
+        if let Some(t) = target {
+            let open: Vec<i64> = db
+                .prepare("SELECT id FROM tasks WHERE sprint_id = ?1 AND deleted_at IS NULL AND status != 'done' ORDER BY id")?
+                .query_map([id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for task in open {
+                moved.push(update_task(db, &task.to_string(), &Patch { sprint: Some(&t.to_string()), ..Default::default() }, now)?.brief());
+            }
+        }
+        Ok((target, moved))
     })?;
+    let (target, moved) = target;
     let mut s = sprint_detail(db, &id.to_string(), now)?;
     if let Some(o) = s.as_object_mut() {
         let open = o.shift_remove("open").unwrap_or_default();
-        o.insert("unfinished".into(), open);
         o.shift_remove("burndown");
+        match target {
+            Some(t) => {
+                o.insert("moved".into(), moved.into());
+                o.insert("into".into(), sprint_detail(db, &t.to_string(), now)?);
+            }
+            None => {
+                o.insert("unfinished".into(), open);
+            }
+        }
     }
     Ok(s)
 }
@@ -2931,7 +3091,7 @@ mod tests {
         assert_eq!(left, [7, 5, 5]); // Mon, Tue, Wed
         assert_eq!(d["days_left"], 3);
         assert_eq!(list_tasks(&db, &Filter { sprint: Some("1"), ..Default::default() }, mon).unwrap().len(), 1);
-        let closed = close_sprint(&db, "1", mon + 60 * h).unwrap();
+        let closed = close_sprint(&db, "1", None, mon + 60 * h).unwrap();
         assert_eq!((closed["state"].as_str(), closed["unfinished"].as_array().unwrap().len()), (Some("closed"), 1));
         assert!(list_sprints(&db, false, mon).unwrap().is_empty());
         assert_eq!(list_sprints(&db, true, mon).unwrap().len(), 1);
@@ -2987,7 +3147,7 @@ mod tests {
         let web = project_id(&db, Some("web")).unwrap();
         assert_eq!(sprint_ref(&db, "current", None, mon).unwrap(), Some(2));
         assert_eq!(sprint_ref(&db, "current", web, mon).unwrap(), Some(1));
-        close_sprint(&db, "2", mon).unwrap();
+        close_sprint(&db, "2", None, mon).unwrap();
         add_sprint(&db, "Api sprint", Some("api"), None, None, None, mon).unwrap(); // #3
         let e = sprint_ref(&db, "current", None, mon).unwrap_err().0;
         assert!(e.contains("#1") && e.contains("#3"), "{e}");
@@ -3310,7 +3470,7 @@ mod tests {
         let c = get_task(&db, copy).unwrap();
         assert_eq!((c.parent_id, c.sprint_id), (Some(1), Some(1)));
         // its sprint closed: the next copy goes in the sprint running now, or none
-        close_sprint(&db, "1", mon + DAY).unwrap();
+        close_sprint(&db, "1", None, mon + DAY).unwrap();
         let copy2 = update_task(&db, &copy.to_string(), &Patch { status: Some("done"), ..Default::default() }, mon + DAY).unwrap().next.unwrap();
         assert_eq!(get_task(&db, copy2).unwrap().sprint_id, None);
         add_sprint(&db, "Sprint 2", None, None, None, None, mon + DAY).unwrap();
@@ -3331,8 +3491,57 @@ mod tests {
         assert_eq!(list_sprints(&db, false, next_mon).unwrap()[0]["state"], "over");
         let e = sprint_detail(&db, "current", next_mon).unwrap_err().0;
         assert!(e.contains("#1") && e.contains("isn't closed") && e.contains("sprint close 1"), "{e}");
-        close_sprint(&db, "1", next_mon).unwrap();
+        close_sprint(&db, "1", None, next_mon).unwrap();
         assert!(facts(&db, "today", next_mon).unwrap()["sprints"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scope_added_mid_sprint_shows_from_the_day_it_came_in() {
+        let db = db();
+        let (mon, h) = (at("2026-10-26T09:00"), 3_600_000);
+        add_sprint(&db, "Sprint 1", None, Some("2026-10-26"), Some("2026-10-30"), None, mon).unwrap();
+        add_task(&db, &NewTask { title: "A", points: Some("3"), sprint: Some("current"), ..Default::default() }, mon).unwrap();
+        add_task(&db, &NewTask { title: "B", points: Some("2"), ..Default::default() }, mon).unwrap();
+        update_task(&db, "2", &Patch { sprint: Some("1"), ..Default::default() }, mon + 26 * h).unwrap(); // joins Tuesday
+        update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, mon + 27 * h).unwrap();
+        let d = sprint_detail(&db, "1", mon + 50 * h).unwrap();
+        assert_eq!((d["planned"].as_i64(), d["added"].as_i64(), d["scope"].as_i64()), (Some(3), Some(2), Some(5)));
+        let day = |i: usize, k: &str| d["burndown"][i][k].as_i64().unwrap();
+        assert_eq!((day(0, "scope"), day(1, "scope"), day(1, "done"), day(1, "remaining")), (3, 5, 3, 2));
+        assert_eq!(d["burndown"][0]["ideal"], json!(2.4)); // the ideal line is drawn from what was planned
+    }
+
+    #[test]
+    fn a_sprint_can_be_edited_reopened_and_rolled_into_the_next() {
+        let db = db();
+        let (mon, h) = (at("2026-10-26T09:00"), 3_600_000);
+        add_sprint(&db, "Sprint 12", None, Some("2026-10-26"), Some("+14d"), Some("Ship"), mon).unwrap();
+        for t in ["Done one", "Open one", "Open two"] {
+            add_task(&db, &NewTask { title: t, points: Some("3"), sprint: Some("current"), ..Default::default() }, mon).unwrap();
+        }
+        update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, mon + h).unwrap();
+        let e = update_sprint(&db, "1", &SprintPatch { name: Some("Sprint 12b"), end: Some("+7d"), ..Default::default() }, mon).unwrap();
+        assert_eq!((e["name"].as_str(), e["ends"].as_str()), (Some("Sprint 12b"), Some("Sun 1 Nov")));
+        assert!(update_sprint(&db, "1", &SprintPatch { end: Some("2026-10-01"), ..Default::default() }, mon).unwrap_err().0.contains("end after"));
+        assert!(update_sprint(&db, "1", &SprintPatch { reopen: true, ..Default::default() }, mon).unwrap_err().0.contains("isn't closed"));
+        update_sprint(&db, "1", &SprintPatch { name: Some("Sprint 12"), ..Default::default() }, mon).unwrap();
+        // closed after it ended: the next sprint starts today, as long as the last one, and the open work moves
+        let c = close_sprint(&db, "1", Some("new"), at("2026-11-03T09:00")).unwrap();
+        assert_eq!((c["moved"].as_array().unwrap().len(), c["into"]["name"].as_str()), (2, Some("Sprint 13")));
+        assert_eq!((c["into"]["starts"].as_str(), c["into"]["ends"].as_str()), (Some("Tue 3 Nov"), Some("Mon 9 Nov")));
+        assert_eq!(get_task(&db, 2).unwrap().sprint_id, Some(2));
+        assert_eq!(get_task(&db, 1).unwrap().sprint_id, Some(1)); // done work stays
+        // the new sprint's capacity comes from the closed one: 3 points done
+        let d = sprint_detail(&db, "2", at("2026-11-03T10:00")).unwrap();
+        assert_eq!(d["capacity"], json!({ "unit": "points", "average_done": 3.0, "from_sprints": 1, "done_each": [3] }));
+        assert_eq!(d["planned"], 6); // rolled-over work was there from its first day
+        // reopen, then roll into an open sprint by id; never into itself or a closed one
+        update_sprint(&db, "1", &SprintPatch { reopen: true, ..Default::default() }, at("2026-11-03T11:00")).unwrap();
+        assert!(close_sprint(&db, "1", Some("1"), at("2026-11-03T12:00")).unwrap_err().0.contains("same sprint"));
+        close_sprint(&db, "2", None, at("2026-11-03T12:00")).unwrap();
+        assert!(close_sprint(&db, "1", Some("2"), at("2026-11-03T12:00")).unwrap_err().0.contains("reopen it first"));
+        assert_eq!(next_name("Checkout"), "Checkout 2");
+        assert_eq!(next_name("Q4 sprint 9"), "Q4 sprint 10");
     }
 
     #[test]
@@ -3340,8 +3549,8 @@ mod tests {
         let db = db();
         let mon = at("2026-10-26T09:00");
         add_sprint(&db, "Sprint 1", None, None, None, None, mon).unwrap();
-        close_sprint(&db, "1", mon).unwrap();
-        let e = close_sprint(&db, "1", mon + DAY).unwrap_err().0;
+        close_sprint(&db, "1", None, mon).unwrap();
+        let e = close_sprint(&db, "1", None, mon + DAY).unwrap_err().0;
         assert!(e.contains("already closed"), "{e}");
         let closed: i64 = db.query_row("SELECT closed_at FROM sprints WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(closed, mon); // not overwritten
