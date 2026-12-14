@@ -59,7 +59,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | NFR-USE-1 | Make every error say what was wrong and how to fix it (known projects, accepted date forms, valid statuses) | Done | e.g. `board.rs:310`, `time.rs:106` |
 | NFR-USE-2 | Fit or scroll every screen at 80×24 | Done | Screens scroll with a scrollbar and "↓ N more"; columns fold under 90 columns; tested at 80×24 and 60×20 in `tui.rs` |
-| NFR-USE-3 | Install without a Rust toolchain (prebuilt binaries, package managers). **Gap:** no Homebrew, Scoop or winget package yet, and the binaries appear with the first tagged release | Partial | `.github/workflows/v-release.yml` builds five targets on a `v*` tag; shell and PowerShell installers; README "Install"; [releasing](../releasing.md) |
+| NFR-USE-3 | Install without a Rust toolchain (prebuilt binaries, package managers). **Gap:** no Homebrew, Scoop or winget package yet (the binaries and installers ship from 1.0.0) | Partial | `.github/workflows/v-release.yml` builds five targets on a `v*` tag; shell and PowerShell installers; README "Install"; [releasing](../releasing.md) |
 
 ## Accessibility
 

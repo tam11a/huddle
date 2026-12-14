@@ -1,16 +1,16 @@
 # Roadmap
 
-Four releases take huddle from 0.7.0 to 1.0. Each one ships on its own, and each has an exit gate that must hold before the next starts. No dates are set; order matters more than timing for a one-maintainer project.
+Four steps took huddle from 0.7.0 to 1.0.0, released on 15 December 2026 as the first tagged release (0.8, 0.9 and 0.10 were never tagged on their own). Each one ships on its own, and each has an exit gate that must hold before the next starts. No dates are set; order matters more than timing for a one-maintainer project.
 
 Part of the [huddle documentation](README.md). The reasoning behind each item is in the [December 2026 review](reviews/2026-12-review.md).
 
 ```mermaid
 flowchart LR
-    v07["0.7.0 (now)<br/>board, MCP, TUI,<br/>sprints, time"]
+    v07["0.7.0<br/>board, MCP, TUI,<br/>sprints, time"]
     v08["0.8 Fix what's there<br/>scrolling, bugs,<br/>CI, binaries"]
     v09["0.9 Agent-native<br/>dependencies, next task,<br/>acceptance criteria"]
     v010["0.10 Git and sprints<br/>PR automation,<br/>sprint rollover"]
-    v10["1.0 Polish<br/>config, themes,<br/>export, reminders"]
+    v10["1.0.0 (now)<br/>config, themes,<br/>export, reminders"]
     v07 --> v08
     v08 -- "gate: no cut-off screens,<br/>CI green on 3 OSes" --> v09
     v09 -- "gate: Claude picks next task<br/>from the board alone" --> v010
@@ -74,6 +74,6 @@ flowchart LR
 
 **Exit gate:** every requirement marked Partial in 0.7.0 is Done, and the documentation matches the shipped behaviour.
 
-**Still open for the gate (December 2026):** every functional requirement is Done. Two others are Partial, and neither can be closed in code alone:
-- **NFR-USE-3 and TR-REL-4 (packaging):** the binaries appear with the first `v*` tag, and Homebrew, Scoop or winget each need a tap or manifest repository.
+**Still open after 1.0.0:** every functional requirement is Done. Two others are Partial, and neither can be closed in code alone:
+- **NFR-USE-3 and TR-REL-4 (packaging):** the binaries and installers ship from 1.0.0; Homebrew, Scoop or winget each need a tap or manifest repository.
 - **NFR-SEC-3 (asking before bulk changes):** it's a rule Claude follows, not a check in code. Enforcing it in the MCP server would also block the bulk moves the user has already approved, such as closing a sprint `into` the next one.

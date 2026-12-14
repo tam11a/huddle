@@ -4,6 +4,10 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-15
+
+The first tagged release, with prebuilt binaries. It holds everything since 0.7.0: the 0.8 fixes, and the 0.9, 0.10 and 1.0 work from the [roadmap](docs/roadmap.md), none of which was tagged on its own. The board's schema goes from 2 (0.7.0) to 7 the first time 1.0.0 opens it; a huddle older than 1.0.0 then refuses the board, so back it up first if you might go back (`huddle backup`).
+
 ### Added
 
 - **Dependencies and `next_task`:**
@@ -113,7 +117,8 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 The first version in Rust: one `huddle` binary with a terminal board, a CLI that prints JSON, an MCP server for Claude Code, a git post-commit hook and a session-start summary, all on one local SQLite file. It has sprints, story points, subtasks, tags, repeating tasks and time tracking.
 
-[Unreleased]: https://github.com/tam11a/huddle/compare/93d87bc...main
+[Unreleased]: https://github.com/tam11a/huddle/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/tam11a/huddle/compare/93d87bc...v1.0.0
 [0.7.0]: https://github.com/tam11a/huddle/tree/93d87bc
 [#3]: https://github.com/tam11a/huddle/pull/3
 [#4]: https://github.com/tam11a/huddle/pull/4
