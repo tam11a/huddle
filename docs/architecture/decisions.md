@@ -62,7 +62,7 @@ Part of the [huddle documentation](../README.md).
 
 ## ADR-6: Freeze the first schema
 
-**Decision.** Migration 1 never changes, including its `reminders` table and `test_cmd` column, which nothing uses yet. Ids with a letter prefix (`O-12`) are accepted, and event payloads keep one shape.
+**Decision.** Migration 1 never changes, including its `test_cmd` column, which nothing uses yet (its `reminders` table is used since 1.0). Ids with a letter prefix (`O-12`) are accepted, and event payloads keep one shape.
 
 **Why.** Boards made by any earlier version open and upgrade in place.
 

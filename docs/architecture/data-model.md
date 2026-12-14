@@ -17,7 +17,7 @@ erDiagram
     tasks ||--o{ time_entries : "tracked by"
     tasks ||--o{ notes : "about"
     tasks ||--o{ events : "logged in"
-    tasks ||--o{ reminders : "unused"
+    tasks |o--o{ reminders : "reminds about"
 
     projects {
         int id PK
@@ -111,7 +111,7 @@ All times are INTEGER epoch milliseconds (UTC). All tables are `STRICT`.
 | `projects` | v1 | A registered git repo | `slug` unique, a–z 0–9 `. _ -`; re-registering updates `path`; `test_cmd` unused |
 | `tasks` | v1, extended v2 | A task | `status` and `priority` checked; `deleted_at` hides it; `done_at` set only while done; `blocked_reason` kept only while blocked |
 | `notes` | v1 | A note, decision or saved report | `decision` notes feed facts; the latest `report` note is read by the next stand-up; plain `note` is never read back |
-| `reminders` | v1 | — | Reserved for reminders; nothing reads or writes it yet |
+| `reminders` | v1 | A reminder at a time, alone or on a task | `pending` until due, `fired` once the session hook shows it, `dismissed` when the user is done with it |
 | `events` | v1 | One change | Append-only; indexed on `created_at` |
 | `sprints` | v2 | A time-boxed set of tasks | `starts_at` is local midnight of the first day; `ends_at` is midnight after the last day; `closed_at` set on close |
 | `tags` | v2 | One tag on one task | Primary key (task_id, tag); cascades on task delete |

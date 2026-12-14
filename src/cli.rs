@@ -44,6 +44,8 @@ pub fn usage() -> String {
   start <id>                   track time on a task (stops any running timer; inbox, backlog and todo move to doing)
   stop                         stop the running timer (it counts at most timer_cap_hours at a stretch)
   log <id> <spent> [--at when] log time after the fact: 1h30, 45m; it ends now, or starts --at
+  remind <when> "<text>" [--task id]   a reminder; Claude Code shows it at the first session start once it's due
+  reminders [--all]            reminders not dismissed (--all: dismissed too) | dismiss <n>   done with a reminder
   entry <n> [--spent d] [--at when] [--discard]   change or discard a time entry (show <id> lists them)
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
   notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]   notes, newest first
@@ -205,6 +207,9 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("start", _) => s(1, (1, 1), false, &[]),
         ("stop", _) => s(1, (0, 0), false, &[]),
         ("log", _) => s(1, (2, 2), false, &["at"]),
+        ("remind", _) => s(1, (2, 2), false, &["task"]),
+        ("reminders", _) => s(1, (0, 0), false, &["all"]),
+        ("dismiss", _) => s(1, (1, 1), false, &[]),
         ("entry", _) => s(1, (1, 1), false, &["spent", "at", "discard"]),
         ("facts", _) => s(1, (1, 1), false, &[]),
         ("report", _) => s(1, (0, 1), false, &[]),
@@ -424,6 +429,12 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         }
         "sprint reopen" => json(board::update_sprint(db, need(arg(0), "sprint id")?, &board::SprintPatch { reopen: true, ..Default::default() }, now())?),
         "start" => json(board::start_timer(db, need(arg(0), "task id")?, now())?),
+        "remind" => json(board::add_reminder(db, need(arg(1), "reminder text")?, need(arg(0), "when")?, o("task"), now())?),
+        "reminders" => json(board::list_reminders(db, o("all").is_some())?.into()),
+        "dismiss" => {
+            let id = need(arg(0), "reminder number")?.parse().map_err(|_| Error::invalid("a reminder is a number, from reminders"))?;
+            json(board::dismiss_reminder(db, id, now())?)
+        }
         "log" => {
             let l = board::TimeLog { task: arg(0), entry: None, spent: arg(1), at: o("at"), discard: false };
             json(board::log_time(db, &l, now())?)

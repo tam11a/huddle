@@ -314,7 +314,7 @@ fn offered() -> Value {
     tools().as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(offers)).cloned().collect()
 }
 
-pub const TOOLS: [&str; 20] = [
+pub const TOOLS: [&str; 21] = [
     "add_task",
     "move_task",
     "update_task",
@@ -334,6 +334,7 @@ pub const TOOLS: [&str; 20] = [
     "update_sprint",
     "start_timer",
     "stop_timer",
+    "remind",
     "log_time",
 ];
 
@@ -455,6 +456,11 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         }
         "start_timer" => board::start_timer(db, &a.need("id")?, n)?,
         "stop_timer" => board::stop_timer(db, n)?,
+        "remind" => match (a.s("dismiss")?, a.flag("list")?.unwrap_or(false)) {
+            (Some(d), _) => board::dismiss_reminder(db, d.parse().map_err(|_| Error::invalid("dismiss is a reminder's number"))?, n)?,
+            (None, true) => json!(board::list_reminders(db, false)?),
+            (None, false) => board::add_reminder(db, &a.need("text")?, &a.need("when")?, a.s("task")?.as_deref(), n)?,
+        },
         "log_time" => {
             let (task, spent, at) = (a.s("id")?, a.s("spent")?, a.s("at")?);
             let entry = match a.s("entry")? {
@@ -696,6 +702,17 @@ fn tools() -> Value {
             "name": "stop_timer",
             "description": "Stop the running timer; returns this session's time and the task's total. A timer counts at most timer_cap_hours (8 by default) at a stretch; past that the answer has capped, and log_time can fix it.",
             "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
+            "name": "remind",
+            "description": "Set a reminder (text and when, optionally on a task); it comes up at the first Claude Code session start once due, and stays listed until dismissed. Or list reminders (list: true), or dismiss one (dismiss: its number).",
+            "inputSchema": { "type": "object", "properties": {
+                "text": text("What to remind about, one line"),
+                "when": text(&format!("When. {DATES}")),
+                "task": text("A task it's about: #12"),
+                "list": { "type": "boolean", "description": "List reminders not dismissed" },
+                "dismiss": { "type": ["integer", "string"], "description": "A reminder's number, to dismiss it" },
+            }},
         },
         {
             "name": "log_time",

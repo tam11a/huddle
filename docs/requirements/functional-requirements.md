@@ -1,23 +1,23 @@
 # Functional requirements
 
-huddle meets 44 of the 55 functional requirements below in full and 3 in part; 8 are planned. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets all 56 functional requirements below in full. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
 | Area | Done | Partial | Planned |
 |---|---|---|---|
-| [Tasks](#tasks) | 9 | 0 | 3 |
+| [Tasks](#tasks) | 13 | 0 | 0 |
 | [Workflow](#workflow) | 4 | 0 | 0 |
-| [Projects and git](#projects-and-git) | 4 | 0 | 1 |
+| [Projects and git](#projects-and-git) | 5 | 0 | 0 |
 | [Notes](#notes) | 3 | 0 | 0 |
-| [Sprints](#sprints) | 2 | 2 | 1 |
-| [Time](#time) | 3 | 0 | 1 |
-| [Facts and reports](#facts-and-reports) | 2 | 0 | 1 |
-| [MCP server](#mcp-server) | 4 | 1 | 0 |
+| [Sprints](#sprints) | 5 | 0 | 0 |
+| [Time](#time) | 4 | 0 | 0 |
+| [Facts and reports](#facts-and-reports) | 3 | 0 | 0 |
+| [MCP server](#mcp-server) | 5 | 0 | 0 |
 | [CLI](#cli) | 4 | 0 | 0 |
 | [Terminal board](#terminal-board) | 8 | 0 | 0 |
-| [Hooks](#hooks) | 1 | 0 | 1 |
-| **Total** | **44** | **3** | **8** |
+| [Hooks](#hooks) | 2 | 0 | 0 |
+| **Total** | **56** | **0** | **0** |
 
 ## Tasks
 
@@ -35,6 +35,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TASK-10 | Record that a task is blocked by others (`blocked_by`; `waiting_on` while any isn't done; loops refused), and recommend the next ready task by an urgency score with the reasons (`next_task`, `huddle next`); the board shows "⧗ waiting on" | Done | `board.rs` `set_deps`, `next_task` |
 | FR-TASK-11 | Hold acceptance criteria per task (`criteria`, checked with `check`/`uncheck` or 1-9 on the task page) and refuse done until they are met; `definition_of_done` in the config adds criteria to every new task; a "fixes #12" commit moves a task with criteria not met to review | Done | `board.rs` `set_criteria`, `check_criteria` |
 | FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning: `facts` lists it as `inbox`, "plan today" proposes where each goes, `next_task` skips it, and the board shows its column when it has tasks or is picked | Done | `board.rs` migration 6, `skills/scrum/SKILL.md` |
+| FR-TASK-13 | Set a reminder at a time, alone or on a task (`remind`, `huddle remind <when> "<text>"`); the session hook shows each due reminder once (marked fired), and it stays listed (`reminders`, the board resource) until dismissed. Stand-ups at a set time are scheduled with Claude Code's own scheduled tasks running the `standup` prompt | Done | `board.rs` `add_reminder`, `fire_reminders`; `hooks.rs` `session_summary` |
 
 ## Workflow
 
@@ -95,7 +96,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize` (agreeing a protocol version), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; notifications get no reply; malformed messages get the JSON-RPC error codes | Done | `mcp.rs` |
-| FR-MCP-2 | Offer 20 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
+| FR-MCP-2 | Offer 21 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
 | FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
 | FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill), the board at a glance as the resource `huddle://board`, and a lean tool set (`mcp_tools = "lean"`: tasks, next task, notes and facts) | Done | `mcp.rs`, `board.rs` `board_summary` |

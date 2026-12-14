@@ -79,6 +79,9 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
 | `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
 | `report [period]` | `today` (default), `week`, `month`, or a range `2026-11-01..2026-11-30` | report object, with `previous` (the period before and the change) |
+| `remind <when> "<text>"` | `--task` | reminder `{id, text, due, due_iso, task, status}` |
+| `reminders` | `--all` | reminder[] |
+| `dismiss <n>` | — | reminder |
 | `log <id> <spent>` | `--at` | `{id, title, time_spent}` |
 | `entry <n>` | `--spent --at --discard` | `{id, title, time_spent}` |
 | `sync` | — | `{moved, pull_requests, warnings}`; refused unless `github = true` |
@@ -157,6 +160,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | `add_sprint` | `name` | `project, start, end, goal` | |
 | `list_sprints` | — | `all` | yes |
 | `sprint` | — | `sprint` | yes |
+| `remind` | — | `text, when, task, list, dismiss` | |
 | `log_time` | — | `id, entry, spent, at, discard` | |
 | `close_sprint` | `sprint` | `into` | |
 | `update_sprint` | `sprint` | `name, goal, start, end, reopen` | |

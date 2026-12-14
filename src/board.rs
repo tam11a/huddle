@@ -125,7 +125,7 @@ fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option
 }
 
 // Append-only: never edit a shipped migration, add a new one.
-// Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
+// Migration 1 is the original schema (its test_cmd column is not used yet); migration 2
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
 // it came from and keeps the day of the month a monthly repeat falls on; migration 4 adds dependencies (a task blocked by
 // others until they are done); migration 5 adds acceptance criteria; migration 6 adds the inbox status.
@@ -1491,6 +1491,68 @@ pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option
     })
 }
 
+// ---------- reminders ----------
+
+/// A reminder at a time, alone or on a task. Claude Code shows it at the next session start once it's due.
+pub fn add_reminder(db: &Connection, text: &str, when: &str, task: Option<&str>, now: i64) -> Result<Value> {
+    let text = text.trim();
+    if text.is_empty() || text.contains('\n') {
+        return err("a reminder is one line of text");
+    }
+    let due = parse_when(when, now)?;
+    tx(db, || {
+        let task = task.filter(|t| !t.trim().is_empty()).map(parse_id).transpose()?;
+        if let Some(id) = task {
+            get_row(db, id)?;
+        }
+        db.execute("INSERT INTO reminders (text, due_at, task_id) VALUES (?1, ?2, ?3)", params![text, due, task])?;
+        let id = db.last_insert_rowid();
+        log_event(db, "reminder.add", task, json!({ "reminder": id }), now)?;
+        reminder(db, id)
+    })
+}
+
+fn reminder(db: &Connection, id: i64) -> Result<Value> {
+    Ok(db.query_row("SELECT id, text, due_at, task_id, status FROM reminders WHERE id = ?1", [id], |r| {
+        let due: i64 = r.get(2)?;
+        Ok(json!({ "id": r.get::<_, i64>(0)?, "text": r.get::<_, String>(1)?, "due": fmt_when(due), "due_iso": iso_local(due),
+            "task": r.get::<_, Option<i64>>(3)?.map(fmt_id), "status": r.get::<_, String>(4)? }))
+    })?)
+}
+
+/// Reminders not dismissed, soonest first: pending ones, and those already shown (fired); with `all`, dismissed too.
+pub fn list_reminders(db: &Connection, all: bool) -> Result<Vec<Value>> {
+    let ids: Vec<i64> = db
+        .prepare(&format!("SELECT id FROM reminders {} ORDER BY due_at, id", if all { "" } else { "WHERE status != 'dismissed'" }))?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.into_iter().map(|id| reminder(db, id)).collect()
+}
+
+pub fn dismiss_reminder(db: &Connection, id: i64, now: i64) -> Result<Value> {
+    tx(db, || {
+        if db.execute("UPDATE reminders SET status = 'dismissed' WHERE id = ?1", [id])? == 0 {
+            return err(format!("there's no reminder {id}"));
+        }
+        log_event(db, "reminder.dismiss", None, json!({ "reminder": id }), now)?;
+        reminder(db, id)
+    })
+}
+
+/// Pending reminders now due, marked as shown (fired) so each comes up once.
+pub fn fire_reminders(db: &Connection, now: i64) -> Result<Vec<Value>> {
+    tx(db, || {
+        let ids: Vec<i64> = db
+            .prepare("SELECT id FROM reminders WHERE status = 'pending' AND due_at <= ?1 ORDER BY due_at, id")?
+            .query_map([now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in &ids {
+            db.execute("UPDATE reminders SET status = 'fired', fired_at = ?2 WHERE id = ?1", params![id, now])?;
+        }
+        ids.into_iter().map(|id| reminder(db, id)).collect()
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Note {
     pub id: i64,
@@ -1898,6 +1960,7 @@ pub fn board_summary(db: &Connection, now: i64) -> Result<Value> {
         "next": next_task(db, None, None, 1, now)?["next"],
         "sprints": live_sprints(db, now)?,
         "timer": timer,
+        "reminders": list_reminders(db, false)?,
     }))
 }
 

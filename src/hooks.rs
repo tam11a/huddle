@@ -430,6 +430,20 @@ pub fn session_summary(db: &Connection, dir: &Path, source: Option<&str>, now: i
         ),
         line("review", open.iter().filter(|t| t.status == "review").map(name).collect()),
         line("overdue", open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).map(name).collect()),
+        // each due reminder once; tell the user, then dismiss it when they're done with it
+        line(
+            "reminders due (tell the user)",
+            board::fire_reminders(db, now)?
+                .iter()
+                .map(|r| {
+                    let text = board::printable(r["text"].as_str().unwrap_or_default(), false);
+                    match r["task"].as_str() {
+                        Some(t) => format!("{text} (on {t}, reminder {})", r["id"]),
+                        None => format!("{text} (reminder {})", r["id"]),
+                    }
+                })
+                .collect(),
+        ),
     ]
     .into_iter()
     .flatten()
@@ -958,6 +972,26 @@ echo \"$@\" > '{}'
         .unwrap();
         let s = session_summary(&db, &dir, Some("startup"), 2).unwrap();
         assert!(s.contains("#3 Evil]0;x (wait[2J for31m it)") && !s.chars().any(|c| c.is_control() && c != '\n'), "{s:?}");
+    }
+
+    #[test]
+    fn a_due_reminder_comes_up_once_at_session_start() {
+        let db = open_db(":memory:").unwrap();
+        let t0 = crate::time::at_local(chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap().and_hms_opt(9, 0, 0).unwrap());
+        add_task(&db, &NewTask { title: "Invoice", ..Default::default() }, t0).unwrap();
+        board::add_reminder(&db, "Send the invoice", "2026-10-28T10:00", Some("1"), t0).unwrap();
+        board::add_reminder(&db, "Call the bank", "2026-10-29T10:00", None, t0).unwrap();
+        assert!(board::add_reminder(&db, " ", "+1h", None, t0).is_err());
+        let dir = std::env::temp_dir();
+        assert!(!session_summary(&db, &dir, None, t0).unwrap().contains("Send the invoice")); // not due yet
+        let s = session_summary(&db, &dir, None, t0 + 3_600_000).unwrap();
+        assert!(s.contains("reminders due (tell the user): Send the invoice (on #1, reminder 1)"), "{s}");
+        assert!(!session_summary(&db, &dir, None, t0 + 7_200_000).unwrap().contains("Send the invoice")); // once
+        assert_eq!(board::list_reminders(&db, false).unwrap().len(), 2);
+        board::dismiss_reminder(&db, 1, t0).unwrap();
+        assert_eq!(board::list_reminders(&db, false).unwrap().len(), 1);
+        assert_eq!(board::list_reminders(&db, true).unwrap().len(), 2);
+        assert!(board::dismiss_reminder(&db, 9, t0).is_err());
     }
 
     #[test]
