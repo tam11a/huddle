@@ -1,12 +1,11 @@
-<p align="center"><img src="docs/assets/readme/banner.svg" alt="huddle: a personal scrum board and stand-up assistant for Claude Code. The huddle logo and tagline on the left; on the right, a small terminal board with doing, review and done columns, where a task card slides from review into done above a chart of tasks done over the last 14 days." width="100%"></p>
+<p align="center"><img src="docs/assets/readme/banner.svg" alt="huddle: a personal scrum board and stand-up assistant for Claude Code. The huddle logo and tagline on the left; on the right, a small terminal board with doing, review and done columns, the card that just landed in done highlighted, above a chart of tasks done over the last 14 days." width="100%"></p>
 
 <p align="center">
-  <img alt="version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-8839EF?style=flat-square">
-  <img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-edition%202024-8839EF?style=flat-square&logo=rust&logoColor=white">
-  <img alt="ratatui 0.30" src="https://img.shields.io/badge/ratatui-0.30-8839EF?style=flat-square">
-  <img alt="SQLite, bundled with rusqlite 0.41" src="https://img.shields.io/badge/SQLite-rusqlite%200.41%2C%20bundled-8839EF?style=flat-square&logo=sqlite&logoColor=white">
-  <img alt="MCP server over stdio" src="https://img.shields.io/badge/MCP-stdio%20server-8839EF?style=flat-square">
-  <img alt="runs locally, no server" src="https://img.shields.io/badge/runs-locally%2C%20no%20server-8839EF?style=flat-square">
+  <img alt="version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-8839EF?style=flat-square&labelColor=0B0B10">
+  <img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-edition%202024-1E1E2E?style=flat-square&labelColor=0B0B10&logo=rust&logoColor=CBA6F7">
+  <img alt="MCP server over stdio" src="https://img.shields.io/badge/MCP-stdio%20server-1E1E2E?style=flat-square&labelColor=0B0B10">
+  <img alt="SQLite, one local file" src="https://img.shields.io/badge/SQLite-one%20local%20file-1E1E2E?style=flat-square&labelColor=0B0B10&logo=sqlite&logoColor=CBA6F7">
+  <img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-1E1E2E?style=flat-square&labelColor=0B0B10">
 </p>
 
 <p align="center">
@@ -34,14 +33,14 @@ Facts come from the board, words come from Claude: it can't invent a task, commi
 
 ## The rules every feature follows
 
-| | Rule | Source |
-|---|---|---|
-| 🧾 | **Facts from the board, words from Claude.** No task, commit or blocker appears that isn't recorded. | PR-1 |
-| 🔄 | **Keep the board true while working.** Claude moves a task when it starts, finishes, hands off or gets blocked, and says so in one line. | PR-2 |
-| ✋ | **Ask before bulk changes.** Creating or changing more than one task, starting a sprint or planning the day needs your yes. | PR-3 |
-| 🗂️ | **One file, one binary.** Every surface reads and writes the same SQLite file through the same rules. | PR-4 |
-| ⌨️ | **Usable without Claude.** The terminal board and the CLI cover daily work on their own. | PR-5 |
-| 🔒 | **Nothing leaves your machine.** All data is one local file. The only network calls are a once-a-day check for a newer huddle release (it sends nothing about you; `update_check = false` turns it off) and, if you turn on GitHub (`github = true`), reading your pull requests with `gh`. | NFR-PRIV-1 |
+| Rule | Source |
+|---|---|
+| **Facts from the board, words from Claude.** No task, commit or blocker appears that isn't recorded. | PR-1 |
+| **Keep the board true while working.** Claude moves a task when it starts, finishes, hands off or gets blocked, and says so in one line. | PR-2 |
+| **Ask before bulk changes.** Creating or changing more than one task, starting a sprint or planning the day needs your yes. | PR-3 |
+| **One file, one binary.** Every surface reads and writes the same SQLite file through the same rules. | PR-4 |
+| **Usable without Claude.** The terminal board and the CLI cover daily work on their own. | PR-5 |
+| **Nothing leaves your machine.** All data is one local file. The only network calls are a once-a-day check for a newer huddle release (it sends nothing about you; `update_check = false` turns it off) and, if you turn on GitHub (`github = true`), reading your pull requests with `gh`. | NFR-PRIV-1 |
 
 <p align="center"><img src="docs/assets/readme/flow.svg" alt="Five steps from left to right: you tell Claude what happened, Claude moves the task over MCP, your commits move tasks too, every change is logged to one local SQLite file, and the stand-up is written from those facts only." width="100%"></p>
 

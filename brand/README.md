@@ -16,6 +16,7 @@ huddle's logo is an **h whose shoulder is a card sliding onto the next column**:
 | [`concepts/`](concepts/) | The three explored directions and every iteration | History; not for use |
 | [`review/`](review/) | Renders used to check the final artwork | Previews in docs like this one |
 | [`tools/build_logo.py`](tools/build_logo.py) | The generator for every master in `logo/` | Changing the geometry or colours |
+| [`tools/build_readme_art.py`](tools/build_readme_art.py) | The generator for the README's banner, flow and architecture pictures in `docs/assets/readme/`: dark cards with a violet glow, Lilac as the one accent | Changing those pictures; don't edit the SVGs by hand |
 
 To change the logo, edit `tools/build_logo.py` and run it; don't edit the SVGs in `logo/` by hand. Exports are then rebuilt with the logo-design skill's `export_variants.py` (commands at the end).
 
