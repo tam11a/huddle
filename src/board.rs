@@ -123,8 +123,8 @@ fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option
 // Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
 // it came from and keeps the day of the month a monthly repeat falls on; migration 4 adds dependencies (a task blocked by
-// others until they are done).
-const MIGRATIONS: [&str; 4] = [
+// others until they are done); migration 5 adds acceptance criteria.
+const MIGRATIONS: [&str; 5] = [
     "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -188,6 +188,13 @@ const MIGRATIONS: [&str; 4] = [
     PRIMARY KEY (task_id, blocked_by), CHECK (task_id != blocked_by)
   ) STRICT;
   CREATE INDEX deps_blocker ON deps(blocked_by);
+",
+    "
+  CREATE TABLE criteria (
+    id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, done_at INTEGER, created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX criteria_task ON criteria(task_id);
 ",
 ];
 
@@ -303,6 +310,8 @@ pub struct Task {
     /// The tasks this one waits for, and those of them not done yet (a deleted one doesn't hold it up).
     pub blocked_by: Vec<i64>,
     pub waiting_on: Vec<i64>,
+    /// Acceptance criteria in order: (text, met). The task can't be done while any isn't met.
+    pub criteria: Vec<(String, bool)>,
 }
 
 pub fn fmt_minutes(ms: i64) -> String {
@@ -347,6 +356,9 @@ impl Task {
         if !self.waiting_on.is_empty() {
             put("waiting_on", ids(&self.waiting_on));
         }
+        if !self.criteria.is_empty() {
+            put("criteria", self.criteria.iter().enumerate().map(|(i, (text, met))| json!({ "n": i + 1, "text": text, "met": met })).collect());
+        }
         if !self.description.is_empty() {
             put("description", self.description.clone().into());
         }
@@ -371,7 +383,15 @@ impl Task {
         if !self.waiting_on.is_empty() {
             v.insert("waiting_on".into(), ids(&self.waiting_on));
         }
+        if !self.criteria.is_empty() {
+            v.insert("criteria".into(), format!("{}/{} met", self.met(), self.criteria.len()).into());
+        }
         Value::Object(v)
+    }
+
+    /// How many acceptance criteria are met.
+    pub fn met(&self) -> usize {
+        self.criteria.iter().filter(|c| c.1).count()
     }
 
     fn brief_base(&self) -> Map<String, Value> {
@@ -528,7 +548,8 @@ const TASK_SELECT: &str = "SELECT t.id, t.title, t.description, t.status, t.prio
     (SELECT COALESCE(SUM(COALESCE(e.ended_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) - e.started_at), 0) FROM time_entries e WHERE e.task_id = t.id),
     (SELECT group_concat(blocked_by, ',') FROM (SELECT blocked_by FROM deps WHERE task_id = t.id ORDER BY blocked_by)),
     (SELECT group_concat(id, ',') FROM (SELECT b.id FROM deps d JOIN tasks b ON b.id = d.blocked_by
-        WHERE d.task_id = t.id AND b.status != 'done' AND b.deleted_at IS NULL ORDER BY b.id))
+        WHERE d.task_id = t.id AND b.status != 'done' AND b.deleted_at IS NULL ORDER BY b.id)),
+    (SELECT json_group_array(json_array(text, json(IIF(done_at IS NULL, 'false', 'true')))) FROM (SELECT text, done_at FROM criteria WHERE task_id = t.id ORDER BY id))
   FROM tasks t LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN sprints s ON s.id = t.sprint_id";
 
 fn tasks(db: &Connection, sql: &str, args: Vec<Sql>) -> Result<Vec<Task>> {
@@ -555,6 +576,7 @@ fn tasks(db: &Connection, sql: &str, args: Vec<Sql>) -> Result<Vec<Task>> {
             next: None,
             blocked_by: id_list(r.get(18)?),
             waiting_on: id_list(r.get(19)?),
+            criteria: serde_json::from_str::<Vec<(String, bool)>>(&r.get::<_, String>(20)?).unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -593,6 +615,56 @@ fn set_deps(db: &Connection, id: i64, list: &str) -> Result<()> {
         db.execute("INSERT OR IGNORE INTO deps (task_id, blocked_by) VALUES (?1, ?2)", [id, b])?;
     }
     Ok(())
+}
+
+/// Replaces a task's acceptance criteria with `list` (one per line; "none" or "" for none). A criterion whose text is
+/// already there keeps whether it was met. Returns whether anything changed.
+fn set_criteria(db: &Connection, id: i64, list: &str, now: i64) -> Result<bool> {
+    let want: Vec<&str> = if clears(list) { vec![] } else { list.lines().map(str::trim).filter(|l| !l.is_empty()).collect() };
+    let have: Vec<(String, Option<i64>)> = db
+        .prepare("SELECT text, done_at FROM criteria WHERE task_id = ?1 ORDER BY id")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if have.iter().map(|h| h.0.as_str()).eq(want.iter().copied()) {
+        return Ok(false);
+    }
+    db.execute("DELETE FROM criteria WHERE task_id = ?1", [id])?;
+    for w in want {
+        let done = have.iter().find(|h| h.0 == w).and_then(|h| h.1);
+        db.execute("INSERT INTO criteria (task_id, text, done_at, created_at) VALUES (?1, ?2, ?3, ?4)", params![id, w, done, now])?;
+    }
+    Ok(true)
+}
+
+/// Marks criteria met (or not): their numbers from 1, comma-separated, or "all". Returns whether anything changed.
+fn check_criteria(db: &Connection, id: i64, which: &str, met: bool, now: i64) -> Result<bool> {
+    let rows: Vec<(i64, Option<i64>)> = db
+        .prepare("SELECT id, done_at FROM criteria WHERE task_id = ?1 ORDER BY id")?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return err(format!("{} has no acceptance criteria to check; add them with criteria", fmt_id(id)));
+    }
+    let picked: Vec<usize> = if which.trim().eq_ignore_ascii_case("all") {
+        (0..rows.len()).collect()
+    } else {
+        let mut v = vec![];
+        for n in which.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            match n.trim_start_matches('#').parse::<usize>() {
+                Ok(i) if (1..=rows.len()).contains(&i) => v.push(i - 1),
+                _ => return err(format!("\"{n}\" isn't one of {}'s criteria: give their numbers, 1 to {}, or all", fmt_id(id), rows.len())),
+            }
+        }
+        v
+    };
+    let mut changed = false;
+    for i in picked {
+        if rows[i].1.is_some() != met {
+            db.execute("UPDATE criteria SET done_at = ?2 WHERE id = ?1", params![rows[i].0, met.then_some(now)])?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
@@ -792,6 +864,8 @@ pub struct NewTask<'a> {
     pub tags: Option<&'a str>,
     /// the tasks it waits for, comma-separated ids
     pub blocked_by: Option<&'a str>,
+    /// acceptance criteria, one per line; the config's definition_of_done is added after them
+    pub criteria: Option<&'a str>,
 }
 
 pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
@@ -839,6 +913,9 @@ pub fn add_task(db: &Connection, t: &NewTask, now: i64) -> Result<Task> {
         let id = db.last_insert_rowid();
         set_tags(db, id, &parse_tags(t.tags.unwrap_or("")))?;
         set_deps(db, id, t.blocked_by.unwrap_or(""))?;
+        let mut criteria: Vec<&str> = t.criteria.unwrap_or("").lines().collect();
+        criteria.extend(crate::config::get().definition_of_done.iter().map(String::as_str));
+        set_criteria(db, id, &criteria.join("\n"), now)?;
         log_event(db, "task.add", Some(id), json!({ "title": title, "status": status }), now)?;
         get_row(db, id)
     })
@@ -894,6 +971,9 @@ fn repeat(db: &Connection, t: &Task, now: i64) -> Result<i64> {
         }
     };
     set_tags(db, id, &t.tags)?;
+    let criteria: Vec<&str> = t.criteria.iter().map(|c| c.0.as_str()).collect();
+    db.execute("DELETE FROM criteria WHERE task_id = ?1", [id])?;
+    set_criteria(db, id, &criteria.join("\n"), now)?;
     Ok(id)
 }
 
@@ -945,6 +1025,11 @@ pub struct Patch<'a> {
     pub tags: Option<&'a str>,
     /// replaces the tasks it waits for (comma-separated ids); "none" or "" clears them
     pub blocked_by: Option<&'a str>,
+    /// replaces the acceptance criteria (one per line), keeping which were met; "none" or "" clears them
+    pub criteria: Option<&'a str>,
+    /// criteria to mark met, or not met: numbers from 1, comma-separated, or "all"
+    pub check: Option<&'a str>,
+    pub uncheck: Option<&'a str>,
 }
 
 pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task> {
@@ -1051,7 +1136,34 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
             }
             None => false,
         };
-        if set.is_empty() && tags.is_none() && !deps {
+        let mut crit = false;
+        if let Some(c) = p.criteria {
+            crit |= set_criteria(db, id, c, now)?;
+        }
+        if let Some(c) = p.check.filter(|c| !c.trim().is_empty()) {
+            crit |= check_criteria(db, id, c, true, now)?;
+        }
+        if let Some(c) = p.uncheck.filter(|c| !c.trim().is_empty()) {
+            crit |= check_criteria(db, id, c, false, now)?;
+        }
+        if changes.get("to").is_some_and(|t| t == "done") {
+            let open: Vec<(i64, String)> = db
+                .prepare("SELECT ROW_NUMBER() OVER (ORDER BY id), text, done_at FROM criteria WHERE task_id = ?1 ORDER BY id")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?)))?
+                .filter_map(|r| r.map(|(n, t, d)| d.is_none().then_some((n, t))).transpose())
+                .collect::<rusqlite::Result<_>>()?;
+            if !open.is_empty() {
+                let list: Vec<String> = open.iter().map(|(n, t)| format!("{n}. {t}")).collect();
+                return err(format!(
+                    "{} can't be done yet: {} of its acceptance criteria {} met ({}); check them when they are (check), or change the criteria",
+                    fmt_id(id),
+                    open.len(),
+                    if open.len() == 1 { "isn't" } else { "aren't" },
+                    list.join("; ")
+                ));
+            }
+        }
+        if set.is_empty() && tags.is_none() && !deps && !crit {
             return Ok(cur);
         }
 
@@ -1068,6 +1180,9 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
         }
         if deps {
             fields.push("blocked_by");
+        }
+        if crit {
+            fields.push("criteria");
         }
 
         let moved = changes.contains_key("to");
@@ -2031,14 +2146,15 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
 pub const EXPORT_VERSION: i64 = 1;
 pub const EXPORT_FORMATS: [&str; 3] = ["json", "csv", "md"];
 /// Every table in the order import fills them: what a row points at comes before it. A task's tags travel inside it.
-const EXPORT_TABLES: [&str; 7] = ["projects", "sprints", "tasks", "notes", "time_entries", "reminders", "events"];
+const EXPORT_TABLES: [&str; 8] = ["projects", "sprints", "tasks", "criteria", "notes", "time_entries", "reminders", "events"];
 /// The columns that hold another row's id, and that row's table. Import maps them to the ids the rows get.
-const REFS: [(&str, &str, &str); 10] = [
+const REFS: [(&str, &str, &str); 11] = [
     ("sprints", "project_id", "projects"),
     ("tasks", "project_id", "projects"),
     ("tasks", "sprint_id", "sprints"),
     ("tasks", "parent_id", "tasks"),
     ("tasks", "repeat_of", "tasks"),
+    ("criteria", "task_id", "tasks"),
     ("notes", "project_id", "projects"),
     ("notes", "task_id", "tasks"),
     ("time_entries", "task_id", "tasks"),
@@ -3348,7 +3464,17 @@ mod tests {
         let gone = add(&db, "Old idea", None, None, now);
         update_task(&db, &gone.id.to_string(), &Patch { delete: true, ..Default::default() }, now).unwrap();
         let child_id = child.id.to_string();
-        t("Waiting", NewTask { status: Some("blocked"), blocked_reason: Some("design, then\nsign-off"), blocked_by: Some(&child_id), ..Default::default() });
+        let w = t(
+            "Waiting",
+            NewTask {
+                status: Some("blocked"),
+                blocked_reason: Some("design, then\nsign-off"),
+                blocked_by: Some(&child_id),
+                criteria: Some("Signed off\nLogged"),
+                ..Default::default()
+            },
+        );
+        update_task(&db, &w.id.to_string(), &Patch { check: Some("2"), ..Default::default() }, now).unwrap();
         add_note(&db, "Stripe, not Adyen", Some("decision"), Some(&parent.id.to_string()), Some("web"), now).unwrap();
         start_timer(&db, &parent.id.to_string(), now).unwrap();
         stop_timer(&db, now + 3_600_000).unwrap();
@@ -3404,6 +3530,40 @@ mod tests {
         let spent: i64 = db.query_row("SELECT task_id FROM time_entries", [], |r| r.get(0)).unwrap();
         assert_eq!((note, spent), (parent.id, parent.id));
         assert_eq!(find("Waiting").blocked_by, [child.id]); // a dependency follows its task's new id
+        assert_eq!(find("Waiting").criteria, [("Signed off".to_string(), false), ("Logged".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_task_with_criteria_not_met_cant_be_done() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        let t = add_task(&db, &NewTask { title: "Ship login", criteria: Some("Works on mobile\n\nDocs, updated"), ..Default::default() }, now).unwrap();
+        assert_eq!(t.criteria, [("Works on mobile".to_string(), false), ("Docs, updated".to_string(), false)]);
+        assert_eq!(t.view()["criteria"][1], json!({ "n": 2, "text": "Docs, updated", "met": false }));
+        assert_eq!(t.brief()["criteria"], "0/2 met");
+        let upd = |p: Patch| update_task(&db, "1", &p, now);
+        let e = upd(Patch { status: Some("done"), ..Default::default() }).unwrap_err().0;
+        assert!(e.contains("2 of its acceptance criteria aren't met") && e.contains("1. Works on mobile; 2. Docs, updated"), "{e}");
+        assert_eq!(get_task(&db, 1).unwrap().status, "todo"); // nothing changed
+        let t = upd(Patch { check: Some("2"), ..Default::default() }).unwrap();
+        assert_eq!(t.met(), 1);
+        assert_eq!(task_history(&db, 1, 1).unwrap()[0].2["fields"], json!(["criteria"]));
+        assert!(upd(Patch { check: Some("3"), ..Default::default() }).unwrap_err().0.contains("1 to 2"));
+        // replacing keeps what was met, by text
+        let t = upd(Patch { criteria: Some("Docs, updated\nReviewed"), ..Default::default() }).unwrap();
+        assert_eq!(t.criteria, [("Docs, updated".to_string(), true), ("Reviewed".to_string(), false)]);
+        // checking and finishing in one call works
+        let t = upd(Patch { check: Some("all"), status: Some("done"), ..Default::default() }).unwrap();
+        assert_eq!(t.status, "done");
+        let t = upd(Patch { status: Some("doing"), uncheck: Some("1"), ..Default::default() }).unwrap();
+        assert_eq!(t.met(), 1);
+        upd(Patch { criteria: Some("none"), ..Default::default() }).unwrap();
+        assert!(upd(Patch { check: Some("1"), ..Default::default() }).unwrap_err().0.contains("no acceptance criteria"));
+        assert_eq!(upd(Patch { status: Some("done"), ..Default::default() }).unwrap().status, "done");
+        // a repeat's copy starts with the same criteria, none met
+        let r = add_task(&db, &NewTask { title: "Weekly backup", recur: Some("weekly"), criteria: Some("Copied"), ..Default::default() }, now).unwrap();
+        let done = update_task(&db, &r.id.to_string(), &Patch { check: Some("1"), status: Some("done"), ..Default::default() }, now).unwrap();
+        assert_eq!(get_task(&db, done.next.unwrap()).unwrap().criteria, [("Copied".to_string(), false)]);
     }
 
     #[test]

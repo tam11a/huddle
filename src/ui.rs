@@ -692,6 +692,10 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
     if !t.waiting_on.is_empty() {
         lines.push(Line::styled(format!("⧗ waiting on {}", waits(&t.waiting_on)), fg(YELLOW)));
     }
+    if !t.criteria.is_empty() {
+        let all = t.met() == t.criteria.len();
+        lines.push(Line::styled(format!("☑ {}/{} criteria met", t.met(), t.criteria.len()), fg(if all { GREEN } else { YELLOW })));
+    }
     let mut more = vec![];
     if let Some(sp) = &t.sprint {
         more.push(Span::styled(format!("◆ {sp}   "), fg(MAUVE)));
@@ -1274,6 +1278,17 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
     }
     lines.extend(t.description.lines().map(|l| Line::styled(l.to_string(), fg(TEXT))));
 
+    if !t.criteria.is_empty() {
+        lines.extend([Line::raw(""), head(&format!("Acceptance criteria {}/{}", t.met(), t.criteria.len()))]);
+        for (n, (text, met)) in t.criteria.iter().enumerate() {
+            lines.push(Line::from(vec![
+                Span::styled(if *met { "✔ " } else { "☐ " }, fg(if *met { GREEN } else { YELLOW })),
+                Span::styled(format!("{}. ", n + 1), fg(DIM)),
+                Span::styled(text.clone(), fg(if *met { DIM } else { TEXT })),
+            ]));
+        }
+    }
+
     let done = pg.subtasks.iter().filter(|s| s.status == "done").count();
     lines.extend([Line::raw(""), head(&format!("Subtasks {done}/{}", pg.subtasks.len()))]);
     if pg.subtasks.is_empty() {
@@ -1318,7 +1333,13 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         lines.push(Line::styled("nothing recorded", fg(DIM)));
     }
 
-    let (r, block) = overlay(f, area, &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)), "E description · f focus · j k scroll · esc closes", COLUMN[i]);
+    let (r, block) = overlay(
+        f,
+        area,
+        &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)),
+        if t.criteria.is_empty() { "E description · f focus · j k scroll · esc closes" } else { "1-9 check · E description · f focus · j k scroll · esc closes" },
+        COLUMN[i],
+    );
     scrolling(f, r, block, lines, sc);
 }
 

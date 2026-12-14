@@ -20,10 +20,13 @@ pub fn usage() -> String {
   mcp                                         serve these commands as MCP tools over stdio (Claude connects to it; no arguments)
   add "<title>" [--project p] [--due d] [--priority urgent|high|normal|low] [--status s] [--reason text] [--desc text]
       [--sprint id|current] [--points n] [--parent id] [--every daily|weekdays|weekly|monthly] [--tags a,b] [--blocked-by id,id]
+      [--criteria "a; b"]
   move <id> <status> [--reason text]          statuses: {} (blocked needs --reason)
   update <id> [--title t] [--due d|none] [--priority p] [--project p] [--desc text] [--delete] [--restore]
       [--sprint id|current|none] [--points n|none] [--parent id|none] [--every rule|none] [--tags a,b] [--blocked-by id,id|none]
-                               (--tags and --blocked-by replace; "" clears)
+      [--criteria "a; b"|none] [--check n,n|all] [--uncheck n,n|all]
+                               (--tags, --blocked-by and --criteria replace; "" clears. A task with criteria not
+                               checked can't be done; config's definition_of_done adds criteria to every new task)
   list [--status s|open|all|deleted] [--all] [--deleted] [--project p] [--query words|id] [--due-before d]
       [--sprint id|current|none] [--tag t] [--parent id] [--limit n] [--offset n] [--with-total]
                                open tasks, most urgent first, 50 at a time (--limit up to 500); --all adds done ones,
@@ -58,7 +61,7 @@ dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +
     )
 }
 
-const VALUES: [&str; 25] = [
+const VALUES: [&str; 28] = [
     "format",
     "out",
     "project",
@@ -78,6 +81,9 @@ const VALUES: [&str; 25] = [
     "every",
     "tags",
     "blocked-by",
+    "criteria",
+    "check",
+    "uncheck",
     "tag",
     "start",
     "end",
@@ -138,7 +144,7 @@ struct Spec {
     opts: &'static [&'static str],
 }
 
-const TASK_OPTS: [&str; 12] = ["project", "due", "priority", "status", "reason", "desc", "sprint", "points", "parent", "every", "tags", "blocked-by"];
+const TASK_OPTS: [&str; 13] = ["project", "due", "priority", "status", "reason", "desc", "sprint", "points", "parent", "every", "tags", "blocked-by", "criteria"];
 
 fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
     let s = |words, args, text, opts| Some(Spec { words, args, text, opts });
@@ -149,7 +155,26 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
             1,
             (1, 1),
             false,
-            &["title", "due", "priority", "project", "status", "reason", "desc", "delete", "restore", "sprint", "points", "parent", "every", "tags", "blocked-by"],
+            &[
+                "title",
+                "due",
+                "priority",
+                "project",
+                "status",
+                "reason",
+                "desc",
+                "delete",
+                "restore",
+                "sprint",
+                "points",
+                "parent",
+                "every",
+                "tags",
+                "blocked-by",
+                "criteria",
+                "check",
+                "uncheck",
+            ],
         ),
         ("list", _) => s(1, (0, 0), false, &["status", "all", "deleted", "project", "query", "due-before", "sprint", "tag", "parent", "limit", "offset", "with-total"]),
         ("show", _) => s(1, (1, 1), false, &[]),
@@ -278,6 +303,8 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
     let arg = |i: usize| p.get(i).map(String::as_str);
     let json = |v: Value| Ok(Out::Json(v));
     let task = |t: board::Task| json(t.view());
+    // criteria are separated by ; on the command line, one per line on the board
+    let criteria = o("criteria").map(|c| c.split(';').map(str::trim).collect::<Vec<_>>().join("\n"));
 
     match what.as_str() {
         "add" => task(board::add_task(
@@ -296,6 +323,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
                 recur: o("every"),
                 tags: o("tags"),
                 blocked_by: o("blocked-by"),
+                criteria: criteria.as_deref(),
             },
             now(),
         )?),
@@ -324,6 +352,9 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
                 recur: o("every"),
                 tags: o("tags"),
                 blocked_by: o("blocked-by"),
+                criteria: criteria.as_deref(),
+                check: o("check"),
+                uncheck: o("uncheck"),
             },
             now(),
         )?),

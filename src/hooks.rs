@@ -158,8 +158,12 @@ pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
     for (id, closes) in refs(&msg) {
         let f = Filter { status: Some("all"), project: Some(&slug), query: Some(&id.to_string()), ..Default::default() };
         let Some(t) = board::list_tasks(db, &f, now)?.pop() else { continue };
+        // a task whose acceptance criteria aren't all met goes to review instead, for someone to check them
+        let unmet = t.met() < t.criteria.len();
         let to = match (closes, t.status.as_str()) {
             (_, "done") => continue,
+            (true, "review") if unmet => continue,
+            (true, _) if unmet => "review",
             (true, _) => "done",
             (false, "backlog" | "todo") => "doing",
             _ => continue,
@@ -688,6 +692,23 @@ echo \"$@\" > '{}'
         let (ok, stderr) = commit_with_hook(&dir, &bin);
         assert!(ok && !stderr.contains("huddle:"), "{stderr}");
         assert_eq!(fs::read_to_string(&called).unwrap().trim(), "hook commit");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fixes_sends_a_task_with_criteria_not_met_to_review() {
+        let dir = repo("criteria");
+        let db = open_db(":memory:").unwrap();
+        add_project(&db, "web", &dir.to_string_lossy(), false).unwrap();
+        add_task(&db, &NewTask { title: "Ship", project: Some("web"), criteria: Some("Tested"), ..Default::default() }, 1).unwrap();
+        commit(&dir, "Fixes #1");
+        let moved = on_commit(&db, &dir, 2).unwrap();
+        assert_eq!((moved[0]["to"].as_str(), board::get_task(&db, 1).unwrap().status.as_str()), (Some("review"), "review"));
+        commit(&dir, "Really fixes #1");
+        assert!(on_commit(&db, &dir, 3).unwrap().is_empty()); // already waiting in review
+        board::update_task(&db, "1", &Patch { check: Some("1"), ..Default::default() }, 4).unwrap();
+        commit(&dir, "Fixes #1 at last");
+        assert_eq!(on_commit(&db, &dir, 5).unwrap()[0]["to"], "done");
         fs::remove_dir_all(&dir).unwrap();
     }
 

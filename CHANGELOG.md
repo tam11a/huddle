@@ -10,6 +10,10 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - A task can wait on others (`blocked_by`, `--blocked-by`); it shows `waiting_on` until they are done, and a loop is refused.
   - `next_task` (`huddle next`) picks the most urgent task nothing holds up and says why: priority, due date, work already started, tasks waiting on it, the running sprint and age.
   - The board shows "⧗ waiting on #3" on a task's strip and page, and exports and imports carry dependencies.
+- **Acceptance criteria and a Definition of Done:**
+  - A task can have acceptance criteria (`criteria`, `--criteria "a; b"`), checked by number (`check`, `uncheck`, or 1-9 on the board's task page); it can't be done until all are met.
+  - `definition_of_done` in the config file adds the same criteria to every new task.
+  - A "fixes #12" commit moves a task with criteria not met to review instead of done.
 
 - **Prebuilt binaries:**
   - A release workflow builds huddle for Linux (x86_64, aarch64), macOS (x86_64, Apple silicon) and Windows (x86_64) when a `v*` tag is pushed.

@@ -467,6 +467,9 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
                     recur: recur.as_deref(),
                     tags: tags.as_deref(),
                     blocked_by: None,
+                    criteria: None,
+                    check: None,
+                    uncheck: None,
                 },
                 now,
             )?;
@@ -488,9 +491,20 @@ pub fn screen_open(s: &State) -> bool {
 }
 
 /// Keys on an open screen: scroll it, or close it with q or esc. Anything else does nothing, so a stray key
-/// can't close a long report you're reading. A task page also takes E (write the description) and f (focus on the
-/// task, or stop), the two keys its hints name (TB-11).
+/// can't close a long report you're reading. A task page also takes E (write the description), f (focus on the
+/// task, or stop) and 1-9 (check or uncheck that acceptance criterion), the keys its hints name (TB-11).
 fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
+    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone())
+        && let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=t.criteria.len().min(9)).contains(n))
+    {
+        let n_ = n.to_string();
+        let met = t.criteria[n - 1].1;
+        let patch = if met { Patch { uncheck: Some(&n_), ..Default::default() } } else { Patch { check: Some(&n_), ..Default::default() } };
+        board::update_task(db, &t.id.to_string(), &patch, now)?;
+        s.task_page = Some(load_page(db, t.id, now)?);
+        s.msg = format!("{} criterion {n} {}", fmt_id(t.id), if met { "unchecked" } else { "met" });
+        return Ok(());
+    }
     if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "E" | "f")) {
         return if k == "E" {
             ask(s, "Description", &t.description, Action::Description(t.id));
@@ -1914,9 +1928,26 @@ then the receipt",
         let mut s = State::new(); // the board opens on doing
         let lines = screen(&mut s, &board_now(&db), now());
         assert!(has(&lines, "⧗ waiting on #1"), "{}", lines.join("\n"));
-        keys(&mut s, &db, &["enter"]);
+        keys(&mut s, &db, &["return"]);
         let lines = screen(&mut s, &board_now(&db), now());
-        assert!(has(&lines, "Build the UI") && has(&lines, "⧗ waiting on #1"), "{}", lines.join("\n"));
+        assert!(s.task_page.is_some() && has(&lines, "Build the UI") && has(&lines, "⧗ waiting on #1   "), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn number_keys_check_criteria_on_the_task_page() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_task(&db, &NewTask { title: "Ship", status: Some("doing"), criteria: Some("Tested\nDocs"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        screen(&mut s, &board_now(&db), now()); // the board picks its first task when drawn
+        keys(&mut s, &db, &["return", "2"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().met(), 1);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "Acceptance criteria 1/2") && has(&lines, "✔ 2. Docs") && has(&lines, "1-9 check"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["2", "9"]); // unchecks; 9 is no criterion
+        assert_eq!(board::get_task(&db, 1).unwrap().met(), 0);
+        keys(&mut s, &db, &["escape", "d"]); // done is refused, and says why
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
+        assert!(s.msg.contains("can't be done yet"), "{}", s.msg);
     }
 
     #[test]

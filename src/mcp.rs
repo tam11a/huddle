@@ -237,6 +237,24 @@ impl Args<'_> {
             v => err(format!("{k} must be true or false, got {v}")),
         }
     }
+    /// ["a", "b"] (each one line) or a string with one per line: for criteria, whose text may hold commas.
+    fn lines(&self, k: &str) -> Result<Option<String>> {
+        match &self.0[k] {
+            Value::Array(t) => {
+                let mut items = vec![];
+                for x in t {
+                    match x.as_str() {
+                        Some(s) if s.contains('\n') => return err(format!("an item of {k} is one line; give each on its own")),
+                        Some(s) => items.push(s),
+                        None => return err(format!("{k} must be strings, got {x}")),
+                    }
+                }
+                Ok(Some(items.join("\n")))
+            }
+            _ => self.s(k),
+        }
+    }
+
     /// ["a", "b"] or "a, b". In a list, every item must be a string (or, for ids, a number) without a comma (a comma
     /// separates them).
     fn list(&self, k: &str) -> Result<Option<String>> {
@@ -284,6 +302,8 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
     let (project, due, priority, status, description) = (a.s("project")?, a.s("due")?, a.s("priority")?, a.s("status")?, a.s("description")?);
     let (sprint, points, parent, repeats, tags, reason) = (a.s("sprint")?, a.s("points")?, a.s("parent")?, a.s("repeats")?, a.list("tags")?, a.s("reason")?);
     let blocked_by = a.list("blocked_by")?;
+    let criteria = a.lines("criteria")?;
+    let (check, uncheck) = (a.list("check")?, a.list("uncheck")?);
     let n = now();
     Ok(match name {
         "add_task" => board::add_task(
@@ -302,6 +322,7 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 recur: repeats.as_deref(),
                 tags: tags.as_deref(),
                 blocked_by: blocked_by.as_deref(),
+                criteria: criteria.as_deref(),
             },
             n,
         )?
@@ -328,6 +349,9 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 recur: repeats.as_deref(),
                 tags: tags.as_deref(),
                 blocked_by: blocked_by.as_deref(),
+                criteria: criteria.as_deref(),
+                check: check.as_deref(),
+                uncheck: uncheck.as_deref(),
             },
             n,
         )?
@@ -416,6 +440,8 @@ fn tools() -> Value {
     let parent = text("The parent task's id, which makes this a subtask; \"none\" or \"\" clears");
     let repeats = json!({ "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "none", ""], "description": "Finishing it makes the next copy, due at the next turn; \"none\" or \"\" clears" });
     let tags = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags, like [\"frontend\", \"bug\"]. A tag can't contain a comma" });
+    let criteria = json!({ "type": "array", "items": { "type": "string" }, "description": "Acceptance criteria, like [\"Login works on mobile\", \"Docs updated\"]: the task can't be done until each is checked. Replaces the list, keeping which were met; [] clears it" });
+    let check = |met: &str| json!({ "type": ["array", "string"], "items": { "type": ["integer", "string"] }, "description": format!("Criteria to mark {met}, by number from 1 (as in criteria[].n), like [1, 3], or \"all\"") });
     let blocked_by = json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "The tasks this one waits for, like [\"#3\", \"#4\"]: it isn't ready until they are done. Replaces the list; [] clears it" });
     let mut tools = json!([
         {
@@ -435,11 +461,12 @@ fn tools() -> Value {
                 "repeats": repeats,
                 "tags": tags,
                 "blocked_by": blocked_by,
+                "criteria": criteria,
             }},
         },
         {
             "name": "move_task",
-            "description": "Move a task to another status: when work on it starts (doing), goes to review, gets blocked (needs a reason) or is finished (done).",
+            "description": "Move a task to another status: when work on it starts (doing), goes to review, gets blocked (needs a reason) or is finished (done). A task with acceptance criteria not yet checked can't be done: check them with update_task first.",
             "inputSchema": { "type": "object", "required": ["id", "status"], "properties": {
                 "id": id,
                 "status": { "type": "string", "enum": STATUSES },
@@ -466,6 +493,9 @@ fn tools() -> Value {
                 "repeats": repeats,
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Replaces the tags; [] clears them" },
                 "blocked_by": blocked_by,
+                "criteria": criteria,
+                "check": check("met"),
+                "uncheck": check("not met"),
             }},
         },
         {
@@ -781,6 +811,22 @@ mod tests {
         assert_eq!(tool(&db, "list_tasks", json!({ "status": "deleted" })).1["total"], 0);
         assert!(!tool(&db, "update_task", json!({ "id": 2, "delete": "yes" })).0);
         assert_eq!(tool(&db, "list_sprints", json!({ "all": "false" })).1, json!([]));
+    }
+
+    #[test]
+    fn criteria_and_dependencies_come_as_lists() {
+        let db = board::open_db(":memory:").unwrap();
+        let (ok, t) = tool(&db, "add_task", json!({ "title": "API", "criteria": ["Has tests, docs", "Deployed"] }));
+        assert!(ok && t["criteria"][0]["text"] == "Has tests, docs", "{t}");
+        let (ok, e) = tool(&db, "move_task", json!({ "id": 1, "status": "done" }));
+        assert!(!ok && e.as_str().unwrap().contains("can't be done yet"), "{e}");
+        let (ok, t) = tool(&db, "update_task", json!({ "id": 1, "check": [1, 2], "status": "done" }));
+        assert!(ok && t["status"] == "done", "{t}");
+        tool(&db, "add_task", json!({ "title": "UI", "blocked_by": [1, "#1"] }));
+        let (_, n) = tool(&db, "next_task", json!({}));
+        assert_eq!(n["next"]["id"], "#2"); // its blocker is done
+        let (ok, e) = tool(&db, "add_task", json!({ "title": "x", "criteria": ["two\nlines"] }));
+        assert!(!ok && e.as_str().unwrap().contains("one line"), "{e}");
     }
 
     #[test]
