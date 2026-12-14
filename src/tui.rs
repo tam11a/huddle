@@ -1314,7 +1314,7 @@ mod tests {
                             }
                         }
                         if plain && sym != " " {
-                            run = Some((x, String::new(), color.clone(), bold));
+                            run = Some((x, String::new(), color, bold));
                         }
                     }
                     if let Some(r) = run.as_mut() {
