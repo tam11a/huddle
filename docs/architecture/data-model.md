@@ -1,6 +1,6 @@
 # Data model
 
-The board is one SQLite file with ten tables at schema version 6. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day; migration 4 adds dependencies between tasks; migration 5 adds acceptance criteria; migration 6 adds the `inbox` status.
+The board is one SQLite file with ten tables at schema version 7. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day; migration 4 adds dependencies between tasks; migration 5 adds acceptance criteria; migration 6 adds the `inbox` status; migration 7 indexes events by task.
 
 Part of the [huddle documentation](../README.md). Schema source: `src/board.rs:59`.
 
@@ -17,7 +17,7 @@ erDiagram
     tasks ||--o{ time_entries : "tracked by"
     tasks ||--o{ notes : "about"
     tasks ||--o{ events : "logged in"
-    tasks ||--o{ reminders : "unused"
+    tasks |o--o{ reminders : "reminds about"
 
     projects {
         int id PK
@@ -111,7 +111,7 @@ All times are INTEGER epoch milliseconds (UTC). All tables are `STRICT`.
 | `projects` | v1 | A registered git repo | `slug` unique, a–z 0–9 `. _ -`; re-registering updates `path`; `test_cmd` unused |
 | `tasks` | v1, extended v2 | A task | `status` and `priority` checked; `deleted_at` hides it; `done_at` set only while done; `blocked_reason` kept only while blocked |
 | `notes` | v1 | A note, decision or saved report | `decision` notes feed facts; the latest `report` note is read by the next stand-up; plain `note` is never read back |
-| `reminders` | v1 | — | Reserved for reminders; nothing reads or writes it yet |
+| `reminders` | v1 | A reminder at a time, alone or on a task | `pending` until due, `fired` once the session hook shows it, `dismissed` when the user is done with it |
 | `events` | v1 | One change | Append-only; indexed on `created_at` |
 | `sprints` | v2 | A time-boxed set of tasks | `starts_at` is local midnight of the first day; `ends_at` is midnight after the last day; `closed_at` set on close |
 | `tags` | v2 | One tag on one task | Primary key (task_id, tag); cascades on task delete |
@@ -213,6 +213,7 @@ Timer starts and stops are recorded in `time_entries`, not in `events`.
 | 4 | `deps`; one index | huddle only |
 | 5 | `criteria`; one index | huddle only |
 | 6 | `inbox` in the `tasks.status` check | huddle only. SQLite can't alter a CHECK, and rebuilding `tasks` would fire the cascades on `tags` and `time_entries`, so the stored `CREATE TABLE` text is widened with `writable_schema` (SQLite's documented way for a change no row can fail) and `schema_version` is raised so other open connections reload it |
+| 7 | `events_task` index on `events(task_id, type)` | Speed only: a task's history, cycle time and sprint joins read its own events instead of scanning the log. Like every migration, it makes an older huddle refuse the board ("made by a newer huddle") |
 
 `open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. An older board upgrades the first time huddle opens it; a repeating task from before version 3 keeps the day of its current due date. New schema changes are added as the next migration; a shipped migration is never edited.
 

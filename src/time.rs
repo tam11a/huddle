@@ -1,5 +1,5 @@
 // Times are epoch milliseconds; days and wall-clock times are local.
-use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone};
+use chrono::{DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeZone};
 
 pub const DAY: i64 = 86_400_000;
 
@@ -140,8 +140,9 @@ pub fn is_relative(input: &str) -> bool {
     s.starts_with('+') || s.starts_with("in ")
 }
 
-/// ISO ("2026-10-31", "2026-10-31T09:30"), "+30m" / "in 2h" / "+3d" / "+2w", "today", "tomorrow", weekday names and
-/// "next fri", each with an optional time ("9:30", "5pm"). A date with no time means the configured end of day.
+/// ISO ("2026-10-31", "2026-10-31T09:30"), "+30m" / "in 2h" / "+3d" / "+2w" / "+1mo", "today", "tomorrow", weekday
+/// names, "next fri", "eow" (the last workday of this week) and "eom" (the last day of this month), each with an
+/// optional time ("9:30", "5pm"). A date with no time means the configured end of day.
 pub fn parse_when(input: &str, now: i64) -> Result<i64, String> {
     parse_when_eod(input, now, crate::config::get().end_of_day)
 }
@@ -170,6 +171,15 @@ pub fn parse_when_eod(input: &str, now: i64, eod: (u32, u32)) -> Result<i64, Str
         day = match d {
             "today" => Some(today),
             "tomorrow" | "tmrw" => Some(today + Duration::days(1)),
+            "eow" => {
+                // the last workday of this Monday-to-Sunday week; once it has gone by (a weekend), next week's
+                let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
+                let work = crate::config::get().workdays;
+                let last = (0..7).rev().find(|&i| work[i]).unwrap_or(4) as i64;
+                let d = monday + Duration::days(last);
+                Some(if d < today { d + Duration::days(7) } else { d })
+            }
+            "eom" => today.checked_add_months(Months::new(1)).and_then(|d| d.with_day(1)).map(|d| d - Duration::days(1)),
             _ if is_date(d) => NaiveDate::parse_from_str(d, "%Y-%m-%d").ok(),
             _ => weekday(d).map(|want| {
                 named = true;
@@ -206,7 +216,7 @@ pub fn parse_when_eod(input: &str, now: i64, eod: (u32, u32)) -> Result<i64, Str
     }
     rfc3339(input)
         .or_else(|| NaiveDateTime::parse_from_str(input.trim(), "%Y-%m-%dT%H:%M:%S").ok().map(at_local))
-        .ok_or_else(|| format!("can't read the date/time \"{input}\" (try 2026-10-31, tomorrow 9:30, fri, next fri, +2h, +2w)"))
+        .ok_or_else(|| format!("can't read the date/time \"{input}\" (try 2026-10-31, tomorrow 9:30, fri, next fri, eow, eom, +2h, +2w, +1mo)"))
         .and_then(|ms| in_range(ms, input))
 }
 
@@ -241,6 +251,11 @@ fn relative(s: &str, now: i64) -> Option<Option<i64>> {
         "h" | "hr" | "hrs" | "hour" | "hours" => (3_600_000, 0),
         "d" | "day" | "days" => (0, 1),
         "w" | "wk" | "wks" | "week" | "weeks" => (0, 7),
+        // calendar months at the same wall-clock time; the 31st lands on a shorter month's last day
+        "mo" | "mos" | "month" | "months" => {
+            let Ok(n) = n.parse::<u32>() else { return Some(None) };
+            return Some(local(now).checked_add_months(Months::new(n)).map(|d| d.timestamp_millis()));
+        }
         _ => return None,
     };
     let Ok(n) = n.parse::<i64>() else { return Some(None) };
@@ -360,6 +375,20 @@ mod tests {
         assert_eq!(parse_when("+2w", wed), Ok(at("2026-11-11T10:00")));
         assert_eq!(parse_when("in 1 week", wed), Ok(at("2026-11-04T10:00")));
         assert_eq!(parse_when("+3d", wed), Ok(at("2026-10-31T10:00")));
+    }
+
+    #[test]
+    fn months_end_of_week_and_end_of_month() {
+        let wed = at("2026-10-28T10:00");
+        assert_eq!(parse_when("+1mo", wed), Ok(at("2026-11-28T10:00")));
+        assert_eq!(parse_when("in 2 months", wed), Ok(at("2026-12-28T10:00")));
+        assert_eq!(parse_when("+1mo", at("2027-01-31T10:00")), Ok(at("2027-02-28T10:00"))); // a shorter month's last day
+        assert_eq!(parse_when("+1m", wed), Ok(wed + 60_000)); // m is still minutes
+        assert_eq!(parse_when("eow", wed), Ok(at("2026-10-30T18:00"))); // Friday, with a Monday-to-Friday week
+        assert_eq!(parse_when("eow", at("2026-10-31T10:00")), Ok(at("2026-11-06T18:00"))); // Saturday: next week's
+        assert_eq!(parse_when("eom 9am", wed), Ok(at("2026-10-31T09:00")));
+        assert_eq!(parse_when("eom", at("2026-12-14T10:00")), Ok(at("2026-12-31T18:00")));
+        assert!(parse_when("+99999999mo", wed).is_err());
     }
 
     #[test]

@@ -11,7 +11,9 @@ use std::io::{self, BufRead, Write};
 pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// Tool results carry `structuredContent` from this version on.
 const STRUCTURED_FROM: &str = "2025-06-18";
-const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w. A date with no time means the end of the workday (18:00 unless the config file sets end_of_day).";
+/// Tools whose answer can be a list, so they declare no outputSchema (structured content has to be an object).
+const LIST_RESULTS: [&str; 3] = ["list_projects", "list_sprints", "remind"];
+const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo. A date with no time means the end of the workday (18:00 unless the config file sets end_of_day).";
 const INSTRUCTIONS: &str = "Huddle is the user's personal scrum board. Facts come from the board, words come from you: \
 never invent a task, commit or blocker. When you start, finish, hand off for review or get blocked on work that matches \
 a task on the board, move that task and say so in one line. Ask before creating or changing more than one task at a time.";
@@ -24,7 +26,7 @@ const PROMPTS: [(&str, &str, &str); 7] = [
     ("plan_today", "Plan today", "Pick at most 5 tasks for today, then move them to doing once agreed"),
     ("end_of_day", "End of day", "What got done, what carries over, and save it as a report for tomorrow's stand-up"),
     ("weekly_review", "Weekly review", "Done, slipped and next for the week"),
-    ("report", "Daily or weekly report", "A daily or weekly report with charts, from the board's numbers"),
+    ("report", "Report", "A report for today, the week, the month or a range, with charts, from the board's numbers"),
     ("plan_sprint", "Sprint planning", "Propose a sprint: name, dates, goal and tasks, then start it once agreed"),
     ("sprint_review", "Sprint review", "How the sprint is going, and closing it"),
 ];
@@ -131,7 +133,16 @@ impl<'a> Session<'a> {
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": offered() }),
+            "tools/list" => {
+                let mut tools = offered();
+                // every other tool always answers with an object, which comes back as structuredContent too
+                if self.version >= STRUCTURED_FROM {
+                    for t in tools.as_array_mut().into_iter().flatten().filter(|t| !LIST_RESULTS.iter().any(|l| t["name"] == *l)) {
+                        t["outputSchema"] = json!({ "type": "object" });
+                    }
+                }
+                json!({ "tools": tools })
+            }
             "tools/call" => match self.call_tool(params) {
                 Ok(r) => r,
                 Err((code, message)) => return Some(error(id, code, message)),
@@ -314,7 +325,7 @@ fn offered() -> Value {
     tools().as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(offers)).cloned().collect()
 }
 
-pub const TOOLS: [&str; 19] = [
+pub const TOOLS: [&str; 21] = [
     "add_task",
     "move_task",
     "update_task",
@@ -334,6 +345,8 @@ pub const TOOLS: [&str; 19] = [
     "update_sprint",
     "start_timer",
     "stop_timer",
+    "remind",
+    "log_time",
 ];
 
 fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
@@ -454,6 +467,20 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         }
         "start_timer" => board::start_timer(db, &a.need("id")?, n)?,
         "stop_timer" => board::stop_timer(db, n)?,
+        "remind" => match (a.s("dismiss")?, a.flag("list")?.unwrap_or(false)) {
+            (Some(d), _) => board::dismiss_reminder(db, d.parse().map_err(|_| Error::invalid("dismiss is a reminder's number"))?, n)?,
+            (None, true) => json!(board::list_reminders(db, false)?),
+            (None, false) => board::add_reminder(db, &a.need("text")?, &a.need("when")?, a.s("task")?.as_deref(), n)?,
+        },
+        "log_time" => {
+            let (task, spent, at) = (a.s("id")?, a.s("spent")?, a.s("at")?);
+            let entry = match a.s("entry")? {
+                Some(e) => Some(e.trim_start_matches('#').parse().map_err(|_| Error::invalid("entry is a number from get_task's time_entries"))?),
+                None => None,
+            };
+            let l = board::TimeLog { task: task.as_deref(), entry, spent: spent.as_deref(), at: at.as_deref(), discard: a.flag("discard")?.unwrap_or(false) };
+            board::log_time(db, &l, n)?
+        }
         _ => return err(format!("unknown tool {name}")),
     })
 }
@@ -628,10 +655,10 @@ fn tools() -> Value {
         },
         {
             "name": "report",
-            "description": "The numbers for a daily or weekly report with charts: totals, tasks done on each of the last 14 days, workday streak, cycle time (doing → done), hours blocked, per-project counts, tasks sitting still in doing/review/blocked, and what carries over.",
+            "description": "The numbers for a report with charts: totals, the same totals for the period before (previous, with change), tasks done on each of the last 14 days, workday streak, cycle time (doing → done), hours blocked, per-project counts, tasks sitting still in doing/review/blocked, what carries over, and time tracked with untracked gaps.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "properties": {
-                "period": { "type": "string", "enum": ["today", "week"], "description": "Defaults to today" },
+                "period": text("today (the default), week (the last 7 days), month (the last 30), or a range of whole days like 2026-11-01..2026-11-30"),
             }},
         },
         {
@@ -684,8 +711,30 @@ fn tools() -> Value {
         },
         {
             "name": "stop_timer",
-            "description": "Stop the running timer; returns this session's time and the task's total.",
+            "description": "Stop the running timer; returns this session's time and the task's total. A timer counts at most timer_cap_hours (8 by default) at a stretch; past that the answer has capped, and log_time can fix it.",
             "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
+            "name": "remind",
+            "description": "Set a reminder (text and when, optionally on a task); it comes up at the first Claude Code session start once due, and stays listed until dismissed. Or list reminders (list: true), or dismiss one (dismiss: its number).",
+            "inputSchema": { "type": "object", "properties": {
+                "text": text("What to remind about, one line"),
+                "when": text(&format!("When. {DATES}")),
+                "task": text("A task it's about: #12"),
+                "list": { "type": "boolean", "description": "List reminders not dismissed" },
+                "dismiss": { "type": ["integer", "string"], "description": "A reminder's number, to dismiss it" },
+            }},
+        },
+        {
+            "name": "log_time",
+            "description": "Log time after the fact on a task (id + spent, ending now or starting at), or change or discard an entry (entry + spent, at or discard; get_task lists a task's time_entries with their entry numbers).",
+            "inputSchema": { "type": "object", "properties": {
+                "id": id,
+                "entry": { "type": ["integer", "string"], "description": "A time entry's number, from get_task" },
+                "spent": text("How long: 1h30, 45m, 2h"),
+                "at": text(&format!("When it started. {DATES}")),
+                "discard": { "type": "boolean", "description": "Delete the entry" },
+            }},
         },
     ]);
     // every tool says it takes nothing beyond its properties, and check_args holds it to that
@@ -960,8 +1009,21 @@ mod tests {
         let r = call(&mut s, "list_tasks");
         assert_eq!(r["structuredContent"], serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap());
         assert!(call(&mut s, "list_projects").get("structuredContent").is_none()); // a list isn't an object
+        // a tool that declares an outputSchema answers with structured content that fits it
+        let listed = s.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).unwrap()["result"]["tools"].clone();
+        for t in listed.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert_eq!(t.get("outputSchema").is_some(), !LIST_RESULTS.contains(&name), "{name}");
+        }
+        for name in ["get_task", "next_task", "facts", "report", "sprint", "stop_timer", "add_note", "list_notes"] {
+            let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": name, "arguments": {} } }).to_string()).unwrap()["result"]
+                .clone();
+            assert!(r["isError"] == true || r["structuredContent"].is_object(), "{name}: {r}");
+        }
         s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#);
         assert!(call(&mut s, "list_tasks").get("structuredContent").is_none());
+        let old = s.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).unwrap()["result"]["tools"].clone();
+        assert!(old.as_array().unwrap().iter().all(|t| t.get("outputSchema").is_none()));
     }
 
     #[test]

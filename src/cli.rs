@@ -35,6 +35,7 @@ pub fn usage() -> String {
   next [--project p] [--sprint id|current] [--limit n]   the task to work on next, by urgency, with why, and the n after it
   sync                         read your pull requests with gh (needs github = true in the config): opened → review,
                                merged → done, for the task each names (#12, or a branch like 12-fix-login)
+  issue <id>                   open a GitHub issue from a task in its project's repo, with gh (needs github = true)
                                (default 3); work waiting on an unfinished task isn't ready
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint reopen <id>
@@ -42,7 +43,11 @@ pub fn usage() -> String {
   sprint close <id|current> [--into id|current|new]   unfinished work moves on with --into ("new" starts the next
                                sprint, same length, named like "Sprint 13"); without it, it's listed to move by hand
   start <id>                   track time on a task (stops any running timer; inbox, backlog and todo move to doing)
-  stop                         stop the running timer
+  stop                         stop the running timer (it counts at most timer_cap_hours at a stretch)
+  log <id> <spent> [--at when] log time after the fact: 1h30, 45m; it ends now, or starts --at
+  remind <when> "<text>" [--task id]   a reminder; Claude Code shows it at the first session start once it's due
+  reminders [--all]            reminders not dismissed (--all: dismissed too) | dismiss <n>   done with a reminder
+  entry <n> [--spent d] [--at when] [--discard]   change or discard a time entry (show <id> lists them)
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
   notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]   notes, newest first
   project add <slug> [path] [--no-hook] [--replace]   (path defaults to the current folder; its repo's git commits feed the
@@ -50,7 +55,8 @@ pub fn usage() -> String {
                                "fixes #12" finishes it; tasks with no project never move. --replace moves a slug to a new folder)
   project list
   facts last_workday|today|week
-  report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
+  report [today|week|month|a..b]  numbers for a report (done per day, streak, cycle time, time blocked, what sits
+                               still, carry-overs), compared with the period before; a..b is 2026-11-01..2026-11-30
   export [--format json|csv|md] [--out file]   the whole board: json (everything, for import), csv (tasks), md (to read);
                                --out writes a new file instead of printing
   import <file.json> [--merge] [--force]   restore a json export into an empty board (ids kept); --merge adds it to a
@@ -60,14 +66,16 @@ pub fn usage() -> String {
                                and where each came from; `config path` prints the config file, `config init` writes a
                                commented one if there is none
 Titles, names, note text and paths with spaces go in quotes ("Fix the login") or after -- (add --due fri -- Fix the login).
-dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w (no time means end_of_day, 18:00)"##,
+dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo (no time means end_of_day, 18:00)"##,
         board::db_file().unwrap_or_else(|e| e.0),
         board::STATUSES.join(", ")
     )
 }
 
-const VALUES: [&str; 30] = [
+const VALUES: [&str; 32] = [
     "format",
+    "spent",
+    "at",
     "out",
     "project",
     "due",
@@ -98,7 +106,7 @@ const VALUES: [&str; 30] = [
     "limit",
     "offset",
 ];
-const FLAGS: [&str; 10] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge", "force"];
+const FLAGS: [&str; 11] = ["discard", "delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge", "force"];
 
 struct Args {
     /// words before `--`
@@ -187,6 +195,7 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("show", _) => s(1, (1, 1), false, &[]),
         ("next", _) => s(1, (0, 0), false, &["project", "sprint", "limit"]),
         ("sync", _) => s(1, (0, 0), false, &[]),
+        ("issue", _) => s(1, (1, 1), false, &[]),
         ("note", _) => s(1, (1, 1), true, &["kind", "task", "project"]),
         ("notes", _) => s(1, (0, 0), false, &["task", "project", "kind", "limit", "offset", "with-total"]),
         ("project", Some("add")) => s(2, (1, 2), false, &["no-hook", "replace"]),
@@ -199,6 +208,11 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("sprint", Some("reopen")) => s(2, (1, 1), false, &[]),
         ("start", _) => s(1, (1, 1), false, &[]),
         ("stop", _) => s(1, (0, 0), false, &[]),
+        ("log", _) => s(1, (2, 2), false, &["at"]),
+        ("remind", _) => s(1, (2, 2), false, &["task"]),
+        ("reminders", _) => s(1, (0, 0), false, &["all"]),
+        ("dismiss", _) => s(1, (1, 1), false, &[]),
+        ("entry", _) => s(1, (1, 1), false, &["spent", "at", "discard"]),
         ("facts", _) => s(1, (1, 1), false, &[]),
         ("report", _) => s(1, (0, 1), false, &[]),
         ("hook", _) => s(1, (0, 2), false, &[]),
@@ -396,6 +410,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             json(board::next_task(db, o("project"), o("sprint"), limit, now())?)
         }
         "sync" => json(crate::github::sync(db, None, now())?),
+        "issue" => json(crate::github::create_issue(db, need(arg(0), "task id")?, now())?),
         "note" => json(board::add_note(db, need(arg(0), "note text")?, o("kind"), o("task"), o("project"), now())?),
         "notes" => {
             let (limit, offset) = board::paging(o("limit"), o("offset"), board::PAGE)?;
@@ -417,6 +432,21 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         }
         "sprint reopen" => json(board::update_sprint(db, need(arg(0), "sprint id")?, &board::SprintPatch { reopen: true, ..Default::default() }, now())?),
         "start" => json(board::start_timer(db, need(arg(0), "task id")?, now())?),
+        "remind" => json(board::add_reminder(db, need(arg(1), "reminder text")?, need(arg(0), "when")?, o("task"), now())?),
+        "reminders" => json(board::list_reminders(db, o("all").is_some())?.into()),
+        "dismiss" => {
+            let id = need(arg(0), "reminder number")?.parse().map_err(|_| Error::invalid("a reminder is a number, from reminders"))?;
+            json(board::dismiss_reminder(db, id, now())?)
+        }
+        "log" => {
+            let l = board::TimeLog { task: arg(0), entry: None, spent: arg(1), at: o("at"), discard: false };
+            json(board::log_time(db, &l, now())?)
+        }
+        "entry" => {
+            let e = need(arg(0), "entry number")?.trim_start_matches('#').parse().map_err(|_| Error::invalid("an entry is a number, from show <task>"))?;
+            let l = board::TimeLog { task: None, entry: Some(e), spent: o("spent"), at: o("at"), discard: o("discard").is_some() };
+            json(board::log_time(db, &l, now())?)
+        }
         "stop" => json(board::stop_timer(db, now())?),
         "facts" => json(board::facts(db, need(arg(0), "period")?, now())?),
         "report" => json(board::report(db, arg(0).unwrap_or("today"), now())?),

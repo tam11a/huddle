@@ -125,11 +125,11 @@ fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option
 }
 
 // Append-only: never edit a shipped migration, add a new one.
-// Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
+// Migration 1 is the original schema (its test_cmd column is not used yet); migration 2
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
 // it came from and keeps the day of the month a monthly repeat falls on; migration 4 adds dependencies (a task blocked by
 // others until they are done); migration 5 adds acceptance criteria; migration 6 adds the inbox status.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -208,6 +208,10 @@ const MIGRATIONS: [&str; 6] = [
   UPDATE sqlite_schema SET sql = replace(sql, 'CHECK (status IN (''backlog'',', 'CHECK (status IN (''inbox'',''backlog'',')
     WHERE type = 'table' AND name = 'tasks';
   PRAGMA writable_schema = OFF;
+",
+    // a task's own events (its history, cycle time, when it joined a sprint) are read per task
+    "
+  CREATE INDEX events_task ON events(task_id, type);
 ",
 ];
 
@@ -1211,7 +1215,7 @@ pub fn update_task(db: &Connection, r: &str, p: &Patch, now: i64) -> Result<Task
         let finished = changes.get("to").is_some_and(|t| t == "done");
         if finished || p.delete {
             // time stops when the work does
-            db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE task_id = ?1 AND ended_at IS NULL", params![id, now])?;
+            stop_timer_on(db, id, now)?;
         }
         changes.insert("fields".into(), fields.clone().into());
         // the sprint a task joins (or null when it leaves), so a burndown can draw scope from the day it was added
@@ -1491,6 +1495,68 @@ pub fn add_note(db: &Connection, content: &str, kind: Option<&str>, task: Option
     })
 }
 
+// ---------- reminders ----------
+
+/// A reminder at a time, alone or on a task. Claude Code shows it at the next session start once it's due.
+pub fn add_reminder(db: &Connection, text: &str, when: &str, task: Option<&str>, now: i64) -> Result<Value> {
+    let text = text.trim();
+    if text.is_empty() || text.contains('\n') {
+        return err("a reminder is one line of text");
+    }
+    let due = parse_when(when, now)?;
+    tx(db, || {
+        let task = task.filter(|t| !t.trim().is_empty()).map(parse_id).transpose()?;
+        if let Some(id) = task {
+            get_row(db, id)?;
+        }
+        db.execute("INSERT INTO reminders (text, due_at, task_id) VALUES (?1, ?2, ?3)", params![text, due, task])?;
+        let id = db.last_insert_rowid();
+        log_event(db, "reminder.add", task, json!({ "reminder": id }), now)?;
+        reminder(db, id)
+    })
+}
+
+fn reminder(db: &Connection, id: i64) -> Result<Value> {
+    Ok(db.query_row("SELECT id, text, due_at, task_id, status FROM reminders WHERE id = ?1", [id], |r| {
+        let due: i64 = r.get(2)?;
+        Ok(json!({ "id": r.get::<_, i64>(0)?, "text": r.get::<_, String>(1)?, "due": fmt_when(due), "due_iso": iso_local(due),
+            "task": r.get::<_, Option<i64>>(3)?.map(fmt_id), "status": r.get::<_, String>(4)? }))
+    })?)
+}
+
+/// Reminders not dismissed, soonest first: pending ones, and those already shown (fired); with `all`, dismissed too.
+pub fn list_reminders(db: &Connection, all: bool) -> Result<Vec<Value>> {
+    let ids: Vec<i64> = db
+        .prepare(&format!("SELECT id FROM reminders {} ORDER BY due_at, id", if all { "" } else { "WHERE status != 'dismissed'" }))?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ids.into_iter().map(|id| reminder(db, id)).collect()
+}
+
+pub fn dismiss_reminder(db: &Connection, id: i64, now: i64) -> Result<Value> {
+    tx(db, || {
+        if db.execute("UPDATE reminders SET status = 'dismissed' WHERE id = ?1", [id])? == 0 {
+            return err(format!("there's no reminder {id}"));
+        }
+        log_event(db, "reminder.dismiss", None, json!({ "reminder": id }), now)?;
+        reminder(db, id)
+    })
+}
+
+/// Pending reminders now due, marked as shown (fired) so each comes up once.
+pub fn fire_reminders(db: &Connection, now: i64) -> Result<Vec<Value>> {
+    tx(db, || {
+        let ids: Vec<i64> = db
+            .prepare("SELECT id FROM reminders WHERE status = 'pending' AND due_at <= ?1 ORDER BY due_at, id")?
+            .query_map([now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in &ids {
+            db.execute("UPDATE reminders SET status = 'fired', fired_at = ?2 WHERE id = ?1", params![id, now])?;
+        }
+        ids.into_iter().map(|id| reminder(db, id)).collect()
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Note {
     pub id: i64,
@@ -1568,17 +1634,17 @@ pub fn task_detail(db: &Connection, r: &str, now: i64) -> Result<Value> {
     let id = t.id.to_string();
     let subtasks = list_tasks(db, &Filter { parent: Some(&id), status: Some("all"), limit: Some(-1), ..Default::default() }, now)?;
     let notes = list_notes(db, &NoteFilter { task: Some(&id), limit: Some(MAX_PAGE), ..Default::default() })?;
-    let entries: Vec<(i64, Option<i64>)> = db
-        .prepare("SELECT started_at, ended_at FROM time_entries WHERE task_id = ?1 ORDER BY started_at DESC LIMIT 50")?
-        .query_map([t.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let entries: Vec<(i64, i64, Option<i64>)> = db
+        .prepare("SELECT id, started_at, ended_at FROM time_entries WHERE task_id = ?1 ORDER BY started_at DESC LIMIT 50")?
+        .query_map([t.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let at = |ms: i64| (fmt_when(ms), iso_local(ms));
     Ok(json!({
         "task": t.view(),
         "subtasks": subtasks.iter().map(Task::brief).collect::<Value>(),
         "notes": notes.items.iter().map(Note::view).collect::<Value>(),
-        "time_entries": entries.iter().map(|&(start, end)| {
-            let mut e = json!({ "started": at(start).0, "started_iso": at(start).1, "time": fmt_minutes(end.unwrap_or(now).max(start) - start) });
+        "time_entries": entries.iter().map(|&(entry, start, end)| {
+            let mut e = json!({ "entry": entry, "started": at(start).0, "started_iso": at(start).1, "time": fmt_minutes(end.unwrap_or(now).max(start) - start) });
             match end {
                 Some(end) => { e["ended"] = at(end).0.into(); e["ended_iso"] = at(end).1.into(); }
                 None => e["running"] = true.into(),
@@ -1898,6 +1964,7 @@ pub fn board_summary(db: &Connection, now: i64) -> Result<Value> {
         "next": next_task(db, None, None, 1, now)?["next"],
         "sprints": live_sprints(db, now)?,
         "timer": timer,
+        "reminders": list_reminders(db, false)?,
     }))
 }
 
@@ -1927,15 +1994,99 @@ pub fn start_timer(db: &Connection, r: &str, now: i64) -> Result<Value> {
 pub fn stop_timer(db: &Connection, now: i64) -> Result<Value> {
     tx(db, || {
         let Some((_, task, started)) = running_timer(db)? else { return err("no timer is running") };
-        db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?1) WHERE ended_at IS NULL", [now])?;
+        db.execute(&format!("UPDATE time_entries SET ended_at = {END} WHERE ended_at IS NULL"), [now, cap()])?;
         let t = get_row(db, task)?;
-        Ok(json!({ "id": fmt_id(task), "title": t.title, "this_time": fmt_minutes(now - started), "time_spent": fmt_minutes(t.spent) }))
+        let mut out = json!({ "id": fmt_id(task), "title": t.title, "this_time": fmt_minutes((now - started).min(cap())), "time_spent": fmt_minutes(t.spent) });
+        if now - started > cap() {
+            out["capped"] =
+                format!("the timer ran {}, so it counts {} (timer_cap_hours); fix it with log_time if you worked longer", fmt_minutes(now - started), fmt_minutes(cap()))
+                    .into();
+        }
+        Ok(out)
     })
 }
 
 /// Stops the timer on one task, if one is running there; other tasks' timers keep going.
 pub fn stop_timer_on(db: &Connection, task: i64, now: i64) -> Result<bool> {
-    Ok(db.execute("UPDATE time_entries SET ended_at = MAX(started_at, ?2) WHERE task_id = ?1 AND ended_at IS NULL", params![task, now])? > 0)
+    Ok(db.execute(&format!("UPDATE time_entries SET ended_at = {END} WHERE task_id = ?3 AND ended_at IS NULL"), params![now, cap(), task])? > 0)
+}
+
+/// Where a stopped timer ends: now (?1), but no more than the cap (?2) after it started, and never before it started.
+const END: &str = "MAX(started_at, MIN(?1, started_at + ?2))";
+
+/// The longest a timer counts at a stretch, from `timer_cap_hours`.
+fn cap() -> i64 {
+    crate::config::get().timer_cap_hours * 3_600_000
+}
+
+/// "1h30", "1h 30m", "90m", "2h" or "45" (minutes) → milliseconds; from a minute up to a day.
+pub fn parse_span(s: &str) -> Result<i64> {
+    let t = s.trim().to_lowercase().replace(' ', "");
+    let (h, m) = match t.split_once('h') {
+        Some((h, m)) => (h, m.trim_end_matches('m')),
+        None => ("0", t.trim_end_matches('m')),
+    };
+    let num = |x: &str| if x.is_empty() { Some(0) } else { x.parse::<i64>().ok() };
+    match (num(h), num(m)) {
+        (Some(h), Some(m)) if (1..=24 * 60).contains(&(h * 60 + m)) && !t.is_empty() => Ok((h * 60 + m) * 60_000),
+        _ => err(format!("\"{s}\" isn't a length of time from a minute to a day; try 1h30, 45m or 2h")),
+    }
+}
+
+/// Time logged after the fact, or a fix to an entry. A new entry (`task`) gets `spent`, ending now or starting `at`.
+/// An existing one (`entry`, its number from `get_task`) can get a new length, a new start, or be discarded.
+pub struct TimeLog<'a> {
+    pub task: Option<&'a str>,
+    pub entry: Option<i64>,
+    pub spent: Option<&'a str>,
+    pub at: Option<&'a str>,
+    pub discard: bool,
+}
+
+pub fn log_time(db: &Connection, l: &TimeLog, now: i64) -> Result<Value> {
+    let spent = l.spent.map(parse_span).transpose()?;
+    let at = l.at.filter(|a| !a.trim().is_empty()).map(|a| parse_when(a, now)).transpose()?;
+    tx(db, || {
+        let (task, kind) = match (l.task, l.entry) {
+            (Some(r), None) => {
+                let id = parse_id(r)?;
+                if get_row(db, id)?.deleted_at.is_some() {
+                    return err(format!("{} is deleted", fmt_id(id)));
+                }
+                let Some(spent) = spent else { return err("how long? give spent, like 1h30") };
+                let start = at.unwrap_or(now - spent);
+                if start + spent > now {
+                    return err("time can't be logged in the future");
+                }
+                db.execute("INSERT INTO time_entries (task_id, started_at, ended_at) VALUES (?1, ?2, ?3)", params![id, start, start + spent])?;
+                (id, "time.log")
+            }
+            (None, Some(e)) => {
+                let row: Option<(i64, i64, Option<i64>)> =
+                    db.query_row("SELECT task_id, started_at, ended_at FROM time_entries WHERE id = ?1", [e], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+                let Some((id, start, end)) = row else { return err(format!("there's no time entry {e}; get_task lists a task's entries")) };
+                if l.discard {
+                    db.execute("DELETE FROM time_entries WHERE id = ?1", [e])?;
+                    (id, "time.discard")
+                } else {
+                    if end.is_none() && spent.is_some() {
+                        return err("that timer is still running; stop it first, then change its length");
+                    }
+                    let start2 = at.unwrap_or(start);
+                    let end2 = end.map(|end| start2 + spent.unwrap_or(end - start));
+                    if start2 > now || end2.is_some_and(|e| e > now) {
+                        return err("time can't be logged in the future");
+                    }
+                    db.execute("UPDATE time_entries SET started_at = ?2, ended_at = ?3 WHERE id = ?1", params![e, start2, end2])?;
+                    (id, "time.edit")
+                }
+            }
+            _ => return err("give a task (to log new time) or an entry (to change or discard it), not both"),
+        };
+        log_event(db, kind, Some(task), json!({ "entry": l.entry, "spent": l.spent, "at": l.at }), now)?;
+        let t = get_row(db, task)?;
+        Ok(json!({ "id": fmt_id(task), "title": t.title, "time_spent": fmt_minutes(t.spent) }))
+    })
 }
 
 /// (entry, task, started_at) of the running timer.
@@ -1958,9 +2109,29 @@ fn time_in(db: &Connection, from: i64, to: i64) -> Result<Value> {
         .query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let total: i64 = rows.iter().map(|r| r.3).sum();
+    // untracked stretches of half an hour or more between tracked ones on the same day
+    let spans: Vec<(i64, i64)> = db
+        .prepare(
+            "SELECT MAX(e.started_at, ?1), MIN(COALESCE(e.ended_at, ?2), ?2) FROM time_entries e JOIN tasks t ON t.id = e.task_id
+             WHERE t.deleted_at IS NULL AND e.started_at < ?2 AND COALESCE(e.ended_at, ?2) > ?1 ORDER BY e.started_at",
+        )?
+        .query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut gaps = vec![];
+    let mut last_end: Option<i64> = None;
+    for (start, end) in spans {
+        if let Some(prev) = last_end
+            && start - prev >= 30 * 60_000
+            && start_of_day(prev) == start_of_day(start)
+        {
+            gaps.push(json!({ "from": fmt_when(prev), "to": fmt_when(start), "untracked": fmt_minutes(start - prev) }));
+        }
+        last_end = Some(last_end.map_or(end, |p| p.max(end)));
+    }
     Ok(json!({
         "total": fmt_minutes(total),
         "minutes": total / 60_000,
+        "gaps": gaps,
         "tasks": rows.iter().take(8).map(|(id, title, project, ms)| json!({ "id": fmt_id(*id), "title": title, "project": project, "time": fmt_minutes(*ms) })).collect::<Value>(),
     }))
 }
@@ -2033,11 +2204,25 @@ fn median(mut xs: Vec<f64>) -> Option<f64> {
 /// The numbers behind a daily or weekly report: throughput, streak, cycle time, time blocked, what's sitting still and what carries over.
 pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let today = start_of_day(now);
-    let from = match period {
-        "today" => today,
-        "week" => add_days(today, -6),
-        _ => return err("period must be today or week"),
+    // [from, to): today, the last 7 or 30 days, or a range of whole days like 2026-11-01..2026-11-30
+    let (from, to) = match period {
+        "today" => (today, now),
+        "week" => (add_days(today, -6), now),
+        "month" => (add_days(today, -29), now),
+        _ => match period.split_once("..") {
+            Some((a, b)) => {
+                let from = start_of_day(parse_when(a.trim(), now)?);
+                let to = next_day(start_of_day(parse_when(b.trim(), now)?)).min(now);
+                if to <= from {
+                    return err("a range runs forward and starts before now: 2026-11-01..2026-11-30");
+                }
+                (from, to)
+            }
+            None => return err("period must be today, week, month or a range like 2026-11-01..2026-11-30"),
+        },
     };
+    // the period before, of the same length, to compare with
+    let before = (from - (to - from), from);
     let days = crate::time::last_days(14, now);
     let per_day = done_per_day(db, 14, now)?;
     let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?; // every open task, not a page
@@ -2053,7 +2238,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
              (e.type = 'task.add' AND json_extract(e.payload, '$.status') = 'doing'))) AS started
          FROM tasks t WHERE t.deleted_at IS NULL AND t.done_at >= ?1 AND t.done_at < ?2) WHERE started IS NOT NULL",
         )?
-        .query_map([from, now], |r| r.get::<_, i64>(0))?
+        .query_map([from, to], |r| r.get::<_, i64>(0))?
         .map(|d| d.map(|d| hours(d.max(0))))
         .collect::<rusqlite::Result<_>>()?;
 
@@ -2061,7 +2246,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let mut since = std::collections::HashMap::new();
     let (mut blocked_ms, mut blocked_tasks) = (0, std::collections::HashSet::new());
     let mut clip = |task: i64, a: i64, b: i64| {
-        let ms = b.min(now) - a.max(from);
+        let ms = b.min(to) - a.max(from);
         if ms > 0 {
             blocked_ms += ms;
             blocked_tasks.insert(task);
@@ -2071,7 +2256,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "SELECT e.task_id, e.created_at, e.type, e.payload FROM events e JOIN tasks t ON t.id = e.task_id
         WHERE t.deleted_at IS NULL AND e.type IN ('task.add', 'task.status') AND e.created_at < ?1 ORDER BY e.created_at, e.id",
     )?;
-    for row in q.query_map([now], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
+    for row in q.query_map([to], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
         let (task, at, kind, payload) = row?;
         let p: Value = serde_json::from_str(&payload).unwrap_or_default();
         let to = if kind == "task.add" { &p["status"] } else { &p["to"] };
@@ -2085,7 +2270,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         }
     }
     for (task, start) in since {
-        clip(task, start, now);
+        clip(task, start, to);
     }
 
     // tasks sitting in doing, review or blocked, by how long since their last move
@@ -2099,14 +2284,24 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     aging.sort_by(|a, b| b.3.total_cmp(&a.3));
 
     let tomorrow = next_day(today);
-    let done_in =
-        |a: i64| -> Result<i64> { Ok(db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND done_at >= ?1 AND done_at < ?2", [a, now], |r| r.get(0))?) };
+    let count = |col: &str, (a, b): (i64, i64)| -> Result<i64> {
+        Ok(db.query_row(&format!("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND {col} >= ?1 AND {col} < ?2"), [a, b], |r| r.get(0))?)
+    };
+    let minutes = |w: (i64, i64)| -> Result<i64> { Ok(time_in(db, w.0, w.1)?["minutes"].as_i64().unwrap_or(0)) };
+    let (done, added, tracked) = (count("done_at", (from, to))?, count("created_at", (from, to))?, minutes((from, to))?);
+    let (done0, added0, tracked0) = (count("done_at", before)?, count("created_at", before)?, minutes(before)?);
+    let label = if from == today { fmt_day(from) } else { format!("{} – {}", fmt_day(from), fmt_day(to - 1)) };
     Ok(json!({
         "period": period,
-        "window": { "from": iso_local(from), "to": iso_local(now), "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) } },
+        "window": { "from": iso_local(from), "to": iso_local(to), "label": label },
+        "previous": {
+            "window": { "from": iso_local(before.0), "to": iso_local(before.1), "label": format!("{} – {}", fmt_day(before.0), fmt_day(before.1 - 1)) },
+            "done": done0, "added": added0, "minutes_tracked": tracked0,
+            "change": { "done": done - done0, "added": added - added0, "minutes_tracked": tracked - tracked0 },
+        },
         "totals": {
-            "done": done_in(from)?,
-            "added": db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND created_at >= ?1 AND created_at < ?2", [from, now], |r| r.get::<_, i64>(0))?,
+            "done": done,
+            "added": added,
             "open": open.len(),
             "doing": open.iter().filter(|t| t.status == "doing").count(),
             "blocked": open.iter().filter(|t| t.status == "blocked").count(),
@@ -2119,7 +2314,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "projects": project_stats(db, from)?.into_iter().map(|p| json!({ "project": p.slug, "open": p.open, "done": p.done })).collect::<Value>(),
         "sitting_still": aging.iter().take(8).map(|(id, title, status, days)| json!({ "id": fmt_id(*id), "title": title, "status": status, "days": round(*days) })).collect::<Value>(),
         "carry_over": open.iter().filter(|t| matches!(t.status.as_str(), "doing" | "review") || t.due_at.is_some_and(|d| d < tomorrow)).map(Task::brief).collect::<Value>(),
-        "time": time_in(db, from, now)?,
+        "time": time_in(db, from, to)?,
         "sprints": live_sprints(db, now)?,
     }))
 }
@@ -3137,6 +3332,96 @@ mod tests {
         assert_eq!((r["time"]["total"].as_str(), r["time"]["tasks"][0]["title"].as_str()), (Some("2h30"), Some("Write docs")));
         update_task(&db, "1", &Patch { status: Some("done"), ..Default::default() }, t0 + 5 * h).unwrap();
         assert!(start_timer(&db, "1", t0 + 6 * h).is_err());
+    }
+
+    #[test]
+    fn time_can_be_logged_fixed_discarded_and_a_forgotten_timer_is_capped() {
+        let db = db();
+        let (t0, h) = (at("2026-10-28T09:00"), 3_600_000);
+        add(&db, "Write docs", None, None, t0);
+        assert_eq!(parse_span("1h30").unwrap(), 90 * 60_000);
+        assert_eq!(parse_span("45").unwrap(), parse_span("45m").unwrap());
+        for bad in ["", "0", "25h", "1x", "h"] {
+            assert!(parse_span(bad).is_err(), "{bad}");
+        }
+        // 9:00-10:30 logged after the fact, then a timer from 11:30 left running all night
+        let log = |task, entry, spent, at, discard| log_time(&db, &TimeLog { task, entry, spent, at, discard }, t0 + 30 * h);
+        log(Some("1"), None, Some("1h30"), Some("2026-10-28T09:00"), false).unwrap();
+        assert!(log(Some("1"), None, Some("2h"), Some("2026-10-30T09:00"), false).unwrap_err().0.contains("future"));
+        assert!(log(Some("1"), Some(1), Some("1h"), None, false).unwrap_err().0.contains("not both"));
+        start_timer(&db, "1", t0 + 2 * h + h / 2).unwrap();
+        let stopped = stop_timer(&db, t0 + 24 * h).unwrap();
+        assert_eq!(stopped["this_time"], "8h00");
+        assert!(stopped["capped"].as_str().unwrap().contains("timer_cap_hours"));
+        let r = report(&db, "today", t0 + 14 * h).unwrap();
+        assert_eq!(r["time"]["gaps"], json!([{ "from": "Wed 28 Oct, 10:30", "to": "Wed 28 Oct, 11:30", "untracked": "1h00" }]));
+        // the capped entry fixed to 3h, the logged one discarded
+        let entries = task_detail(&db, "1", t0 + 30 * h).unwrap()["time_entries"].clone();
+        assert_eq!(entries[0]["entry"], 2);
+        assert_eq!(log(None, Some(2), Some("3h"), None, false).unwrap()["time_spent"], "4h30");
+        assert_eq!(log(None, Some(1), None, None, true).unwrap()["time_spent"], "3h00");
+        assert!(log(None, Some(9), None, None, true).unwrap_err().0.contains("no time entry 9"));
+    }
+
+    #[test]
+    fn a_range_or_month_report_compares_with_the_period_before() {
+        let db = db();
+        let h = 3_600_000;
+        // two done in the first week of November, three in the second
+        for (i, day) in ["2026-11-02", "2026-11-03", "2026-11-09", "2026-11-10", "2026-11-11"].iter().enumerate() {
+            let t = at(&format!("{day}T10:00"));
+            add(&db, &format!("Task {i}"), None, None, t);
+            update_task(&db, &(i + 1).to_string(), &Patch { status: Some("done"), ..Default::default() }, t + h).unwrap();
+        }
+        let now = at("2026-12-01T09:00");
+        let r = report(&db, "2026-11-09..2026-11-15", now).unwrap();
+        assert_eq!((r["totals"]["done"].as_i64(), r["window"]["label"].as_str()), (Some(3), Some("Mon 9 Nov – Sun 15 Nov")));
+        assert_eq!(r["previous"]["window"]["label"], "Mon 2 Nov – Sun 8 Nov");
+        assert_eq!((r["previous"]["done"].as_i64(), r["previous"]["change"]["done"].as_i64()), (Some(2), Some(1)));
+        assert_eq!(report(&db, "month", now).unwrap()["totals"]["done"], 5); // the last 30 days: 2 Nov to 1 Dec
+        assert!(report(&db, "2026-11-15..2026-11-09", now).unwrap_err().0.contains("runs forward"));
+        assert!(report(&db, "2026-12-05..2026-12-09", now).is_err()); // all in the future
+    }
+
+    /// NFR-PERF-1 and NFR-PERF-3: the slowest calls on a 1,000-task board, and search on 5,000, each under 200 ms.
+    /// Run in release: cargo test --release -- --ignored speed
+    #[test]
+    #[ignore]
+    fn speed_on_a_big_board() {
+        let db = db();
+        let (t0, h) = (at("2026-10-01T09:00"), 3_600_000);
+        add_project(&db, "web", "/nowhere", false).unwrap();
+        add_sprint(&db, "Sprint 1", None, Some("2026-10-01"), Some("+60d"), None, t0).unwrap();
+        let fill = |from: usize, to: usize| {
+            for i in from..to {
+                let at = t0 + i as i64 * h / 10;
+                let nt = NewTask { title: &format!("Task {i} about checkout"), project: Some("web"), sprint: Some("1"), points: Some("3"), ..Default::default() };
+                add_task(&db, &nt, at).unwrap();
+                let to = ["doing", "review", "done", "blocked", "todo"][i % 5];
+                let p = Patch { status: Some(to), blocked_reason: (to == "blocked").then_some("waiting"), ..Default::default() };
+                update_task(&db, &(i + 1).to_string(), &p, at + h).unwrap();
+            }
+        };
+        fill(0, 1000);
+        let now = t0 + 200 * h;
+        let none = CommitLog::default();
+        let time = |what: &str, f: &dyn Fn()| {
+            let start = Instant::now();
+            f();
+            let ms = start.elapsed().as_millis();
+            println!("{what}: {ms} ms");
+            assert!(ms < 200, "{what} took {ms} ms");
+        };
+        time("list_tasks (all open)", &|| drop(list_tasks(&db, &Filter { limit: Some(-1), ..Default::default() }, now).unwrap()));
+        time("facts week", &|| drop(facts_from(&db, "week", now, &none).unwrap()));
+        time("report month", &|| drop(report(&db, "month", now).unwrap()));
+        time("next_task", &|| drop(next_task(&db, None, None, 10, now).unwrap()));
+        time("sprint", &|| drop(sprint_detail(&db, "1", now).unwrap()));
+        time("board summary", &|| drop(board_summary(&db, now).unwrap()));
+        time("terminal board", &|| drop(crate::tui::load(&db, now, true).unwrap()));
+        fill(1000, 5000);
+        time("search on 5,000", &|| drop(list_tasks(&db, &Filter { status: Some("all"), query: Some("checkout"), limit: Some(-1), ..Default::default() }, now).unwrap()));
+        time("terminal board on 5,000", &|| drop(crate::tui::load(&db, now, true).unwrap()));
     }
 
     #[test]

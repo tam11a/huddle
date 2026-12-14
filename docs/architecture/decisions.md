@@ -62,7 +62,7 @@ Part of the [huddle documentation](../README.md).
 
 ## ADR-6: Freeze the first schema
 
-**Decision.** Migration 1 never changes, including its `reminders` table and `test_cmd` column, which nothing uses yet. Ids with a letter prefix (`O-12`) are accepted, and event payloads keep one shape.
+**Decision.** Migration 1 never changes, including its `test_cmd` column, which nothing uses yet (its `reminders` table is used since 1.0). Ids with a letter prefix (`O-12`) are accepted, and event payloads keep one shape.
 
 **Why.** Boards made by any earlier version open and upgrade in place.
 
@@ -110,7 +110,7 @@ Part of the [huddle documentation](../README.md).
 
 ## ADR-12: One config file, read by every entry point
 
-**Decision.** Settings live in one TOML file: `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `~/.config/huddle/config.toml`. `main.rs` reads it before anything else, so the CLI, the MCP server, both hooks and the terminal board see the same values. It holds `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done`, `mcp_tools` and `github`. `SCRUM_DB` still wins over `db`. A missing file means the defaults; a mistake (an unknown key, a bad value, a table) stops every command with the file and line, except `huddle config path` and `huddle config init`. The file is read by a small parser in `src/config.rs` that takes flat `key = value` lines only.
+**Decision.** Settings live in one TOML file: `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `~/.config/huddle/config.toml`. `main.rs` reads it before anything else, so the CLI, the MCP server, both hooks and the terminal board see the same values. It holds `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done`, `mcp_tools`, `timer_cap_hours` and `github`. `SCRUM_DB` still wins over `db`. A missing file means the defaults; a mistake (an unknown key, a bad value, a table) stops every command with the file and line, except `huddle config path` and `huddle config init`. The file is read by a small parser in `src/config.rs` that takes flat `key = value` lines only.
 
 **Why.** Claude Code passes its `env` settings to the MCP server and the session hook, but not to the git post-commit hook or to a `huddle` typed in a terminal, so `SCRUM_DB` set there split the board in two (NFR-PRIV-3). A file every process reads has no such gap. Rejecting unknown keys catches typos such as `focus_minuts` instead of silently ignoring them. A hand-written parser adds no dependency (the `toml` crate would bring serde and several parser crates for seven flat keys).
 

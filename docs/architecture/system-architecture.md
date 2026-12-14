@@ -38,7 +38,7 @@ flowchart LR
 | git | `huddle hook commit` after each commit | Move tasks named in commit messages |
 | huddle → git | `git log`, `git config`, `git rev-parse` | Read the user's commits for stand-ups; find repo roots |
 
-| huddle → gh | `gh api user`, `gh pr list` | Only with `github = true`: read your pull requests to move tasks and list them in stand-ups |
+| huddle → gh | `gh api user`, `gh pr list`, `gh issue create` | Only with `github = true`: read your pull requests to move tasks and list them in stand-ups; open an issue from a task when you run `huddle issue` |
 
 Nothing in huddle opens a network connection itself. The other processes it starts are `git`, and `gh` when the config turns GitHub on.
 

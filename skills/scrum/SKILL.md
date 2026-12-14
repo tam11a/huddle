@@ -19,9 +19,12 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 | `list_notes` | `notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]` | Notes, newest first |
 | `add_project` / `list_projects` | `project add <slug> [path] [--no-hook] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
 | `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, pull requests opened, merged and reviewed (with `github = true`), the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing), and `warnings` when commits may be missing (say so) |
-| `report` | `report [today\|week]` | The numbers for a report: done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
+| `report` | `report [today\|week\|month\|2026-11-01..2026-11-30]` | The numbers for a report, with `previous` (the same totals for the period before, and the change): done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
 | `add_sprint` / `list_sprints` / `sprint` / `update_sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint edit <id> [--name n] [--goal text] [--start d] [--end d]`, `sprint reopen <id>`, `sprint close <id\|current> [--into id\|current\|new]` | Time-boxed sprints with a goal; `sprint` gives progress, scope `planned` and `added`, `capacity` from past sprints and a burndown; closing with `into` moves unfinished work on (`new` starts the next sprint) |
-| `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time |
+| `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time, and counts at most `timer_cap_hours` (8) at a stretch |
+| `remind` | `remind <when> "<text>" [--task id]`, `reminders [--all]`, `dismiss <n>` | A reminder at a time, alone or on a task; it comes up at the first session start once due (the summary says "reminders due"). List with `list`, finish with `dismiss` |
+| — | `issue <id>` | Open a GitHub issue from a task (needs `github = true`); it writes to GitHub, so run it only when the user asks for that task |
+| `log_time` | `log <id> <spent> [--at when]`, `entry <n> [--spent d] [--at when] [--discard]` | Log time after the fact ("I spent 2h on #12 this morning"), or fix or discard an entry (`get_task` lists `time_entries` with each `entry` number) |
 
 **The inbox** is for quick capture: when the user mentions something to look at later, without saying when, add it with status `inbox` rather than guessing a priority or due date. It's cleared during "plan today". `next_task` skips it.
 
@@ -48,7 +51,9 @@ Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T
 - If the user wants to see the whole board, tell them to run `huddle` with no arguments in their terminal.
 - Settings (which board file, work week, end of day, focus length, theme) live in one config file: `huddle config` shows them and where each came from, `huddle config init` writes a commented one. To use another board, set `db` there rather than only `SCRUM_DB` in Claude Code's settings, which the git hook and the terminal don't see.
 - To move or save the board, use the command line (there is no MCP tool for it): `huddle export` (`--format json|csv|md`, `--out file`) writes the whole board, `huddle import file.json` restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids; merging the same export again is refused unless `--force`, since it would add every task twice), and `huddle backup` (`--out file`) copies the board file safely while it is in use. Ask before importing.
-- When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first).
+- When the session summary lists "reminders due", tell the user each one in a line at your first reply, and offer to dismiss it (`remind` with `dismiss`) once it's handled.
+- "Remind me to …" sets a `remind`er: text, when, and the task if it's about one. For a stand-up at a set time each workday, use Claude Code's scheduled tasks (`/schedule`, or the scheduled-tasks tool) to run the `standup` prompt, not a reminder.
+- When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first). If `stop_timer` answers with `capped`, say so and ask how long they really worked; fix it with `log_time` and the entry. Time they mention after the fact goes in with `log_time`.
 
 ## Rituals
 
@@ -92,10 +97,10 @@ Use the matching one when the user asks for it. Anything the user adds after the
 2. At most 15 lines: **Done** (grouped by project), **Slipped** (overdue, and anything that sat in doing all week), **Next week** (top 5 open tasks by due date and priority).
 3. Offer to save it as a report. Save only on yes.
 
-### Daily or weekly report ("report", "daily report", "how did my week go")
+### Report ("report", "daily report", "how did my week go", "how was November")
 
-1. Get `report` for `today` (or `week`), and `facts` for the same period.
-2. If you can publish a page here (an Artifact tool), make it a one-page report with real charts: tasks done per day (bars), the totals as stat tiles (done, streak, cycle time, hours blocked, open and overdue), done and open per project, what's sitting still, and what carries over. Use only the numbers from `report` and `facts`.
+1. Get `report` for `today`, `week`, `month` or a range like `2026-11-01..2026-11-30`, and `facts` for `today` or `week` when the period is one of those.
+2. If you can publish a page here (an Artifact tool), make it a one-page report with real charts: tasks done per day (bars), the totals as stat tiles (done, streak, cycle time, hours blocked, open and overdue), each with its change from `previous`, done and open per project, what's sitting still, and what carries over. Use only the numbers from `report` and `facts`.
 3. Otherwise, write it as markdown: the totals in one line, a bar chart of done per day drawn with `█`, then sitting still and carry-overs as short lists.
 4. Tell the user they can press `r` in the `huddle` board for the same report in the terminal.
 

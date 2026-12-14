@@ -42,7 +42,7 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
 | TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes, also when made with a delete or restore). A failed `COMMIT` rolls back | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
-| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`), `github` (true lets huddle run `gh`; false by default). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
+| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`), `timer_cap_hours` (1 to 24, default 8), `github` (true lets huddle run `gh`; false by default). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
 
 ## CLI contract
 
@@ -78,7 +78,13 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `sprint reopen <id>` | — | sprint detail |
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
 | `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
-| `report [period]` | `today` (default), `week` | report object |
+| `report [period]` | `today` (default), `week`, `month`, or a range `2026-11-01..2026-11-30` | report object, with `previous` (the period before and the change) |
+| `remind <when> "<text>"` | `--task` | reminder `{id, text, due, due_iso, task, status}` |
+| `reminders` | `--all` | reminder[] |
+| `dismiss <n>` | — | reminder |
+| `log <id> <spent>` | `--at` | `{id, title, time_spent}` |
+| `entry <n>` | `--spent --at --discard` | `{id, title, time_spent}` |
+| `issue <id>` | — | `{id, title, issue}` (the issue's URL); refused unless `github = true` and the task has a project |
 | `sync` | — | `{moved, pull_requests, warnings}`; refused unless `github = true` |
 | `hook <commit\|session\|claude-task\|stop>` | `session [startup\|resume\|…]`, `claude-task created\|completed` | plain text; `stop` prints `{"decision":"block","reason"}` or nothing. Claude Code's hooks read its JSON on stdin (`session_id`, `task_subject`, `task_description`, `stop_hook_active`); `session` records a `session.start` event and `stop` a `session.remind` one |
 | `mcp` | — (any argument is an error) | runs the MCP server |
@@ -131,7 +137,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | TR-MCP-4 | A tool result is `{"content":[{"type":"text","text":"<JSON>"}]}`. Bad input (a wrong id, date, status or argument type) sets `isError: true` with the message as text, so Claude can fix it; a board failure (the database) is JSON-RPC error −32603 | Done |
 | TR-MCP-5 | Arguments given as numbers are accepted as text; booleans also as `"true"`/`"false"`; any other wrong type is a tool error. `tags` and `blocked_by` may be an array or a comma-separated string; an item can't contain a comma, and a comma in an array item, or an item that isn't a string (or, in `blocked_by`, a number), is an error. Every `inputSchema` sets `additionalProperties: false`, and an argument the schema doesn't list is a tool error (`invalid params: <tool> doesn't take the argument "x"; it takes …. Nothing was changed`) before anything runs. `"none"` or `""` clears as in TR-CLI-7 | Done |
 | TR-MCP-6 | Supported protocol versions: `2025-11-25`, `2025-06-18`, `2024-11-05`. `initialize` answers with the client's version when it is one of these, otherwise the newest supported version older than the one asked for, otherwise `2025-11-25`; the session keeps it. `2025-03-26` is not supported because it requires JSON-RPC batches, which the server doesn't take: its clients get `2024-11-05` | Done |
-| TR-MCP-7 | From `2025-06-18` on, a tool result whose JSON is an object also carries it as `structuredContent` (lists of projects or sprints are arrays, so text only). **Gap:** no `outputSchema` yet | Partial |
+| TR-MCP-7 | From `2025-06-18` on, a tool result whose JSON is an object also carries it as `structuredContent`, and every tool that always answers with an object declares `outputSchema: {"type": "object"}`. `list_projects`, `list_sprints` and `remind` can answer with a list, so they declare none and answer as text only | Done |
 | TR-MCP-8 | Errors: a line that isn't UTF-8 or isn't JSON gets −32700 with `id: null`; a batch (array) or any non-object gets −32600 with `id: null`; a request with no method, a non-string method, a wrong `jsonrpc` or an `id` that is null or not a string or integer gets −32600; `params` that aren't an object, an unknown tool, `arguments` that aren't an object and an unknown prompt get −32602 | Done |
 | TR-MCP-9 | `list_tasks` and `list_notes` take `limit` (1–500, default 50) and `offset` and return `{tasks\|notes, total, offset, has_more}` | Done |
 | TR-MCP-10 | Prompts: `standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, each with an optional `extra` argument. The text is the ritual's section of `skills/scrum/SKILL.md`, built into the binary with `include_str!`, so the skill and the prompts can't drift | Done |
@@ -155,6 +161,8 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | `add_sprint` | `name` | `project, start, end, goal` | |
 | `list_sprints` | — | `all` | yes |
 | `sprint` | — | `sprint` | yes |
+| `remind` | — | `text, when, task, list, dismiss` | |
+| `log_time` | — | `id, entry, spent, at, discard` | |
 | `close_sprint` | `sprint` | `into` | |
 | `update_sprint` | `sprint` | `name, goal, start, end, reopen` | |
 | `start_timer` | `id` | — | |
@@ -177,7 +185,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | TR-TIME-1 | Stored times are UTC epoch milliseconds; days start at local midnight, computed so DST gaps move forward an hour. Day counts (`+3d`, `+2w`, the week window, sprint lengths) are calendar days in local time, so a week across a DST change is still 7 days. Times Claude reads are local; window times are local ISO with offset | Done |
 | TR-TIME-2 | Accepted input: `2026-10-31`, `2026-10-31T09:30`, RFC 3339, `today`, `tomorrow`/`tmrw`, weekday names (`fri`, `friday`), `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, `in 2h`, each with an optional time (`9:30`, `5pm`, `at 9`). Results must fall in years 1000–9999; anything else is an error, never a wrapped or 1970 date | Done |
 | TR-TIME-3 | A date with no time means the end of the workday (`end_of_day` in the config file, 18:00 by default); a time with no date means its next occurrence; today's weekday name after its time means next week; `next fri` is Friday of next week (weeks start Monday) | Done |
-| TR-TIME-4 | Weekday names match whole words only; `next <weekday>` and weeks (`+2w`) are accepted. **Gap:** no months (`+1mo`), `eow` or `eom` | Partial |
+| TR-TIME-4 | Weekday names match whole words only; `next <weekday>`, weeks (`+2w`), calendar months (`+1mo`, the 31st landing on a shorter month's last day), `eow` (the last workday of this week, next week's once it has passed) and `eom` (the last day of this month) are accepted | Done |
 
 ## Terminal board
 

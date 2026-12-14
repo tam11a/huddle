@@ -154,6 +154,32 @@ pub fn sync(db: &Connection, dir: Option<&Path>, now: i64) -> Result<Value> {
     Ok(json!({ "moved": moved, "pull_requests": events, "warnings": warnings }))
 }
 
+/// A GitHub issue's title and body for a task: its description, then its acceptance criteria as a checklist.
+pub fn issue_text(t: &board::Task) -> (String, String) {
+    let mut body = t.description.trim().to_string();
+    if !t.criteria.is_empty() {
+        let list: Vec<String> = t.criteria.iter().map(|(c, met)| format!("- [{}] {c}", if *met { "x" } else { " " })).collect();
+        body = format!("{body}\n\n**Acceptance criteria**\n\n{}", list.join("\n")).trim().to_string();
+    }
+    (t.title.clone(), format!("{body}\n\n_From huddle task {}._", board::fmt_id(t.id)).trim().to_string())
+}
+
+/// Opens a GitHub issue from a task in its project's repo (`gh issue create`), and links the task to it with a note.
+/// The user's own command, one task at a time: it writes to GitHub, so it never runs on its own.
+pub fn create_issue(db: &Connection, r: &str, now: i64) -> Result<Value> {
+    if !crate::config::get().github {
+        return err("GitHub is off: set github = true in the config (huddle config) to let huddle run gh");
+    }
+    let t = board::get_task(db, board::parse_id(r)?)?;
+    let Some(slug) = t.project.clone() else { return err(format!("{} has no project, so huddle doesn't know which repo to open the issue in", board::fmt_id(t.id))) };
+    let Some((_, path)) = board::list_projects(db)?.into_iter().find(|p| p.0 == slug) else { return err(format!("there's no project {slug}")) };
+    let (title, body) = issue_text(&t);
+    let url = gh(&["issue", "create", "--title", &title, "--body", &body], Some(&path), Instant::now())?.trim().to_string();
+    board::add_note(db, &format!("GitHub issue: {url}"), None, Some(&t.id.to_string()), None, now)?;
+    board::log_event(db, "task.link", Some(t.id), json!({ "issue": url }), now)?;
+    Ok(json!({ "id": board::fmt_id(t.id), "title": t.title, "issue": url }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,8 +242,21 @@ mod tests {
     }
 
     #[test]
-    fn sync_refuses_while_github_is_off() {
+    fn sync_and_issues_refuse_while_github_is_off() {
         let db = open_db(":memory:").unwrap();
         assert!(sync(&db, None, 0).unwrap_err().0.contains("github = true"));
+        add_task(&db, &NewTask { title: "Login", ..Default::default() }, 1).unwrap();
+        assert!(create_issue(&db, "1", 2).unwrap_err().0.contains("github = true"));
+    }
+
+    #[test]
+    fn an_issue_carries_the_description_and_criteria() {
+        let db = open_db(":memory:").unwrap();
+        let nt = NewTask { title: "Login", description: Some("Email and password."), criteria: Some("Works on a phone\nHas tests"), ..Default::default() };
+        add_task(&db, &nt, 1).unwrap();
+        board::update_task(&db, "1", &board::Patch { check: Some("2"), ..Default::default() }, 2).unwrap();
+        let (title, body) = issue_text(&board::get_task(&db, 1).unwrap());
+        assert_eq!(title, "Login");
+        assert_eq!(body, "Email and password.\n\n**Acceptance criteria**\n\n- [ ] Works on a phone\n- [x] Has tests\n\n_From huddle task #1._");
     }
 }

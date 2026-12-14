@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const KEYS: [&str; 10] = ["db", "workdays", "end_of_day", "focus_minutes", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github"];
+pub const KEYS: [&str; 11] =
+    ["db", "workdays", "end_of_day", "focus_minutes", "timer_cap_hours", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github"];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
@@ -27,6 +28,8 @@ pub struct Config {
     pub workdays: [bool; 7],
     pub end_of_day: (u32, u32),
     pub focus_minutes: u64,
+    /// the longest one stretch of a timer counts; a timer left running longer stops counting there
+    pub timer_cap_hours: i64,
     pub theme: &'static str,
     pub colors: &'static str,
     pub intro: bool,
@@ -52,6 +55,7 @@ impl Default for Config {
             workdays: [true, true, true, true, true, false, false],
             end_of_day: (18, 0),
             focus_minutes: 25,
+            timer_cap_hours: 8,
             theme: "dark",
             colors: "auto",
             intro: true,
@@ -168,6 +172,7 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                     return Err(at(format!("{key} must be true or false in lower case: {key} = {}", w.to_lowercase())));
                 }
                 ("intro" | "github", Toml::Bare(w)) => return Err(at(format!("{key} must be true or false, not {w}"))),
+                ("timer_cap_hours", Toml::Bare(w)) => return Err(at(format!("timer_cap_hours must be a whole number from 1 to 24, not {w}"))),
                 ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
                 ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
                 ("definition_of_done", Toml::List(items)) => {
@@ -181,6 +186,8 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("workdays", Toml::List(days)) => c.workdays = workdays(days).map_err(at)?,
                 ("end_of_day", Toml::Str(s)) => c.end_of_day = hh_mm(s).ok_or_else(|| at(format!("end_of_day must be a time like \"18:00\", not \"{s}\"")))?,
                 ("focus_minutes", Toml::Int(m)) if (1..=600).contains(m) => c.focus_minutes = *m as u64,
+                ("timer_cap_hours", Toml::Int(h)) if (1..=24).contains(h) => c.timer_cap_hours = *h,
+                ("timer_cap_hours", Toml::Int(h)) => return Err(at(format!("timer_cap_hours must be a whole number from 1 to 24, not {h}"))),
                 ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
                 ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
                 ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
@@ -189,7 +196,7 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("github", Toml::Bool(b)) => c.github = *b,
                 ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
-                ("focus_minutes", _) => return Err(want("a whole number")),
+                ("focus_minutes" | "timer_cap_hours", _) => return Err(want("a whole number")),
                 _ => return Err(want("true or false")),
             }
             Ok(())
@@ -354,6 +361,7 @@ impl Config {
                 "workdays": item(json!(self.workday_names()), self.from("workdays")),
                 "end_of_day": item(json!(format!("{:02}:{:02}", self.end_of_day.0, self.end_of_day.1)), self.from("end_of_day")),
                 "focus_minutes": item(json!(self.focus_minutes), self.from("focus_minutes")),
+                "timer_cap_hours": item(json!(self.timer_cap_hours), self.from("timer_cap_hours")),
                 "theme": item(json!(self.theme), self.from("theme")),
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
@@ -388,6 +396,9 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 
 # How long a focus session on the board lasts (f on a task).
 # focus_minutes = 25
+
+# A timer left running (overnight, say) counts for at most this many hours at a stretch, from 1 to 24.
+# timer_cap_hours = 8
 
 # The board's colours: "dark" (Catppuccin Mocha), "light" (Catppuccin Latte) or "mono" (no colour, like NO_COLOR).
 # theme = "dark"
@@ -502,6 +513,8 @@ mod tests {
         fails("focus_minutes = 99999999999999999999", "whole number from 1 to 600, not 99999999999999999999");
         fails("focus_minutes = \"25\"", "focus_minutes must be a whole number, not a string");
         fails("focus_minutes = 0", "1 to 600");
+        fails("timer_cap_hours = 30", "timer_cap_hours must be a whole number from 1 to 24, not 30");
+        assert_eq!(parse("timer_cap_hours = 4", None).unwrap().timer_cap_hours, 4);
         fails("end_of_day = \"6pm\"", "a time like \"18:00\"");
         fails("workdays = [\"mon\", \"funday\"]", "\"funday\" isn't a day");
         fails("workdays = []", "at least one day");

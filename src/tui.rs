@@ -47,9 +47,9 @@ pub fn load_board(db: &Connection, now: i64) -> Result<Board> {
 
 /// The board; `week` makes done show the last 7 days instead of today.
 pub fn load(db: &Connection, now: i64, week: bool) -> Result<Board> {
-    // shortcut: shows at most 1000 tasks, page the columns if a board ever grows past that
+    // every open task (and what's done since `since`): 5,000 load in about 0.1 s, measured in speed_on_a_big_board
     let since = if week { start_of_day(start_of_day(now) - 6 * DAY) } else { start_of_day(now) };
-    let f = Filter { status: Some("all"), done_since: Some(since), limit: Some(1000), ..Default::default() };
+    let f = Filter { status: Some("all"), done_since: Some(since), limit: Some(-1), ..Default::default() };
     let tasks = board::list_tasks(db, &f, now)?;
     let timer = match board::running_timer(db)? {
         Some((_, id, at)) => Some((id, at, board::get_task(db, id)?.title)),

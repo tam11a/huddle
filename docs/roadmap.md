@@ -66,10 +66,14 @@ flowchart LR
 |---|---|
 | **Done:** config: work week, end-of-day time, focus length, theme, intro on/off | NFR-PORT-3 |
 | **Done:** light theme, 256- and 16-colour fallbacks, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
-| Time: manual entries, edit or discard, idle cap, a gaps report | FR-TIME-4 |
-| Reports for a month or custom range, compared with the previous period | FR-FACT-3 |
-| **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`. Still to do: GitHub issues | NFR-REL-6 |
-| Reminders (the table already exists); scheduled stand-ups | — |
+| **Done:** time: manual entries, edit or discard, a cap on a forgotten timer, gaps in the report | FR-TIME-4 |
+| **Done:** reports for a month or custom range, compared with the previous period | FR-FACT-3 |
+| **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`, and a task to a GitHub issue (`huddle issue`) | NFR-REL-6 |
+| **Done:** reminders (the table already existed), shown at session start; scheduled stand-ups through Claude Code's scheduled tasks | FR-TASK-13 |
 | **Done:** version set in one place (`scripts/set-version.sh`), and a CHANGELOG checked by the tests | NFR-MAINT-4, TR-REL-5 |
 
 **Exit gate:** every requirement marked Partial in 0.7.0 is Done, and the documentation matches the shipped behaviour.
+
+**Still open for the gate (December 2026):** every functional requirement is Done. Two others are Partial, and neither can be closed in code alone:
+- **NFR-USE-3 and TR-REL-4 (packaging):** the binaries appear with the first `v*` tag, and Homebrew, Scoop or winget each need a tap or manifest repository.
+- **NFR-SEC-3 (asking before bulk changes):** it's a rule Claude follows, not a check in code. Enforcing it in the MCP server would also block the bulk moves the user has already approved, such as closing a sprint `into` the next one.
