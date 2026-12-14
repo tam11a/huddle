@@ -430,6 +430,7 @@ pub fn session_summary(db: &Connection, dir: &Path, source: Option<&str>, now: i
         ),
         line("review", open.iter().filter(|t| t.status == "review").map(name).collect()),
         line("overdue", open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).map(name).collect()),
+        crate::update::notice(db).map(|n| format!("- update: {n} (tell the user once)")),
         // each due reminder once; tell the user, then dismiss it when they're done with it
         line(
             "reminders due (tell the user)",

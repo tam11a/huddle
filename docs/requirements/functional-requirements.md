@@ -1,6 +1,6 @@
 # Functional requirements
 
-huddle meets all 56 functional requirements below in full. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets all 59 functional requirements below in full. Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
@@ -14,10 +14,10 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Time](#time) | 4 | 0 | 0 |
 | [Facts and reports](#facts-and-reports) | 3 | 0 | 0 |
 | [MCP server](#mcp-server) | 5 | 0 | 0 |
-| [CLI](#cli) | 4 | 0 | 0 |
-| [Terminal board](#terminal-board) | 8 | 0 | 0 |
+| [CLI](#cli) | 6 | 0 | 0 |
+| [Terminal board](#terminal-board) | 9 | 0 | 0 |
 | [Hooks](#hooks) | 2 | 0 | 0 |
-| **Total** | **56** | **0** | **0** |
+| **Total** | **59** | **0** | **0** |
 
 ## Tasks
 
@@ -109,6 +109,8 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-CLI-2 | Accept `--name value` and `--name=value`; reject unknown options, options the command doesn't take, single-dash options and stray words with the usage text, so nothing slips into a title; text after `--` is taken as is | Done | `cli.rs:42` |
 | FR-CLI-3 | Read dates as ISO dates or times, today, tomorrow, whole weekday names, `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, each with an optional time; a date with no time means 18:00; today's weekday after its time means next week; out-of-range values are errors | Done | `time.rs:112` |
 | FR-CLI-4 | With no command and no terminal, print the usage instead of opening the board | Done | `main.rs:16` |
+| FR-CLI-5 | Change one setting from the command line (`huddle config set <key> <value>`): the value is checked by reading the whole new file, the comments and the rest of the file are kept, and the file is replaced in one step | Done | `config.rs` `set`, `set_in_text` |
+| FR-CLI-6 | Check GitHub Releases once a day for a newer version (`update_check`, on by default), say so on the board's footer and settings screen and in the session summary, and install it on request (`huddle upgrade`, or `U` on the settings screen) by running the release's own installer; `huddle upgrade check` only looks | Done | `update.rs` |
 
 ## Terminal board
 
@@ -122,6 +124,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TUI-6 | Run a focus timer (25 minutes, or `focus_minutes` in the config file) on the selected task that records its time. The header shows any running timer, wherever it was started; focus ends when its timer is stopped or replaced elsewhere; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
 | FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear; a reload that fails keeps the last board on screen and says why | Done | `tui.rs:437` |
 | FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, notes, history), where `E` writes the description and `f` focuses; fold columns on screens under 90 columns, and drop the list's project and due columns under about 80 so titles stay readable; edit prompts at a cursor that steps by whole characters, accents and emoji sequences included (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:185`, `tui.rs:464`, `ui.rs:305` |
+| FR-TUI-9 | A settings screen (`,`) lists every config setting with its value and whether it is the default: `enter` turns a choice (GitHub, update check, theme, colours, MCP tools, intro) to the next value, or opens a prompt for the rest, and saves it to the config file as `config set` does; it also shows the version, with `U` to install a newer one and `c` to check now | Done | `tui.rs` `settings_key`, `ui.rs` `settings` |
 
 ### Terminal board keys
 

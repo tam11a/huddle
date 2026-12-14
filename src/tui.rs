@@ -79,6 +79,51 @@ pub enum Action {
     Tags(i64),
     Due(i64),
     Delete(i64),
+    /// a setting from the settings screen, written to the config file
+    Setting(&'static str),
+}
+
+/// The settings screen's rows, in order: the config file's keys, the ones people change most first.
+pub const SETTINGS: [&str; 12] =
+    ["github", "update_check", "mcp_tools", "theme", "colors", "intro", "focus_minutes", "timer_cap_hours", "end_of_day", "workdays", "definition_of_done", "db"];
+
+/// The values a setting cycles through with enter, when it has a fixed few.
+fn choices(key: &str) -> Option<&'static [&'static str]> {
+    match key {
+        "theme" => Some(&crate::config::THEMES),
+        "colors" => Some(&crate::config::COLORS),
+        "mcp_tools" => Some(&crate::config::MCP_TOOLS),
+        "intro" | "github" | "update_check" => Some(&["true", "false"]),
+        _ => None,
+    }
+}
+
+/// A setting's value as the settings screen shows it and its prompt starts from: lists joined the way they're typed.
+pub fn setting_text(key: &str) -> String {
+    let v = &crate::config::get().view(board::db_source())["settings"][key]["value"];
+    match v {
+        Value::Array(items) => {
+            let words: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            words.join(if key == "definition_of_done" { "; " } else { ", " })
+        }
+        Value::String(t) => t.clone(),
+        Value::Null => String::new(),
+        v => v.to_string(),
+    }
+}
+
+/// Saves a setting and says when it takes effect: the board's own focus length at once, its look at the next start,
+/// and what other processes (the MCP server, the hooks) read when they next start.
+fn save_setting(s: &mut State, key: &'static str, typed: &str) -> Result<()> {
+    let c = crate::config::set(key, &crate::config::toml_value(key, typed))?;
+    s.focus_length = Duration::from_secs(c.focus_minutes * 60);
+    let when = match key {
+        "focus_minutes" | "timer_cap_hours" | "end_of_day" | "workdays" | "definition_of_done" | "github" | "update_check" => "now",
+        "mcp_tools" => "when Claude Code restarts",
+        _ => "the next time the board opens",
+    };
+    s.msg = format!("{key} = {}, saved; it applies {when}", setting_text(key));
+    Ok(())
 }
 
 /// One step back: the task as it was before the last change and which fields that change touched, or the task
@@ -228,6 +273,12 @@ pub struct State {
     pub sprint_view: Option<(Value, Instant)>,
     pub task_page: Option<TaskPage>,
     pub help: bool,
+    /// the settings screen, and the row picked on it
+    pub settings: Option<usize>,
+    /// a newer huddle on GitHub, as the last daily check found
+    pub update: Option<String>,
+    /// install it once the board closes and the terminal is back
+    pub upgrade: bool,
     pub scroll: Scroll,
     /// where each card, row and column was last drawn, for mouse clicks
     pub hits: Vec<(Rect, Hit)>,
@@ -273,6 +324,9 @@ impl State {
             sprint_view: None,
             task_page: None,
             help: false,
+            settings: None,
+            update: None,
+            upgrade: false,
             scroll: Scroll::default(),
             hits: vec![],
             msg: String::new(),
@@ -487,13 +541,53 @@ fn ask(s: &mut State, label: &str, value: &str, action: Action) {
 
 /// True while a screen (help, stand-up, report, sprint or a task page) covers the board.
 pub fn screen_open(s: &State) -> bool {
-    s.help || s.standup.is_some() || s.standup_wait.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
+    s.help || s.settings.is_some() || s.standup.is_some() || s.standup_wait.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
+}
+
+/// Keys on the settings screen: pick a row, enter changes it (a choice turns to the next, anything else opens a
+/// prompt), U installs a newer release after the board closes, c checks GitHub now.
+fn settings_key(s: &mut State, row: usize, k: &str, db: &Connection, now: i64) -> Result<()> {
+    let key = SETTINGS[row];
+    match k {
+        "q" | "escape" => s.settings = None,
+        "up" | "k" | "wheelup" => s.settings = Some(row.saturating_sub(1)),
+        "down" | "j" | "wheeldown" => s.settings = Some((row + 1).min(SETTINGS.len() - 1)),
+        "return" | " " => match choices(key) {
+            Some(all) => {
+                let now_ = setting_text(key);
+                let next = all[(all.iter().position(|x| *x == now_).unwrap_or(all.len() - 1) + 1) % all.len()];
+                save_setting(s, key, next)?;
+            }
+            None => ask(s, key, &setting_text(key), Action::Setting(key)),
+        },
+        "c" => {
+            let v = crate::update::check(db, now)?;
+            s.update = crate::update::available(db);
+            s.msg = if v["newer"] == true {
+                format!("huddle {} is out: press U to install it", v["latest"].as_str().unwrap_or(""))
+            } else {
+                format!("huddle {} is the latest", crate::update::CURRENT)
+            };
+        }
+        "U" => match &s.update {
+            Some(v) => {
+                s.farewell = Some(format!("installing huddle {v}…"));
+                (s.upgrade, s.quit) = (true, true);
+            }
+            None => s.msg = "no newer release known: press c to check GitHub".into(),
+        },
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Keys on an open screen: scroll it, or close it with q or esc. Anything else does nothing, so a stray key
 /// can't close a long report you're reading. A task page also takes E (write the description), f (focus on the
 /// task, or stop) and 1-9 (check or uncheck that acceptance criterion), the keys its hints name (TB-11).
 fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
+    if let Some(row) = s.settings {
+        return settings_key(s, row, k, db, now);
+    }
     if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone())
         && let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=t.criteria.len().min(9)).contains(n))
     {
@@ -651,6 +745,7 @@ fn fail(s: &mut State, e: String, now: i64) {
 /// Reads the board again. When that fails (the file locked or broken for a moment) the board keeps what it last
 /// showed and says why, instead of closing (TB-14).
 fn reload(s: &mut State, db: &Connection, b: &mut Board, now: i64) {
+    s.update = crate::update::available(db);
     match load(db, now, s.done_week) {
         Ok(fresh) => *b = fresh,
         Err(e) => {
@@ -718,6 +813,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.filter = v.to_string();
             Ok(())
         }
+        Action::Setting(key) => save_setting(s, key, v),
         // like the due prompt, an empty answer keeps what's there; "none" clears (T-6)
         Action::Points(_) if v.is_empty() => Ok(()),
         Action::Points(id) => change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v == "none" { "points cleared" } else { "points set" }, false, now),
@@ -762,6 +858,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "q" => s.quit = true,
         "?" => s.help = true,
+        "," => s.settings = Some(0),
         "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
         "S" => s.sprint_view = Some((board::sprint_detail(db, "current", now)?, Instant::now())),
@@ -939,8 +1036,10 @@ fn mouse_wanted() -> bool {
 pub fn main() -> Result<()> {
     let file = board::db_file()?;
     let db = board::open_db(&file)?;
+    crate::update::check_in_background(file.clone());
     let mut s = State::new();
     s.intro = crate::config::get().intro.then(Instant::now);
+    s.update = crate::update::available(&db);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // put the terminal back before the message prints, or it lands on the alternate screen in raw mode
@@ -957,6 +1056,10 @@ pub fn main() -> Result<()> {
     drop(modes);
     if let Some(m) = &s.farewell {
         eprintln!("{m}");
+    }
+    // U on the settings screen: the installer runs here, with the terminal back to normal so its output shows
+    if s.upgrade && out.is_ok() {
+        return crate::update::install(&db, now()).map(|m| eprintln!("{m}"));
     }
     out
 }
@@ -1309,6 +1412,37 @@ mod tests {
         s.intro = Some(Instant::now() - Duration::from_secs(5));
         assert!(has(&screen(&mut s, &b, now()), "backlog"));
         assert!(s.intro.is_none());
+    }
+
+    #[test]
+    fn the_settings_screen_lists_every_setting_and_opens_a_prompt() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        keys(&mut s, &db, &[","]);
+        assert_eq!(s.settings, Some(0));
+        assert!(screen_open(&s));
+        assert!(SETTINGS.iter().all(|k| crate::config::KEYS.contains(k)) && SETTINGS.len() == crate::config::KEYS.len());
+        keys(&mut s, &db, &["down", "down", "down", "down", "down", "down"]);
+        assert_eq!(SETTINGS[s.settings.unwrap()], "focus_minutes");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(s.prompt.as_ref().map(|p| p.value.as_str()), Some("25"));
+        keys(&mut s, &db, &["escape"]);
+        keys(&mut s, &db, &["U"]); // nothing known to install
+        assert!(!s.upgrade && s.msg.contains("press c"));
+        s.update = Some("99.0.0".into());
+        keys(&mut s, &db, &["U"]);
+        assert!(s.upgrade && s.quit);
+        assert_eq!(setting_text("workdays"), "mon, tue, wed, thu, fri");
+        // drawn: the newer release on top and in the footer, every setting below with its value
+        s.quit = false;
+        s.settings = Some(0);
+        let b = load(&db, now(), false).unwrap();
+        let lines = sized(&mut s, &b, now(), 120, 32);
+        if std::env::var_os("SHOW_SCREEN").is_some() {
+            println!("{}", lines.join("\n"));
+        }
+        assert!(has(&lines, "⬆ 99.0.0 is out: press U to install it") && has(&lines, "⬆ 99.0.0 is out: , then U"));
+        assert!(has(&lines, "▶ github") && has(&lines, "false  (default)") && has(&lines, "definition_of_done"));
     }
 
     #[test]

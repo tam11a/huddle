@@ -4,10 +4,10 @@ use crate::board::{Error, Result, err};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
-pub const KEYS: [&str; 11] =
-    ["db", "workdays", "end_of_day", "focus_minutes", "timer_cap_hours", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github"];
+pub const KEYS: [&str; 12] =
+    ["db", "workdays", "end_of_day", "focus_minutes", "timer_cap_hours", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github", "update_check"];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
@@ -35,6 +35,8 @@ pub struct Config {
     pub intro: bool,
     /// lets huddle run `gh` (the only network call it makes) to read pull requests; off unless set
     pub github: bool,
+    /// ask GitHub once a day whether a newer huddle is out; on unless set false
+    pub update_check: bool,
     /// Acceptance criteria every new task gets, so none is done until they are met.
     pub definition_of_done: Vec<String>,
     /// "all" tools over MCP, or the "lean" set for daily work.
@@ -60,6 +62,7 @@ impl Default for Config {
             colors: "auto",
             intro: true,
             github: false,
+            update_check: true,
             definition_of_done: vec![],
             mcp_tools: "all",
             set: vec![],
@@ -68,20 +71,106 @@ impl Default for Config {
     }
 }
 
-static CURRENT: OnceLock<Config> = OnceLock::new();
+/// The settings in force. A reload (after the settings screen saves one) leaks the old copy, a few hundred bytes a
+/// change, so everyone can keep holding a plain `&'static Config`.
+static CURRENT: RwLock<Option<&'static Config>> = RwLock::new(None);
+
+fn keep(c: Config) -> &'static Config {
+    let c: &'static Config = Box::leak(Box::new(c));
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(c);
+    c
+}
 
 /// Reads the config once, for the whole process; a bad file is an error that names the file and line.
 pub fn init() -> Result<&'static Config> {
-    if let Some(c) = CURRENT.get() {
+    if let Some(c) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
         return Ok(c);
     }
-    let c = load(|k| std::env::var_os(k), cfg!(windows))?;
-    Ok(CURRENT.get_or_init(|| c))
+    Ok(keep(load(|k| std::env::var_os(k), cfg!(windows))?))
 }
 
 /// The settings in force. Unit tests always get the defaults, whatever is on the machine.
 pub fn get() -> &'static Config {
-    CURRENT.get_or_init(|| if cfg!(test) { Config::default() } else { load(|k| std::env::var_os(k), cfg!(windows)).unwrap_or_default() })
+    if let Some(c) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
+        return c;
+    }
+    keep(if cfg!(test) { Config::default() } else { load(|k| std::env::var_os(k), cfg!(windows)).unwrap_or_default() })
+}
+
+/// The kind of value each setting takes, for the settings screen and `huddle config set`.
+pub fn kind(key: &str) -> &'static str {
+    match key {
+        "intro" | "github" | "update_check" => "bool",
+        "focus_minutes" | "timer_cap_hours" => "number",
+        "workdays" | "definition_of_done" => "list",
+        _ => "text",
+    }
+}
+
+/// What someone typed, written as TOML for `key`: "true", "25", "mon, tue" (a list; definition_of_done splits on
+/// ";", since a criterion may hold a comma), or any text, quoted. The file's own parser then checks the value.
+pub fn toml_value(key: &str, typed: &str) -> String {
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let t = typed.trim();
+    match kind(key) {
+        "bool" | "number" => t.to_lowercase(),
+        "list" => {
+            let sep: &[char] = if key == "definition_of_done" { &[';', '\n'] } else { &[',', ' '] };
+            format!("[{}]", t.split(sep).map(str::trim).filter(|x| !x.is_empty()).map(quote).collect::<Vec<_>>().join(", "))
+        }
+        _ => quote(t),
+    }
+}
+
+/// `text` with `key` set to `value` (written as TOML: `true`, `25`, `"dark"`, `["mon", "tue"]`): its own line is
+/// replaced, comments and the rest kept; a key the file doesn't set yet goes at the end.
+pub fn set_in_text(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let is_key = |l: &str| l.trim_start_matches('\u{feff}').trim_start().strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='));
+    let mut found = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if is_key(l) {
+                found = true;
+                line.clone()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        out.push(line);
+    }
+    out.join("\n") + "\n"
+}
+
+/// Sets one setting in the config file (making the file from the template if there's none yet), but only after
+/// the whole new file reads without a mistake; then this process uses it. Other processes, like the MCP server,
+/// read it when they next start.
+pub fn set(key: &str, value: &str) -> Result<&'static Config> {
+    if !KEYS.contains(&key) {
+        return err(format!("{key} isn't a setting; they are {}", KEYS.join(", ")));
+    }
+    if cfg!(test) {
+        return err("unit tests never write the config file"); // get() is the defaults there, but its path is real
+    }
+    let file = get().file.clone();
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|_| TEMPLATE.to_string());
+    let new = set_in_text(&text, key, value);
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let checked = parse(&new, home.as_deref().map(Path::new))?;
+    if let Some(w) = checked.warnings.first() {
+        return Err(Error::invalid(w.clone()));
+    }
+    if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    // written beside it, then renamed over it, so a crash halfway never leaves half a config file
+    let tmp = file.with_extension("toml.tmp");
+    std::fs::write(&tmp, new)?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(keep(load(|k| std::env::var_os(k), cfg!(windows))?))
 }
 
 /// Where the config file is: `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else on
@@ -168,10 +257,10 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
             let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
             match (key, &v) {
                 ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
-                ("intro" | "github", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
+                ("intro" | "github" | "update_check", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
                     return Err(at(format!("{key} must be true or false in lower case: {key} = {}", w.to_lowercase())));
                 }
-                ("intro" | "github", Toml::Bare(w)) => return Err(at(format!("{key} must be true or false, not {w}"))),
+                ("intro" | "github" | "update_check", Toml::Bare(w)) => return Err(at(format!("{key} must be true or false, not {w}"))),
                 ("timer_cap_hours", Toml::Bare(w)) => return Err(at(format!("timer_cap_hours must be a whole number from 1 to 24, not {w}"))),
                 ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
                 ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
@@ -194,6 +283,7 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("mcp_tools", Toml::Str(s)) => c.mcp_tools = one_of(s, &MCP_TOOLS, key).map_err(at)?,
                 ("intro", Toml::Bool(b)) => c.intro = *b,
                 ("github", Toml::Bool(b)) => c.github = *b,
+                ("update_check", Toml::Bool(b)) => c.update_check = *b,
                 ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
                 ("focus_minutes" | "timer_cap_hours", _) => return Err(want("a whole number")),
@@ -366,6 +456,7 @@ impl Config {
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
                 "github": item(json!(self.github), self.from("github")),
+                "update_check": item(json!(self.update_check), self.from("update_check")),
                 "definition_of_done": item(json!(self.definition_of_done), self.from("definition_of_done")),
                 "mcp_tools": item(json!(self.mcp_tools), self.from("mcp_tools")),
             }
@@ -421,6 +512,10 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 # opening one that names a task (#12, or a branch like 12-fix-login) sends it to review, merging it finishes it, and
 # "refs #12" only links it. Stand-ups then list pull requests opened, merged and reviewed.
 # github = false
+
+# Once a day, ask GitHub whether a newer huddle is out, and say so on the board and at session start. It sends
+# nothing about you or your board; `huddle upgrade` installs the new version.
+# update_check = true
 "#;
 
 /// Writes TEMPLATE to the config file unless one is already there; true when it wrote one.
@@ -598,5 +693,27 @@ mod tests {
         assert_eq!(v["settings"]["focus_minutes"], json!({ "value": 40, "from": "config" }));
         assert_eq!(v["settings"]["theme"], json!({ "value": "dark", "from": "default" }));
         assert_eq!(v["settings"]["db"], json!({ "value": "/b.db", "from": "SCRUM_DB" }));
+    }
+
+    #[test]
+    fn a_setting_is_written_in_place_and_read_back() {
+        let file = "# mine\nintro = false  # quiet\n\n# github = false\nfocus_minutes = 25\n";
+        let out = set_in_text(file, "focus_minutes", &toml_value("focus_minutes", " 50 "));
+        assert_eq!(out, "# mine\nintro = false  # quiet\n\n# github = false\nfocus_minutes = 50\n");
+        let out = set_in_text(&out, "github", &toml_value("github", "True"));
+        assert!(out.ends_with("# github = false\nfocus_minutes = 50\ngithub = true\n"), "{out}"); // a comment isn't the setting
+        let out = set_in_text(&out, "workdays", &toml_value("workdays", "mon, tue wed"));
+        let out = set_in_text(&out, "definition_of_done", &toml_value("definition_of_done", "Tests pass; say \"done\", twice;"));
+        // a backslash survives quoting; what counts as absolute differs on Windows
+        let db = if cfg!(windows) { r"C:\boards\scrum.db" } else { r"/srv/a\b/scrum.db" };
+        let out = set_in_text(&out, "db", &toml_value("db", db));
+        let c = parse(&out, None).unwrap();
+        assert_eq!((c.focus_minutes, c.github, c.intro, c.workdays), (50, true, false, [true, true, true, false, false, false, false]));
+        assert_eq!(c.definition_of_done, ["Tests pass", "say \"done\", twice"]);
+        assert_eq!(c.db.as_deref(), Some(db));
+        // a board-only setting gone wrong is a warning when read, and set() refuses to save on a warning
+        assert!(!parse(&set_in_text(&out, "focus_minutes", &toml_value("focus_minutes", "lots")), None).unwrap().warnings.is_empty());
+        assert!(parse(&set_in_text(&out, "github", &toml_value("github", "maybe")), None).is_err());
+        assert!(set("github", "true").unwrap_err().0.contains("never write"));
     }
 }

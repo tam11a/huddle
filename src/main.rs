@@ -9,6 +9,7 @@ mod mcp;
 mod time;
 mod tui;
 mod ui;
+mod update;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -50,7 +51,13 @@ fn main() -> ExitCode {
                         "mcp takes no arguments, got \"{}\": run `huddle mcp` alone (Claude Code starts it for you); `huddle --help` lists the commands",
                         args[1]
                     ))),
-                    Some("mcp") => board::db_file().and_then(|f| board::open_db(&f)).and_then(|db| mcp::serve(&db)).map(|_| None),
+                    Some("mcp") => board::db_file()
+                        .and_then(|f| {
+                            update::check_in_background(f.clone());
+                            board::open_db(&f)
+                        })
+                        .and_then(|db| mcp::serve(&db))
+                        .map(|_| None),
                     _ => board::db_file().and_then(|f| board::open_db(&f)).and_then(|db| cli::run(&args, &db)).map(Some),
                 }
             }

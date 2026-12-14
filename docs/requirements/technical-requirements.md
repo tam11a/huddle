@@ -42,7 +42,7 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
 | TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes, also when made with a delete or restore). A failed `COMMIT` rolls back | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
-| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`), `timer_cap_hours` (1 to 24, default 8), `github` (true lets huddle run `gh`; false by default). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
+| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`), `timer_cap_hours` (1 to 24, default 8), `update_check` (true by default), `github` (true lets huddle run `gh`; false by default). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
 
 ## CLI contract
 
@@ -95,6 +95,8 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `config` | — | `{file, file_from, file_exists, settings: {<key>: {value, from}}}`; `from` is `default`, `config`, or for `db` also `SCRUM_DB` |
 | `config path` | — | the config file path, plain text |
 | `config init` | — | `{file, created}`; writes a commented default file only if there is none |
+| `config set <key> <value>` | — | `{file, set, value}`; `true`, a number, a list (`"mon, tue"`; `definition_of_done` splits on `;`) or text, checked by reading the whole new file before it replaces the old one |
+| `upgrade [check]` | — | plain text from the installer; `check` gives `{current, latest, newer}` |
 
 ### Task JSON shape
 
