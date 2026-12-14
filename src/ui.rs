@@ -351,6 +351,9 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     if s.help {
         help(f, area, &s.errors, s.focus_length, sc);
     }
+    if let Some(row) = s.settings {
+        settings(f, area, row, s.update.as_deref(), sc);
+    }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
     } else if s.standup_wait.is_some() {
@@ -843,9 +846,14 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
         ("s", "stand-up"),
         ("r", "report"),
         ("S", "sprint"),
+        (",", "settings"),
         ("q", "quit"),
     ];
-    let hints: Vec<Span> = keys.iter().flat_map(|(k, d)| [Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]).collect();
+    let mut hints: Vec<Span> = vec![];
+    if let Some(v) = &s.update {
+        hints.extend([Span::styled(format!(" ⬆ {v} "), bold(GREEN)), Span::styled("is out: , then U ", fg(DIM))]);
+    }
+    hints.extend(keys.iter().flat_map(|(k, d)| [Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]));
     let age = progress(t, s.toast, TOAST);
     let toast = if s.msg.is_empty() || age >= 1.0 { String::new() } else { format!(" {} {} ", if s.err { "✖" } else { "✔" }, s.msg) };
     let width = (toast.width() as u16).min(area.width / 2);
@@ -960,6 +968,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("s", "stand-up for today"),
         ("r", "report: this week in numbers"),
         ("S", "sprint: progress and burndown"),
+        (",", "settings: GitHub, updates, theme, focus and the rest"),
         ("?", "this help"),
         ("q   ctrl-c", "quit"),
         ("", ""),
@@ -988,6 +997,36 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         Line::from(vec![Span::styled(format!("{k:>17}"), style), Span::styled(format!("   {d}"), fg(TEXT))])
     }));
     let (r, block) = overlay(f, centered(area, 60, lines.len() as u16 + 3), "keys", "j k scroll · q closes", MAUVE);
+    scrolling(f, r, block, lines, sc);
+}
+
+/// The settings screen: each config key with its value and where it came from, the picked row marked, and the
+/// version with any newer release above them.
+fn settings(f: &mut Frame, area: Rect, row: usize, update: Option<&str>, sc: &mut Scroll) {
+    let c = crate::config::get();
+    let current = crate::update::CURRENT;
+    let mut lines = vec![match update {
+        Some(v) => Line::from(vec![Span::styled(format!("  huddle {current}  "), fg(TEXT)), Span::styled(format!("⬆ {v} is out: press U to install it"), bold(GREEN))]),
+        None => Line::from(vec![Span::styled(format!("  huddle {current}  "), fg(TEXT)), Span::styled("c checks GitHub for a newer release", fg(DIM))]),
+    }];
+    lines.push(Line::styled(format!("  {}", c.file.display()), fg(DIM)));
+    lines.push(Line::raw(""));
+    for (i, key) in crate::tui::SETTINGS.iter().enumerate() {
+        let picked = i == row;
+        let from = if c.set.contains(key) { "" } else { "  (default)" };
+        let mut value = crate::tui::setting_text(key);
+        if value.is_empty() {
+            value = "—".into();
+        }
+        lines.push(Line::from(vec![
+            Span::styled(if picked { " ▶ " } else { "   " }, bold(PINK)),
+            Span::styled(format!("{key:<20}"), if picked { bold(PINK) } else { fg(TEXT) }),
+            Span::styled(value, bold(if picked { YELLOW } else { BLUE })),
+            Span::styled(from, fg(DIM)),
+        ]));
+    }
+    let hint = "↑↓ pick · enter change · c check · U update · q closes";
+    let (r, block) = overlay(f, centered(area, 76, lines.len() as u16 + 4), "settings", hint, MAUVE);
     scrolling(f, r, block, lines, sc);
 }
 

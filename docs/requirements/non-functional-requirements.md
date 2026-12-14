@@ -21,7 +21,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
-| NFR-PRIV-1 | Keep all data in one local SQLite file; make no network calls other than running the local `git`, unless the user sets `github = true`, when `gh` reads their pull requests | Done | No HTTP client in the dependency tree; the subprocesses are `git`, and `gh` only with `github = true` (6 s for all of one sync, then killed) |
+| NFR-PRIV-1 | Keep all data in one local SQLite file; make no network calls other than running the local `git`, except a once-a-day check of GitHub Releases for a newer huddle (`curl`, sending nothing about the user; `update_check = false` turns it off) and, when the user sets `github = true`, `gh` reading their pull requests | Done | No HTTP client in the dependency tree; the subprocesses are `git`, `curl` for the update check (6 s, then killed; never for an in-memory board), and `gh` only with `github = true` |
 | NFR-PRIV-2 | Collect no telemetry or usage data | Done | No telemetry code |
 | NFR-PRIV-3 | Let the user choose the board file, the same for every entry point: `db` in the config file (read by the CLI, MCP server, terminal board and both hooks), or `SCRUM_DB`, which still wins | Done | `config.rs`, `board.rs` (`db_source`); test `every_entry_point_reads_one_config_file` |
 

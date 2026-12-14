@@ -64,7 +64,9 @@ pub fn usage() -> String {
   backup [--out file]          a consistent copy of the board file (default: next to it, named with the date and time)
   config                       the settings in force (board file, workdays, end of day, focus length, theme, colours, intro)
                                and where each came from; `config path` prints the config file, `config init` writes a
-                               commented one if there is none
+                               commented one if there is none; `config set <key> <value>` changes one (github true,
+                               focus_minutes 50, workdays "mon, tue", definition_of_done "Tests pass; Docs updated")
+  upgrade [check]              install the latest release from GitHub (check: only say whether there is one)
 Titles, names, note text and paths with spaces go in quotes ("Fix the login") or after -- (add --due fri -- Fix the login).
 dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo (no time means end_of_day, 18:00)"##,
         board::db_file().unwrap_or_else(|e| e.0),
@@ -196,6 +198,7 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("next", _) => s(1, (0, 0), false, &["project", "sprint", "limit"]),
         ("sync", _) => s(1, (0, 0), false, &[]),
         ("issue", _) => s(1, (1, 1), false, &[]),
+        ("upgrade", _) => s(1, (0, 1), false, &[]),
         ("note", _) => s(1, (1, 1), true, &["kind", "task", "project"]),
         ("notes", _) => s(1, (0, 0), false, &["task", "project", "kind", "limit", "offset", "with-total"]),
         ("project", Some("add")) => s(2, (1, 2), false, &["no-hook", "replace"]),
@@ -292,7 +295,8 @@ pub fn config(args: &[String]) -> Result<Out> {
     let sub = a.pos.get(1).map(String::as_str);
     let words = if sub.is_some() { 2 } else { 1 };
     let what = a.pos[..words].join(" ");
-    check(&a, &Spec { words, args: (0, 0), text: false, opts: &[] }, &what)?;
+    let n = if sub == Some("set") { (2, 2) } else { (0, 0) };
+    check(&a, &Spec { words, args: n, text: false, opts: &[] }, &what)?;
     let (file, _) = crate::config::path_from(|k| std::env::var_os(k), cfg!(windows))?;
     match sub {
         None => {
@@ -305,7 +309,12 @@ pub fn config(args: &[String]) -> Result<Out> {
             let v = serde_json::json!({ "file": file.to_string_lossy(), "created": created });
             Ok(if created { Out::Json(v) } else { Out::JsonNote(v, format!("huddle: {} already exists; left it as it is", file.display())) })
         }
-        Some(s) => err(format!("config: unknown \"{s}\"; use config, config path or config init\n\n{}", usage())),
+        Some("set") => {
+            let (key, typed) = (a.pos[2].as_str(), a.pos[3].as_str());
+            let c = crate::config::set(key, &crate::config::toml_value(key, typed))?;
+            Ok(Out::Json(serde_json::json!({ "file": c.file.to_string_lossy(), "set": key, "value": c.view(board::db_source())["settings"][key]["value"] })))
+        }
+        Some(s) => err(format!("config: unknown \"{s}\"; use config, config path, config init or config set\n\n{}", usage())),
     }
 }
 
@@ -410,6 +419,11 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             json(board::next_task(db, o("project"), o("sprint"), limit, now())?)
         }
         "sync" => json(crate::github::sync(db, None, now())?),
+        "upgrade" => match arg(0) {
+            Some("check") => json(crate::update::check(db, now())?),
+            None => Ok(Out::Text(crate::update::install(db, now())?)),
+            Some(w) => err(format!("upgrade takes nothing, or check, not \"{w}\"")),
+        },
         "issue" => json(crate::github::create_issue(db, need(arg(0), "task id")?, now())?),
         "note" => json(board::add_note(db, need(arg(0), "note text")?, o("kind"), o("task"), o("project"), now())?),
         "notes" => {

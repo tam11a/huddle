@@ -41,13 +41,13 @@ Facts come from the board, words come from Claude: it can't invent a task, commi
 | ✋ | **Ask before bulk changes.** Creating or changing more than one task, starting a sprint or planning the day needs your yes. | PR-3 |
 | 🗂️ | **One file, one binary.** Every surface reads and writes the same SQLite file through the same rules. | PR-4 |
 | ⌨️ | **Usable without Claude.** The terminal board and the CLI cover daily work on their own. | PR-5 |
-| 🔒 | **Nothing leaves your machine.** All data is one local file, and huddle makes no network calls unless you turn on GitHub (`github = true`), when it reads your pull requests with `gh`. | NFR-PRIV-1 |
+| 🔒 | **Nothing leaves your machine.** All data is one local file. The only network calls are a once-a-day check for a newer huddle release (it sends nothing about you; `update_check = false` turns it off) and, if you turn on GitHub (`github = true`), reading your pull requests with `gh`. | NFR-PRIV-1 |
 
 <p align="center"><img src="docs/assets/readme/flow.svg" alt="Five steps from left to right: you tell Claude what happened, Claude moves the task over MCP, your commits move tasks too, every change is logged to one local SQLite file, and the stand-up is written from those facts only." width="100%"></p>
 
 ## How it fits together
 
-<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls unless you turn on GitHub." width="100%"></p>
+<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle's only network calls are a daily check for a newer release and, if you turn it on, GitHub." width="100%"></p>
 
 - **Every rule lives in `src/board.rs`.** The CLI, MCP server, terminal board and hooks only call it, so a task moved by Claude, a key or a commit leaves the same trail (ADR-3).
 - **One SQLite file, in WAL mode,** so Claude's MCP server and the terminal board can write at the same time (ADR-2).
@@ -94,6 +94,8 @@ On Windows, in PowerShell:
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.ps1 | iex"
 ```
 
+**Updating.** huddle checks GitHub for a newer release once a day and says so on the board and at the start of a Claude Code session. Press `,` then `U` on the board, or run `huddle upgrade`, to install it the same way as above (`huddle upgrade check` only looks).
+
 Or download your platform's archive from [Releases](https://github.com/tam11a/huddle/releases), compare it with its `.sha256` file, and put `huddle` (`huddle.exe`) on your `PATH`. `huddle --version` says which version you have.
 
 **From source.** With Rust (edition 2024, so rustc 1.85 or newer):
@@ -133,7 +135,7 @@ huddle
 | See the board | Run `huddle` in a terminal (it refreshes every 2 s, so you can watch Claude change it) |
 | Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
 | Find your data | `~/.local/share/huddle/scrum.db`, or the `db` in your config file; `huddle config` says which ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
-| Change settings | `huddle config init` writes a commented config file (`huddle config path` says where): board file, work week, end of day, focus length, light or mono theme, 256 colours, intro on/off ([TR-DATA-8](docs/requirements/technical-requirements.md#data-storage)) |
+| Change settings | Press `,` on the board: pick a setting with `↑` `↓`, and `enter` changes it (GitHub on or off, update check, theme, focus length, work week, Definition of Done and the rest). Or `huddle config set github true`. Either one keeps the comments in your config file. Or edit it yourself: `huddle config init` writes a commented config file (`huddle config path` says where): board file, work week, end of day, focus length, light or mono theme, 256 colours, intro on/off ([TR-DATA-8](docs/requirements/technical-requirements.md#data-storage)) |
 | Read a whole task | Press `enter` on it: description, subtasks, time and history; `E` writes the description, `f` starts focus, `esc` closes |
 | Change priority, or see older done work | `p` or `+` raises, `-` lowers; `D` switches done between today and the last 7 days |
 | See what went wrong | `?` lists the keys and the last 20 errors |
@@ -165,7 +167,8 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle export --format md` | Prints the board as Markdown; `--format json` is everything, for `import`; `csv` is tasks; `--out file` writes a new file |
 | `huddle import board.json` | Restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids; the same export twice needs `--force`). Reads UTF-8, with or without a byte-order mark, and UTF-16 with one |
 | `huddle backup` | Copies the board file safely, even while Claude is using it, to a dated file next to it (or `--out file`) |
-| `huddle config` | Prints the settings in force and where each came from; `config path` prints the file, `config init` writes a commented one |
+| `huddle config` | Prints the settings in force and where each came from; `config path` prints the file, `config init` writes a commented one, `config set <key> <value>` changes one |
+| `huddle upgrade` | Installs the latest release from GitHub; `huddle upgrade check` only says whether there is one |
 | `cargo build --release` | Builds the release binary |
 | `cargo test` | Runs the unit tests and the end-to-end tests |
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | Formats the code and checks it the way CI does |
