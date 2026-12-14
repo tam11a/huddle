@@ -18,6 +18,8 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - TaskCreated and TaskCompleted: a to-do of Claude's that names a board task (#12) of this folder's project starts it, and completing the to-do finishes it (review while criteria aren't met). To-dos naming no task change nothing.
   - Stop: once per session, when files in a registered repo changed and no task moved, Claude is asked to move the matching task or say there is none.
 - **MCP:** the board at a glance as the resource `huddle://board`, and `mcp_tools = "lean"` in the config for a smaller tool set.
+- **Pull requests (opt-in):** with `github = true` in the config, `huddle sync` and the session hook read your pull requests through `gh`: opening one that names a task (#12, or a branch like `12-fix-login`) sends it to review, merging it finishes it, and `refs #12` only links it. Stand-up facts list pull requests opened, merged and reviewed. This is huddle's only network call, and it's off by default.
+- **Branches and links:** a commit on a branch named for a task (`12-fix-login`) starts it; `refs #12`, `see #12` and `re #12` in a commit link it without moving it.
 - **Sprints:** edit and reopen a sprint (`update_sprint`, `sprint edit`, `sprint reopen`); close it `into` another sprint or a `new` next one, moving its unfinished work; the burndown draws scope added mid-sprint from the day it came in (`planned`, `added`, per-day `scope`); and `capacity` suggests a load from the last three closed sprints.
 - **An inbox:** a status for quick capture (migration 6). `facts` lists it, "plan today" clears it first, `next_task` skips it, and the board shows the column when it has tasks or you move onto it.
 

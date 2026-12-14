@@ -53,7 +53,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-PROJ-2 | On registration, install a post-commit hook in the repo's own `.git/hooks` (or a `core.hooksPath` inside the git folder or ignored by git), adding one line to an existing sh hook, before a closing `exit` of any kind; it can be skipped (`--no-hook`). A hooks folder outside the repo or tracked in it (husky's `.husky/`), a hook in another language, and one whose end can't be read safely (such as `exec`) are left alone, and the result names the line to add; the line for a tracked hook does nothing where huddle isn't installed | Done | `hooks.rs:202` |
 | FR-PROJ-3 | After a new commit (not an amend, rebase or cherry-pick), in the repo or any of its worktrees, start tasks named as `#12` (from backlog or todo) and finish tasks after a closing word (`fixes #12, #13`), only within that repo's project; tasks with no project never move. A GitHub `(#45)` squash suffix, links and code spans are skipped; a bare `#45` meaning a GitHub issue can still match. The hook runs `huddle` or `huddle.cmd` and says on stderr when nothing moved, without blocking the commit | Done | `hooks.rs:142` |
 | FR-PROJ-4 | Include the user's own commits (by each repo's `user.email`) from every registered project in stand-up facts | Done | `board.rs:1003` |
-| FR-PROJ-5 | Move tasks from branch names and pull-request events (opened → review, merged → done); link without moving on `refs #12` | Planned | — |
+| FR-PROJ-5 | Move tasks from branch names and pull-request events: a commit on a branch named for a task (`12-fix-login`) starts it; with `github = true`, `huddle sync` (and the session hook, for the folder's project) reads your pull requests through `gh`: opened → review (doing while a draft), merged → done (review while criteria aren't met), for each task the title, body or branch names; `refs #12` (or `see`, `re`, `related`) links without moving. The first sync of a project only sets a starting point; only your own pull requests move tasks | Done | `github.rs` `apply_prs`, `hooks.rs` `branch_ref` |
 
 ## Notes
 
@@ -86,7 +86,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, the inbox, decisions, commits, last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
+| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, the inbox, decisions, commits, pull requests opened, merged and reviewed (from `huddle sync`), last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
 | FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak (weekdays only, no cap), cycle time (median and average, for tasks seen in doing), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:1191` |
 | FR-FACT-3 | Report on a month or a custom range and compare with the previous period | Planned | — |
 

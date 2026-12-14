@@ -283,7 +283,7 @@ fn migrate(db: &Connection) -> Result<()> {
 }
 
 /// Runs `f` in a write transaction; inside one already (one board call made of others), it joins that one.
-fn tx<T>(db: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn tx<T>(db: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     if !db.is_autocommit() {
         return f();
     }
@@ -2151,7 +2151,7 @@ impl CommitLog {
     }
 }
 
-enum Ran {
+pub(crate) enum Ran {
     Out(String),
     Failed,
     NoGit,
@@ -2160,7 +2160,7 @@ enum Ran {
 
 /// Runs a command for at most `limit`; past that it is killed. Its output is read on another thread, so a full
 /// pipe can't stall it.
-fn run_for(cmd: &mut Command, limit: Duration) -> Ran {
+pub(crate) fn run_for(cmd: &mut Command, limit: Duration) -> Ran {
     let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ran::NoGit,
@@ -2252,6 +2252,24 @@ pub fn commits(db: &Connection, from: i64, to: i64) -> CommitLog {
     }
 }
 
+/// Pull requests opened, merged and reviewed in [from, to), as `huddle sync` recorded them from GitHub.
+fn pull_requests(db: &Connection, from: i64, to: i64) -> Result<Value> {
+    let rows = db
+        .prepare(
+            "SELECT type, payload FROM events WHERE type IN ('pr.open', 'pr.merge', 'pr.review')
+             AND created_at >= ?1 AND created_at < ?2 ORDER BY created_at, id",
+        )?
+        .query_map([from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(what, p)| {
+            let p: Value = serde_json::from_str(&p).unwrap_or_default();
+            json!({ "what": crate::github::what(&what), "project": p["project"], "number": p["number"], "title": p["title"], "url": p["url"], "review": p.get("state") })
+        })
+        .collect())
+}
+
 /// The most recent day before today with any board activity or commits; yesterday if there's no history.
 fn last_workday(db: &Connection, now: i64, log: &CommitLog) -> Result<(i64, i64)> {
     let today = start_of_day(now);
@@ -2340,6 +2358,7 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
         "inbox": briefs(&|t| t.status == "inbox"),
         "decisions": decisions,
         "commits": log.commits.iter().filter(|c| c.at >= from && c.at < to).map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
+        "pull_requests": pull_requests(db, from, to)?,
         "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "written_iso": iso_local(at), "text": text })),
         "time": time_in(db, from, to)?,
         "sprints": live_sprints(db, now)?,

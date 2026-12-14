@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const KEYS: [&str; 9] = ["db", "workdays", "end_of_day", "focus_minutes", "theme", "colors", "intro", "definition_of_done", "mcp_tools"];
+pub const KEYS: [&str; 10] = ["db", "workdays", "end_of_day", "focus_minutes", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github"];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
@@ -30,6 +30,8 @@ pub struct Config {
     pub theme: &'static str,
     pub colors: &'static str,
     pub intro: bool,
+    /// lets huddle run `gh` (the only network call it makes) to read pull requests; off unless set
+    pub github: bool,
     /// Acceptance criteria every new task gets, so none is done until they are met.
     pub definition_of_done: Vec<String>,
     /// "all" tools over MCP, or the "lean" set for daily work.
@@ -53,6 +55,7 @@ impl Default for Config {
             theme: "dark",
             colors: "auto",
             intro: true,
+            github: false,
             definition_of_done: vec![],
             mcp_tools: "all",
             set: vec![],
@@ -161,10 +164,10 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
             let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
             match (key, &v) {
                 ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
-                ("intro", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
-                    return Err(at(format!("intro must be true or false in lower case: intro = {}", w.to_lowercase())));
+                ("intro" | "github", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
+                    return Err(at(format!("{key} must be true or false in lower case: {key} = {}", w.to_lowercase())));
                 }
-                ("intro", Toml::Bare(w)) => return Err(at(format!("intro must be true or false, not {w}"))),
+                ("intro" | "github", Toml::Bare(w)) => return Err(at(format!("{key} must be true or false, not {w}"))),
                 ("focus_minutes", Toml::Bare(w)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {w}"))),
                 ("workdays", Toml::Bare(w)) => return Err(at(format!("workdays must be a list like [\"mon\", \"tue\"], not {w}"))),
                 ("definition_of_done", Toml::List(items)) => {
@@ -183,6 +186,7 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
                 ("mcp_tools", Toml::Str(s)) => c.mcp_tools = one_of(s, &MCP_TOOLS, key).map_err(at)?,
                 ("intro", Toml::Bool(b)) => c.intro = *b,
+                ("github", Toml::Bool(b)) => c.github = *b,
                 ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
                 ("focus_minutes", _) => return Err(want("a whole number")),
@@ -353,6 +357,7 @@ impl Config {
                 "theme": item(json!(self.theme), self.from("theme")),
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
+                "github": item(json!(self.github), self.from("github")),
                 "definition_of_done": item(json!(self.definition_of_done), self.from("definition_of_done")),
                 "mcp_tools": item(json!(self.mcp_tools), self.from("mcp_tools")),
             }
@@ -399,6 +404,12 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 # The tools Claude gets over MCP: "all", or "lean" (tasks, next task, notes and facts only; sprints, timers, projects
 # and reports stay on the command line). Fewer tools leave Claude more room.
 # mcp_tools = "all"
+
+# Pull requests on GitHub, read with the `gh` CLI (installed and signed in). This is the only network call huddle
+# makes, so it's off unless you turn it on. When on, `huddle sync` and the session hook read your pull requests:
+# opening one that names a task (#12, or a branch like 12-fix-login) sends it to review, merging it finishes it, and
+# "refs #12" only links it. Stand-ups then list pull requests opened, merged and reviewed.
+# github = false
 "#;
 
 /// Writes TEMPLATE to the config file unless one is already there; true when it wrote one.

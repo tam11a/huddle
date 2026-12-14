@@ -3,6 +3,7 @@
 mod board;
 mod cli;
 mod config;
+mod github;
 mod hooks;
 mod mcp;
 mod time;

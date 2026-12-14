@@ -33,6 +33,8 @@ pub fn usage() -> String {
                                --deleted lists the trash; --with-total prints {{tasks, total, offset, has_more}}
   show <id>                    one task in full: subtasks, notes, time entries, history (deleted ones too)
   next [--project p] [--sprint id|current] [--limit n]   the task to work on next, by urgency, with why, and the n after it
+  sync                         read your pull requests with gh (needs github = true in the config): opened → review,
+                               merged → done, for the task each names (#12, or a branch like 12-fix-login)
                                (default 3); work waiting on an unfinished task isn't ready
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint reopen <id>
@@ -184,6 +186,7 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("list", _) => s(1, (0, 0), false, &["status", "all", "deleted", "project", "query", "due-before", "sprint", "tag", "parent", "limit", "offset", "with-total"]),
         ("show", _) => s(1, (1, 1), false, &[]),
         ("next", _) => s(1, (0, 0), false, &["project", "sprint", "limit"]),
+        ("sync", _) => s(1, (0, 0), false, &[]),
         ("note", _) => s(1, (1, 1), true, &["kind", "task", "project"]),
         ("notes", _) => s(1, (0, 0), false, &["task", "project", "kind", "limit", "offset", "with-total"]),
         ("project", Some("add")) => s(2, (1, 2), false, &["no-hook", "replace"]),
@@ -392,6 +395,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             let (limit, _) = board::paging(o("limit").or(Some("3")), None, 3)?;
             json(board::next_task(db, o("project"), o("sprint"), limit, now())?)
         }
+        "sync" => json(crate::github::sync(db, None, now())?),
         "note" => json(board::add_note(db, need(arg(0), "note text")?, o("kind"), o("task"), o("project"), now())?),
         "notes" => {
             let (limit, offset) = board::paging(o("limit"), o("offset"), board::PAGE)?;
