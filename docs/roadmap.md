@@ -41,7 +41,7 @@ flowchart LR
 
 | Item | Requirements |
 |---|---|
-| Task dependencies (`blocked_by`) and a `next_task` tool with an urgency score | FR-TASK-10 |
+| **Done:** task dependencies (`blocked_by`) and a `next_task` tool with an urgency score | FR-TASK-10 |
 | Acceptance criteria per task; an optional Definition of Done checked on done | FR-TASK-11 |
 | An `inbox` status for quick capture, cleared in "plan my day" | FR-TASK-12 |
 | Claude Code hooks: mirror TaskCreated/TaskCompleted; a Stop hook for work with no task moved | FR-HOOK-2 |

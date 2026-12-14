@@ -6,6 +6,11 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 ### Added
 
+- **Dependencies and `next_task`:**
+  - A task can wait on others (`blocked_by`, `--blocked-by`); it shows `waiting_on` until they are done, and a loop is refused.
+  - `next_task` (`huddle next`) picks the most urgent task nothing holds up and says why: priority, due date, work already started, tasks waiting on it, the running sprint and age.
+  - The board shows "⧗ waiting on #3" on a task's strip and page, and exports and imports carry dependencies.
+
 - **Prebuilt binaries:**
   - A release workflow builds huddle for Linux (x86_64, aarch64), macOS (x86_64, Apple silicon) and Windows (x86_64) when a `v*` tag is pushed.
   - Archives, SHA-256 checksums and shell and PowerShell installers are uploaded to the GitHub release.

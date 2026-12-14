@@ -32,7 +32,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TASK-7 | Make a task a subtask by giving it a parent; the parent reports done/total subtasks. Loops (A→B→A) and deleted parents are refused | Done | `board.rs:492` |
 | FR-TASK-8 | Repeat a task daily, on weekdays, weekly or monthly; finishing it creates the next copy in todo, due at the next turn and never in the past, with the same parent and sprint (the current one if that sprint has closed). Monthly keeps its day (31 Jan → 28 Feb → 31 Mar). Reopening withdraws an untouched copy and finishing again reuses it, so undo never leaves duplicates | Done | `board.rs:628` |
 | FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. Pages of 50 by default (`limit` up to 500, `offset`), with the total and `has_more`, so a cut-off list says so; the CLI keeps a plain array and says it on stderr, or prints the object with `--with-total` | Done | `board.rs:850` |
-| FR-TASK-10 | Record that a task is blocked by others, and recommend the next ready task by an urgency score | Planned | — |
+| FR-TASK-10 | Record that a task is blocked by others (`blocked_by`; `waiting_on` while any isn't done; loops refused), and recommend the next ready task by an urgency score with the reasons (`next_task`, `huddle next`); the board shows "⧗ waiting on" | Done | `board.rs` `set_deps`, `next_task` |
 | FR-TASK-11 | Hold acceptance criteria per task and refuse done until they are met (optional Definition of Done) | Planned | — |
 | FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
 
@@ -95,7 +95,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize` (agreeing a protocol version), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; notifications get no reply; malformed messages get the JSON-RPC error codes | Done | `mcp.rs` |
-| FR-MCP-2 | Offer 17 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
+| FR-MCP-2 | Offer 18 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
 | FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
 | FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill). **Gap:** no board-summary resource yet | Partial | `mcp.rs` |

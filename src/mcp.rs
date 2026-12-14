@@ -237,31 +237,34 @@ impl Args<'_> {
             v => err(format!("{k} must be true or false, got {v}")),
         }
     }
-    /// ["a", "b"] or "a, b". In a list, every tag must be a string without a comma (a comma separates tags).
-    fn tags(&self) -> Result<Option<String>> {
-        match &self.0["tags"] {
+    /// ["a", "b"] or "a, b". In a list, every item must be a string (or, for ids, a number) without a comma (a comma
+    /// separates them).
+    fn list(&self, k: &str) -> Result<Option<String>> {
+        match &self.0[k] {
             Value::Array(t) => {
-                let mut tags = vec![];
+                let mut items = vec![];
                 for x in t {
-                    match x.as_str() {
-                        Some(s) if s.contains(',') => return err(format!("a tag can't contain a comma: \"{s}\"; give each tag on its own")),
-                        Some(s) => tags.push(s),
-                        None => return err(format!("tags must be strings, got {x}")),
+                    match x {
+                        Value::String(s) if s.contains(',') => return err(format!("an item of {k} can't contain a comma: \"{s}\"; give each on its own")),
+                        Value::String(s) => items.push(s.clone()),
+                        Value::Number(n) if k != "tags" => items.push(n.to_string()),
+                        _ => return err(format!("{k} must be strings, got {x}")),
                     }
                 }
-                Ok(Some(tags.join(",")))
+                Ok(Some(items.join(",")))
             }
-            _ => self.s("tags"),
+            _ => self.s(k),
         }
     }
 }
 
-pub const TOOLS: [&str; 17] = [
+pub const TOOLS: [&str; 18] = [
     "add_task",
     "move_task",
     "update_task",
     "list_tasks",
     "get_task",
+    "next_task",
     "add_note",
     "list_notes",
     "add_project",
@@ -279,7 +282,8 @@ pub const TOOLS: [&str; 17] = [
 fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
     let a = Args(a);
     let (project, due, priority, status, description) = (a.s("project")?, a.s("due")?, a.s("priority")?, a.s("status")?, a.s("description")?);
-    let (sprint, points, parent, repeats, tags, reason) = (a.s("sprint")?, a.s("points")?, a.s("parent")?, a.s("repeats")?, a.tags()?, a.s("reason")?);
+    let (sprint, points, parent, repeats, tags, reason) = (a.s("sprint")?, a.s("points")?, a.s("parent")?, a.s("repeats")?, a.list("tags")?, a.s("reason")?);
+    let blocked_by = a.list("blocked_by")?;
     let n = now();
     Ok(match name {
         "add_task" => board::add_task(
@@ -297,6 +301,7 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 parent: parent.as_deref(),
                 recur: repeats.as_deref(),
                 tags: tags.as_deref(),
+                blocked_by: blocked_by.as_deref(),
             },
             n,
         )?
@@ -322,6 +327,7 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
                 parent: parent.as_deref(),
                 recur: repeats.as_deref(),
                 tags: tags.as_deref(),
+                blocked_by: blocked_by.as_deref(),
             },
             n,
         )?
@@ -347,6 +353,10 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
             .view("tasks", Task::view)
         }
         "get_task" => board::task_detail(db, &a.need("id")?, n)?,
+        "next_task" => {
+            let (limit, _) = board::paging(a.s("limit")?.as_deref().or(Some("3")), None, 3)?;
+            board::next_task(db, project.as_deref(), sprint.as_deref(), limit, n)?
+        }
         "add_note" => board::add_note(db, &a.need("content")?, a.s("kind")?.as_deref(), a.s("task")?.as_deref(), project.as_deref(), n)?,
         "list_notes" => {
             let (limit, offset) = board::paging(a.s("limit")?.as_deref(), a.s("offset")?.as_deref(), board::PAGE)?;
@@ -406,6 +416,7 @@ fn tools() -> Value {
     let parent = text("The parent task's id, which makes this a subtask; \"none\" or \"\" clears");
     let repeats = json!({ "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly", "none", ""], "description": "Finishing it makes the next copy, due at the next turn; \"none\" or \"\" clears" });
     let tags = json!({ "type": "array", "items": { "type": "string" }, "description": "Tags, like [\"frontend\", \"bug\"]. A tag can't contain a comma" });
+    let blocked_by = json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "The tasks this one waits for, like [\"#3\", \"#4\"]: it isn't ready until they are done. Replaces the list; [] clears it" });
     let mut tools = json!([
         {
             "name": "add_task",
@@ -423,6 +434,7 @@ fn tools() -> Value {
                 "parent": parent,
                 "repeats": repeats,
                 "tags": tags,
+                "blocked_by": blocked_by,
             }},
         },
         {
@@ -453,6 +465,7 @@ fn tools() -> Value {
                 "parent": parent,
                 "repeats": repeats,
                 "tags": { "type": "array", "items": { "type": "string" }, "description": "Replaces the tags; [] clears them" },
+                "blocked_by": blocked_by,
             }},
         },
         {
@@ -476,6 +489,16 @@ fn tools() -> Value {
             "description": "One task in full, deleted or not: its details, subtasks, notes, time entries and latest changes.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": id } },
+        },
+        {
+            "name": "next_task",
+            "description": "What to work on next: the most urgent open task nothing holds up, with its urgency score and why (priority, due date, already started, tasks waiting on it, the running sprint, age), the next few after it, and the tasks waiting on unfinished work. Use it when the user asks what to do next.",
+            "annotations": read_only,
+            "inputSchema": { "type": "object", "properties": {
+                "project": text("Only this project's tasks"),
+                "sprint": text("Only this sprint's tasks: an id or \"current\""),
+                "limit": json!({ "type": ["integer", "string"], "description": "How many to list after the next one, 1-20; defaults to 3" }),
+            }},
         },
         {
             "name": "add_note",

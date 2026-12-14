@@ -466,6 +466,7 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
                     parent: parent.as_deref(),
                     recur: recur.as_deref(),
                     tags: tags.as_deref(),
+                    blocked_by: None,
                 },
                 now,
             )?;
@@ -1903,6 +1904,19 @@ then the receipt",
         assert!(s.err && s.standup.is_none(), "{}", s.msg);
         assert_eq!(s.errors.len(), ERRORS);
         assert_eq!(s.errors[0].1, "old 1");
+    }
+
+    #[test]
+    fn a_task_waiting_on_another_says_so_on_its_strip_and_page() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Build the API", "todo");
+        board::add_task(&db, &NewTask { title: "Build the UI", status: Some("doing"), blocked_by: Some("1"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new(); // the board opens on doing
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "⧗ waiting on #1"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["enter"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "Build the UI") && has(&lines, "⧗ waiting on #1"), "{}", lines.join("\n"));
     }
 
     #[test]

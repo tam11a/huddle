@@ -689,6 +689,9 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
     if let Some(r) = t.blocked_reason.as_ref().filter(|r| !r.is_empty()) {
         lines.push(Line::styled(format!("⊘ blocked: {r}"), fg(RED)));
     }
+    if !t.waiting_on.is_empty() {
+        lines.push(Line::styled(format!("⧗ waiting on {}", waits(&t.waiting_on)), fg(YELLOW)));
+    }
     let mut more = vec![];
     if let Some(sp) = &t.sprint {
         more.push(Span::styled(format!("◆ {sp}   "), fg(MAUVE)));
@@ -1222,6 +1225,10 @@ fn happened(kind: &str, p: &Value) -> String {
     }
 }
 
+fn waits(ids: &[i64]) -> String {
+    ids.iter().map(|i| fmt_id(*i)).collect::<Vec<_>>().join(", ")
+}
+
 /// Everything about one task on a page of its own: the full description, subtasks, time and history.
 fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll) {
     let t = &pg.task;
@@ -1244,6 +1251,9 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
     }
     if let Some(pa) = t.parent_id {
         meta.push(Span::styled(format!("↳ subtask of {}   ", fmt_id(pa)), fg(BLUE)));
+    }
+    if !t.waiting_on.is_empty() {
+        meta.push(Span::styled(format!("⧗ waiting on {}   ", waits(&t.waiting_on)), fg(YELLOW)));
     }
     if let Some(r) = &t.recur {
         meta.push(Span::styled(format!("↻ {r}   "), fg(GREEN)));

@@ -1,6 +1,6 @@
 # Data model
 
-The board is one SQLite file with eight tables at schema version 3. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day.
+The board is one SQLite file with nine tables at schema version 4. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day; migration 4 adds dependencies between tasks.
 
 Part of the [huddle documentation](../README.md). Schema source: `src/board.rs:59`.
 
@@ -55,6 +55,10 @@ erDiagram
         int closed_at
         int created_at
     }
+    deps {
+        int task_id PK, FK "v4: the task that waits"
+        int blocked_by PK, FK "v4: the task it waits for"
+    }
     tags {
         int task_id PK, FK
         text tag PK
@@ -104,6 +108,7 @@ All times are INTEGER epoch milliseconds (UTC). All tables are `STRICT`.
 | `events` | v1 | One change | Append-only; indexed on `created_at` |
 | `sprints` | v2 | A time-boxed set of tasks | `starts_at` is local midnight of the first day; `ends_at` is midnight after the last day; `closed_at` set on close |
 | `tags` | v2 | One tag on one task | Primary key (task_id, tag); cascades on task delete |
+| `deps` | v4 | One task waiting for another | Primary key (task_id, blocked_by); a task can't wait on itself, and `set_deps` refuses a loop; cascades on either task's delete. A blocker that is done or soft-deleted no longer holds the task up |
 | `time_entries` | v2 | One timer run | `ended_at` null while running; at most one open entry in practice |
 
 ### Foreign keys
@@ -116,6 +121,7 @@ All times are INTEGER epoch milliseconds (UTC). All tables are `STRICT`.
 | `tasks.repeat_of` | `tasks.id` | set null |
 | `sprints.project_id` | `projects.id` | set null |
 | `tags.task_id` | `tasks.id` | cascade |
+| `deps.task_id`, `deps.blocked_by` | `tasks.id` | cascade |
 | `time_entries.task_id` | `tasks.id` | cascade |
 | `notes.project_id`, `notes.task_id` | `projects.id`, `tasks.id` | no action |
 
@@ -130,6 +136,7 @@ Tasks are soft-deleted, so the cascades only matter if a row is ever removed by 
 | `tasks_parent` | `tasks(parent_id)` | Subtask counts |
 | `tasks_repeat_of` | `tasks(repeat_of)` | Finding a repeat's copy |
 | `time_task` | `time_entries(task_id)` | Time spent per task |
+| `deps_blocker` | `deps(blocked_by)` | What a task holds up (`next_task`) |
 
 ## Task lifecycle
 
@@ -193,8 +200,9 @@ Timer starts and stops are recorded in `time_entries`, not in `events`.
 | 1 | `projects`, `tasks`, `notes`, `reminders`, `events` | The original schema, never to be edited |
 | 2 | `sprints`, `tags`, `time_entries`; `tasks.sprint_id`, `points`, `parent_id`, `recur`; three indexes | huddle only |
 | 3 | `tasks.repeat_of`, `recur_day`; one index | huddle only |
+| 4 | `deps`; one index | huddle only |
 
-`open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. An older board upgrades the first time huddle opens it; a repeating task from before version 3 keeps the day of its current due date. New schema changes are added as migration 4 and onward; a shipped migration is never edited.
+`open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. An older board upgrades the first time huddle opens it; a repeating task from before version 3 keeps the day of its current due date. New schema changes are added as the next migration; a shipped migration is never edited.
 
 ## Sizes and limits
 
