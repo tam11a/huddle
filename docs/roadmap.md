@@ -1,6 +1,6 @@
 # Roadmap
 
-Four steps took huddle from 0.7.0 to 1.0.0, released on 15 December 2026 as the first tagged release (0.8, 0.9 and 0.10 were never tagged on their own). Each one ships on its own, and each has an exit gate that must hold before the next starts. No dates are set; order matters more than timing for a one-maintainer project.
+Four steps took huddle from 0.7.0 to 1.0.0, released on 15 December 2026 as the first tagged release (0.8, 0.9 and 0.10 were never tagged on their own). Each one ships on its own, and each has an exit gate that must hold before the next starts. No dates are set; order matters more than timing for a one-maintainer project. Next is 1.1, a more comfortable terminal board.
 
 Part of the [huddle documentation](README.md). The reasoning behind each item is in the [December 2026 review](reviews/2026-12-review.md).
 
@@ -77,3 +77,19 @@ flowchart LR
 **Still open after 1.0.0:** every functional requirement is Done. Two others are Partial, and neither can be closed in code alone:
 - **NFR-USE-3 and TR-REL-4 (packaging):** the binaries and installers ship from 1.0.0; Homebrew, Scoop or winget each need a tap or manifest repository.
 - **NFR-SEC-3 (asking before bulk changes):** it's a rule Claude follows, not a check in code. Enforcing it in the MCP server would also block the bulk moves the user has already approved, such as closing a sprint `into` the next one.
+
+## 1.1: A comfortable board
+
+From the [terminal board UX review](reviews/2026-12-tui-ux-review.md): you never type what you could pick, and you never need a config key's spelling.
+
+| Item | Requirements |
+|---|---|
+| A stand-up format you set once (headings, order, style, what lines include), used by the board, the CLI and Claude, with a live preview | FR-FACT-4 |
+| An editor per setting: switches, visible choices, steppers, day toggles for the work week, a list editor for the Definition of Done, plain names, descriptions, reset | FR-TUI-10 |
+| The stand-up on `s` as it will be pasted, copied with `y` | FR-TUI-11 |
+| A darker background by default, near-black like the README and website, or the terminal's own | FR-TUI-12 |
+| Pick lists and quick choices in task prompts, and quick syntax when adding a task | FR-TUI-13 |
+| Every task field editable from the task page | FR-TUI-14 |
+| A command palette on `:`, a footer that never cuts a word, clickable actions | FR-TUI-15 |
+
+**Exit gate:** every setting can be changed without typing a value that could have been picked, and the stand-up on the board is the one Claude writes.
