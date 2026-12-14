@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/readme/banner.svg" alt="huddle: a personal scrum board and stand-up assistant for Claude Code. The huddle logo and tagline on the left; on the right, a small terminal board with doing, review and done columns, where a task card slides from review into done above a chart of tasks done over the last 14 days." width="100%"></p>
 
 <p align="center">
-  <img alt="version 0.7.0" src="https://img.shields.io/badge/version-0.7.0-8839EF?style=flat-square">
+  <img alt="version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-8839EF?style=flat-square">
   <img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-edition%202024-8839EF?style=flat-square&logo=rust&logoColor=white">
   <img alt="ratatui 0.30" src="https://img.shields.io/badge/ratatui-0.30-8839EF?style=flat-square">
   <img alt="SQLite, bundled with rusqlite 0.41" src="https://img.shields.io/badge/SQLite-rusqlite%200.41%2C%20bundled-8839EF?style=flat-square&logo=sqlite&logoColor=white">
@@ -80,7 +80,7 @@ You need git and Claude Code. huddle is one binary with SQLite inside it.
 
 ### Install
 
-**Prebuilt binary (no Rust needed).** From the first tagged release on (0.8; until then, build from source), each release has binaries for Linux (x86_64, ARM64), macOS (Intel, Apple silicon) and Windows (x86_64), with SHA-256 checksums ([releasing](docs/releasing.md)). The install scripts download the right one, check it, and put `huddle` in `~/.cargo/bin`.
+**Prebuilt binary (no Rust needed).** From 1.0.0 on, each release has binaries for Linux (x86_64, ARM64), macOS (Intel, Apple silicon) and Windows (x86_64), with SHA-256 checksums ([releasing](docs/releasing.md)). The install scripts download the right one, check it, and put `huddle` in `~/.cargo/bin`.
 
 On Linux or macOS:
 
