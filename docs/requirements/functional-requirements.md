@@ -98,7 +98,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-MCP-2 | Offer 18 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
 | FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
-| FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill). **Gap:** no board-summary resource yet | Partial | `mcp.rs` |
+| FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill), the board at a glance as the resource `huddle://board`, and a lean tool set (`mcp_tools = "lean"`: tasks, next task, notes and facts) | Done | `mcp.rs`, `board.rs` `board_summary` |
 
 ## CLI
 
@@ -146,4 +146,4 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-HOOK-1 | At Claude Code session start, print what is doing, blocked, in review and overdue (at most 5 tasks a line, about 2,000 characters in all, with the true open count) and whether the folder is a huddle project; offer to register an unregistered repo only on a new session, not on resume, clear or compact; print nothing when there is nothing to say | Done | `hooks.rs:250` |
-| FR-HOOK-2 | Catch work a session did with no task moved (Stop hook) and mirror Claude Code's own task list (TaskCreated, TaskCompleted) | Planned | — |
+| FR-HOOK-2 | Catch work a session did with no task moved: a Stop hook reminds Claude once per session when files in a registered repo changed (uncommitted, or committed since the session began) and no task moved. Mirror Claude Code's own task list where it names the board: a TaskCreated to-do naming #12 starts task 12, TaskCompleted finishes it (review while criteria aren't met); only this folder's project, and to-dos naming no task change nothing | Done | `hooks.rs` `on_stop`, `on_claude_task` |

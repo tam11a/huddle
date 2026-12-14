@@ -405,13 +405,93 @@ pub fn add_project(db: &Connection, slug: &str, path: &Path, hook: bool, replace
     Ok(p)
 }
 
-/// `huddle hook commit`, or `huddle hook session [startup|resume|clear|compact|fork]`.
+/// What Claude Code sends a hook on stdin, or null when there is none (run by hand in a terminal) or it isn't JSON.
+fn hook_input() -> Value {
+    use std::io::{IsTerminal, Read};
+    let mut text = String::new();
+    if std::io::stdin().is_terminal() || std::io::stdin().read_to_string(&mut text).is_err() {
+        return Value::Null;
+    }
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+/// Claude Code's own task list, mirrored where it names the board (TaskCreated, TaskCompleted): a to-do naming #12
+/// starts task 12 when created and finishes it when completed (review instead, while its criteria aren't all met).
+/// As with commits, only tasks of this folder's project move, and a to-do naming no task changes nothing: Claude's
+/// working list isn't copied onto the board, which would add tasks nobody agreed to.
+pub fn on_claude_task(db: &Connection, dir: &Path, completed: bool, input: &Value, now: i64) -> Result<Vec<Value>> {
+    let Some(slug) = project_for(db, dir)? else { return Ok(vec![]) };
+    let text = format!("{}\n{}", input["task_subject"].as_str().unwrap_or(""), input["task_description"].as_str().unwrap_or(""));
+    let mut moved = vec![];
+    for (id, _) in refs(&text) {
+        let f = Filter { status: Some("all"), project: Some(&slug), query: Some(&id.to_string()), ..Default::default() };
+        let Some(t) = board::list_tasks(db, &f, now)?.pop() else { continue };
+        let unmet = t.met() < t.criteria.len();
+        let to = match (completed, t.status.as_str()) {
+            (_, "done") => continue,
+            (false, "inbox" | "backlog" | "todo") => "doing",
+            (true, "review") if unmet => continue,
+            (true, _) if unmet => "review",
+            (true, _) => "done",
+            _ => continue,
+        };
+        board::update_task(db, &id.to_string(), &Patch { status: Some(to), ..Default::default() }, now)?;
+        moved.push(json!({ "id": fmt_id(id), "title": t.title, "from": t.status, "to": to }));
+    }
+    Ok(moved)
+}
+
+/// Notes when a Claude Code session starts, so the Stop hook can tell what moved during it.
+fn session_started(db: &Connection, dir: &Path, input: &Value, now: i64) -> Result<()> {
+    if let Some(id) = input["session_id"].as_str() {
+        board::log_event(db, "session.start", None, json!({ "session": id, "dir": dir.to_string_lossy() }), now)?;
+    }
+    Ok(())
+}
+
+/// The Stop hook's answer: once per session, in a registered repo where files changed (uncommitted, or committed
+/// since the session began) while no task moved on the board, a JSON block that has Claude move the matching task
+/// or say there is none. Otherwise nothing, so Claude stops as usual.
+pub fn on_stop(db: &Connection, dir: &Path, input: &Value, now: i64) -> Result<String> {
+    let Some(session) = input["session_id"].as_str() else { return Ok(String::new()) };
+    if input["stop_hook_active"] == true || project_for(db, dir)?.is_none() {
+        return Ok(String::new());
+    }
+    let since: Option<i64> =
+        db.query_row("SELECT MIN(created_at) FROM events WHERE type = 'session.start' AND json_extract(payload, '$.session') = ?1", [session], |r| r.get(0))?;
+    let Some(since) = since else { return Ok(String::new()) };
+    let (moved, reminded): (bool, bool) = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE created_at >= ?1 AND type IN ('task.status', 'task.add')),
+                EXISTS (SELECT 1 FROM events WHERE type = 'session.remind' AND json_extract(payload, '$.session') = ?2)",
+        rusqlite::params![since, session],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if moved || reminded {
+        return Ok(String::new());
+    }
+    let dirty = git(dir, &["status", "--porcelain"]).is_some_and(|s| !s.trim().is_empty());
+    let committed = git(dir, &["log", "-1", &format!("--since=@{}", since / 1000), "--format=%h"]).is_some_and(|s| !s.trim().is_empty());
+    if !dirty && !committed {
+        return Ok(String::new());
+    }
+    board::log_event(db, "session.remind", None, json!({ "session": session }), now)?;
+    let reason = "huddle: this session changed files in a registered repo, but no task moved on the board. If the work matches a task, move it (move_task) and say so in one line; if it's new work worth tracking, offer to add it; if it matches nothing, say so in one line and stop.";
+    Ok(json!({ "decision": "block", "reason": reason }).to_string())
+}
+
+/// `huddle hook commit`, `huddle hook session [startup|resume|clear|compact|fork]`, `huddle hook claude-task
+/// created|completed` and `huddle hook stop`. Claude Code's hooks get its JSON on stdin.
 pub fn run(db: &Connection, which: Option<&str>, source: Option<&str>, now: i64) -> Result<String> {
     let dir = std::env::current_dir()?;
-    match which {
-        Some("commit") => Ok(commit_lines(&on_commit(db, &dir, now)?)),
-        Some("session") => session_summary(db, &dir, source, now),
-        _ => err("hook commit|session"),
+    match (which, source) {
+        (Some("commit"), _) => Ok(commit_lines(&on_commit(db, &dir, now)?)),
+        (Some("session"), _) => {
+            session_started(db, &dir, &hook_input(), now)?;
+            session_summary(db, &dir, source, now)
+        }
+        (Some("claude-task"), Some(w @ ("created" | "completed"))) => Ok(commit_lines(&on_claude_task(db, &dir, w == "completed", &hook_input(), now)?)),
+        (Some("stop"), _) => on_stop(db, &dir, &hook_input(), now),
+        _ => err("hook commit | session [source] | claude-task created|completed | stop"),
     }
 }
 
@@ -692,6 +772,54 @@ echo \"$@\" > '{}'
         let (ok, stderr) = commit_with_hook(&dir, &bin);
         assert!(ok && !stderr.contains("huddle:"), "{stderr}");
         assert_eq!(fs::read_to_string(&called).unwrap().trim(), "hook commit");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn claudes_own_to_dos_move_only_the_board_tasks_they_name() {
+        let dir = repo("claude-task");
+        let db = open_db(":memory:").unwrap();
+        add_project(&db, "web", &dir.to_string_lossy(), false).unwrap();
+        add_task(&db, &NewTask { title: "Ship login", project: Some("web"), ..Default::default() }, 1).unwrap();
+        add_task(&db, &NewTask { title: "Elsewhere", ..Default::default() }, 1).unwrap(); // no project: never moves
+        let todo = |s: &str| json!({ "session_id": "s1", "task_id": "1", "task_subject": s });
+        assert!(on_claude_task(&db, &dir, false, &todo("Run the linter"), 2).unwrap().is_empty());
+        let moved = on_claude_task(&db, &dir, false, &todo("Finish #1 and look at #2"), 2).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!((status(&db, "1"), status(&db, "2")), ("doing".into(), "todo".into()));
+        on_claude_task(&db, &dir, true, &todo("Finish #1"), 3).unwrap();
+        assert_eq!(status(&db, "1"), "done");
+        // outside a registered repo nothing moves
+        let other = repo("claude-task-other");
+        assert!(on_claude_task(&db, &other, true, &todo("#2"), 4).unwrap().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn stop_reminds_once_when_files_changed_and_no_task_moved() {
+        let dir = repo("stop");
+        let db = open_db(":memory:").unwrap();
+        add_project(&db, "web", &dir.to_string_lossy(), false).unwrap();
+        commit(&dir, "Base");
+        let base = crate::time::now() + 2_000; // the session starts after the commit, in whole seconds
+        let t = |n: i64| base + n * 1_000;
+        let input = json!({ "session_id": "s1", "stop_hook_active": false });
+        session_started(&db, &dir, &input, t(1)).unwrap();
+        assert_eq!(on_stop(&db, &dir, &input, t(2)).unwrap(), ""); // nothing changed yet
+        fs::write(dir.join("a.txt"), "x").unwrap();
+        let out: Value = serde_json::from_str(&on_stop(&db, &dir, &input, t(3)).unwrap()).unwrap();
+        assert_eq!(out["decision"], "block");
+        assert!(out["reason"].as_str().unwrap().contains("no task moved"));
+        assert_eq!(on_stop(&db, &dir, &input, t(4)).unwrap(), ""); // once per session
+        // another session that moved a task isn't reminded; nor is one Claude is already continuing
+        let s2 = json!({ "session_id": "s2" });
+        session_started(&db, &dir, &s2, t(5)).unwrap();
+        assert_eq!(on_stop(&db, &dir, &json!({ "session_id": "s2", "stop_hook_active": true }), t(6)).unwrap(), "");
+        add_task(&db, &NewTask { title: "Tracked", project: Some("web"), ..Default::default() }, t(7)).unwrap();
+        assert_eq!(on_stop(&db, &dir, &s2, t(8)).unwrap(), "");
+        // a session the hook never saw start gets nothing
+        assert_eq!(on_stop(&db, &dir, &json!({ "session_id": "s3" }), t(9)).unwrap(), "");
         fs::remove_dir_all(&dir).unwrap();
     }
 

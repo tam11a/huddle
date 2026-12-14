@@ -63,7 +63,7 @@ The reasoning and trade-offs behind each one are in [design decisions](docs/arch
 .claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
 brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
-hooks/            SessionStart hook that shows Claude what's in flight
+hooks/            Claude Code hooks: what's in flight at session start, task-list mirroring, a Stop reminder
 skills/scrum/     the skill: the tools, rules and rituals Claude follows
 src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks, config file
 tests/            end-to-end tests of the built binary

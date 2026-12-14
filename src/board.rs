@@ -485,7 +485,7 @@ fn check_status(s: &str) -> Result<&'static str> {
     STATUSES.iter().find(|x| **x == s).copied().ok_or_else(|| Error::invalid(format!("status must be one of {}; got \"{s}\"", STATUSES.join(", "))))
 }
 
-fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now: i64) -> Result<()> {
+pub(crate) fn log_event(db: &Connection, kind: &str, task: Option<i64>, payload: Value, now: i64) -> Result<()> {
     db.execute("INSERT INTO events (type, source, task_id, payload, created_at) VALUES (?1, 'scrum', ?2, ?3, ?4)", params![kind, task, payload.to_string(), now])?;
     Ok(())
 }
@@ -1711,6 +1711,34 @@ pub fn close_sprint(db: &Connection, r: &str, now: i64) -> Result<Value> {
 /// Sprints running now, and those whose end has passed but that nobody closed ("over"), so a stand-up can say so.
 fn live_sprints(db: &Connection, now: i64) -> Result<Vec<Value>> {
     Ok(list_sprints(db, false, now)?.into_iter().filter(|s| s["state"] == "running" || s["state"] == "over").collect())
+}
+
+/// The board at a glance, for the MCP resource `huddle://board`: open tasks per status, what's in flight or stuck,
+/// what's due, the inbox, the task to do next, sprints running or over, and any running timer.
+pub fn board_summary(db: &Connection, now: i64) -> Result<Value> {
+    let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?;
+    let (today, tomorrow) = (start_of_day(now), next_day(now));
+    let some = |f: &dyn Fn(&Task) -> bool| open.iter().filter(|t| f(t)).map(Task::brief).collect::<Value>();
+    let counts: Map<String, Value> = STATUSES.iter().filter(|s| **s != "done").map(|s| (s.to_string(), json!(open.iter().filter(|t| t.status == *s).count()))).collect();
+    let timer = running_timer(db)?.map(|(_, task, started)| {
+        let t = get_row(db, task).ok();
+        json!({ "id": fmt_id(task), "title": t.map(|t| t.title), "since": fmt_when(started), "since_iso": iso_local(started) })
+    });
+    Ok(json!({
+        "now": fmt_when(now),
+        "now_iso": iso_local(now),
+        "open": open.len(),
+        "counts": counts,
+        "doing": some(&|t| t.status == "doing"),
+        "blocked": some(&|t| t.status == "blocked"),
+        "review": some(&|t| t.status == "review"),
+        "inbox": some(&|t| t.status == "inbox"),
+        "overdue": some(&|t| t.due_at.is_some_and(|d| d < today)),
+        "due_today": some(&|t| t.due_at.is_some_and(|d| d >= today && d < tomorrow)),
+        "next": next_task(db, None, None, 1, now)?["next"],
+        "sprints": live_sprints(db, now)?,
+        "timer": timer,
+    }))
 }
 
 // ---------- time ----------

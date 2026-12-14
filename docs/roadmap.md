@@ -44,9 +44,9 @@ flowchart LR
 | **Done:** task dependencies (`blocked_by`) and a `next_task` tool with an urgency score | FR-TASK-10 |
 | **Done:** acceptance criteria per task; an optional Definition of Done checked on done | FR-TASK-11 |
 | **Done:** an `inbox` status for quick capture, cleared in "plan my day" | FR-TASK-12 |
-| Claude Code hooks: mirror TaskCreated/TaskCompleted; a Stop hook for work with no task moved | FR-HOOK-2 |
+| **Done:** Claude Code hooks: mirror TaskCreated/TaskCompleted (where a to-do names a task); a Stop hook for work with no task moved | FR-HOOK-2 |
 | **Done:** rituals as MCP prompts; protocol version negotiation; JSON-RPC error codes; `structuredContent` | FR-MCP-5, NFR-COMP-2 |
-| Board summary as an MCP resource; a lean default tool set | FR-MCP-5 |
+| **Done:** board summary as an MCP resource; a lean tool set (`mcp_tools = "lean"`; the default stays `all`, since the rituals use the sprint and report tools) | FR-MCP-5 |
 
 **Exit gate:** asked "what next?", Claude picks a task using only `next_task`, and a session that edits code without moving a task gets a reminder.
 

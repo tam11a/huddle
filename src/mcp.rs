@@ -125,18 +125,34 @@ impl<'a> Session<'a> {
                 self.version = negotiate(asked);
                 json!({
                     "protocolVersion": self.version,
-                    "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
+                    "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false }, "resources": { "listChanged": false } },
                     "serverInfo": { "name": "huddle", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": INSTRUCTIONS,
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": tools() }),
+            "tools/list" => json!({ "tools": offered() }),
             "tools/call" => match self.call_tool(params) {
                 Ok(r) => r,
                 Err((code, message)) => return Some(error(id, code, message)),
             },
             "prompts/list" => json!({ "prompts": prompts() }),
+            "resources/list" => json!({ "resources": [{
+                "uri": BOARD_URI,
+                "name": "board",
+                "title": "The huddle board",
+                "description": "The board at a glance: open tasks per status, doing, blocked, review, the inbox, overdue, due today, the task to do next, sprints and any running timer",
+                "mimeType": "application/json",
+            }] }),
+            "resources/templates/list" => json!({ "resourceTemplates": [] }),
+            "resources/read" => match params["uri"].as_str() {
+                Some(BOARD_URI) => match board::board_summary(self.db, now()) {
+                    Ok(v) => json!({ "contents": [{ "uri": BOARD_URI, "mimeType": "application/json", "text": v.to_string() }] }),
+                    Err(e) => return Some(error(id, -32603, e.0)),
+                },
+                Some(u) => return Some(error(id, -32002, format!("Resource not found: {u}"))),
+                None => return Some(error(id, -32602, "resources/read needs a uri")),
+            },
             "prompts/get" => match get_prompt(params) {
                 Ok(r) => r,
                 Err(message) => return Some(error(id, -32602, message)),
@@ -153,6 +169,9 @@ impl<'a> Session<'a> {
         let Some(name) = params["name"].as_str() else { return Err((-32602, "tools/call needs a tool name".into())) };
         if !TOOLS.contains(&name) {
             return Err((-32602, format!("Unknown tool: {name}")));
+        }
+        if !offers(name) {
+            return Err((-32602, format!("{name} isn't offered: the config file sets mcp_tools = \"lean\"; set it to \"all\", or run `huddle` on the command line")));
         }
         let empty = Value::Object(Map::new());
         let args = match &params["arguments"] {
@@ -274,6 +293,25 @@ impl Args<'_> {
             _ => self.s(k),
         }
     }
+}
+
+const BOARD_URI: &str = "huddle://board";
+
+/// The tools a lean server offers (`mcp_tools = "lean"` in the config file): daily work, without sprints, timers,
+/// projects or reports, which the CLI still covers.
+const LEAN: [&str; 8] = ["add_task", "move_task", "update_task", "list_tasks", "get_task", "next_task", "add_note", "facts"];
+
+fn offers(name: &str) -> bool {
+    offers_in(crate::config::get().mcp_tools, name)
+}
+
+fn offers_in(mode: &str, name: &str) -> bool {
+    mode != "lean" || LEAN.contains(&name)
+}
+
+/// The tools this server lists: all of them, or the lean set.
+fn offered() -> Value {
+    tools().as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(offers)).cloned().collect()
 }
 
 pub const TOOLS: [&str; 18] = [
@@ -811,6 +849,28 @@ mod tests {
         assert_eq!(tool(&db, "list_tasks", json!({ "status": "deleted" })).1["total"], 0);
         assert!(!tool(&db, "update_task", json!({ "id": 2, "delete": "yes" })).0);
         assert_eq!(tool(&db, "list_sprints", json!({ "all": "false" })).1, json!([]));
+    }
+
+    #[test]
+    fn the_board_is_a_resource_and_the_lean_set_is_a_subset() {
+        let db = board::open_db(":memory:").unwrap();
+        tool(&db, "add_task", json!({ "title": "Write the docs", "status": "doing" }));
+        tool(&db, "add_task", json!({ "title": "Idea", "status": "inbox" }));
+        let init = rpc(&db, "initialize", json!({ "protocolVersion": "2025-11-25" }));
+        assert_eq!(init["result"]["capabilities"]["resources"]["listChanged"], false);
+        let list = rpc(&db, "resources/list", json!({}));
+        assert_eq!(list["result"]["resources"][0]["uri"], "huddle://board");
+        let read = rpc(&db, "resources/read", json!({ "uri": "huddle://board" }));
+        let v: Value = serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((v["open"].as_i64(), v["counts"]["doing"].as_i64(), v["counts"]["inbox"].as_i64()), (Some(2), Some(1), Some(1)));
+        assert_eq!(v["next"]["title"], "Write the docs");
+        assert!(v["counts"].get("done").is_none() && v["timer"].is_null());
+        assert_eq!(rpc(&db, "resources/read", json!({ "uri": "huddle://nope" }))["error"]["code"], -32002);
+        assert_eq!(rpc(&db, "resources/templates/list", json!({}))["result"]["resourceTemplates"], json!([]));
+        // lean: daily work only, every one a real tool
+        assert!(LEAN.iter().all(|t| TOOLS.contains(t)));
+        assert!(offers_in("lean", "next_task") && !offers_in("lean", "close_sprint") && offers_in("all", "close_sprint"));
+        assert_eq!(offered().as_array().unwrap().len(), TOOLS.len()); // the default is all
     }
 
     #[test]

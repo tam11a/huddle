@@ -1,5 +1,5 @@
 {
-  "description": "Shows Claude what's in flight on the huddle board when a session starts",
+  "description": "Keeps the huddle board true: shows Claude what's in flight when a session starts, moves a task when Claude's own to-do names it (#12), and reminds Claude once if a session changed files but moved no task",
   "hooks": {
     "SessionStart": [
       {
@@ -10,6 +10,15 @@
         "matcher": "resume|clear|compact|fork",
         "hooks": [{ "type": "command", "command": "huddle hook session", "timeout": 10 }]
       }
+    ],
+    "TaskCreated": [
+      { "hooks": [{ "type": "command", "command": "huddle hook claude-task created", "timeout": 10 }] }
+    ],
+    "TaskCompleted": [
+      { "hooks": [{ "type": "command", "command": "huddle hook claude-task completed", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "huddle hook stop", "timeout": 10 }] }
     ]
   }
 }
