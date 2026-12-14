@@ -129,7 +129,7 @@ fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
 // it came from and keeps the day of the month a monthly repeat falls on; migration 4 adds dependencies (a task blocked by
 // others until they are done); migration 5 adds acceptance criteria; migration 6 adds the inbox status.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -208,6 +208,10 @@ const MIGRATIONS: [&str; 6] = [
   UPDATE sqlite_schema SET sql = replace(sql, 'CHECK (status IN (''backlog'',', 'CHECK (status IN (''inbox'',''backlog'',')
     WHERE type = 'table' AND name = 'tasks';
   PRAGMA writable_schema = OFF;
+",
+    // a task's own events (its history, cycle time, when it joined a sprint) are read per task
+    "
+  CREATE INDEX events_task ON events(task_id, type);
 ",
 ];
 
@@ -3377,6 +3381,47 @@ mod tests {
         assert_eq!(report(&db, "month", now).unwrap()["totals"]["done"], 5); // the last 30 days: 2 Nov to 1 Dec
         assert!(report(&db, "2026-11-15..2026-11-09", now).unwrap_err().0.contains("runs forward"));
         assert!(report(&db, "2026-12-05..2026-12-09", now).is_err()); // all in the future
+    }
+
+    /// NFR-PERF-1 and NFR-PERF-3: the slowest calls on a 1,000-task board, and search on 5,000, each under 200 ms.
+    /// Run in release: cargo test --release -- --ignored speed
+    #[test]
+    #[ignore]
+    fn speed_on_a_big_board() {
+        let db = db();
+        let (t0, h) = (at("2026-10-01T09:00"), 3_600_000);
+        add_project(&db, "web", "/nowhere", false).unwrap();
+        add_sprint(&db, "Sprint 1", None, Some("2026-10-01"), Some("+60d"), None, t0).unwrap();
+        let fill = |from: usize, to: usize| {
+            for i in from..to {
+                let at = t0 + i as i64 * h / 10;
+                let nt = NewTask { title: &format!("Task {i} about checkout"), project: Some("web"), sprint: Some("1"), points: Some("3"), ..Default::default() };
+                add_task(&db, &nt, at).unwrap();
+                let to = ["doing", "review", "done", "blocked", "todo"][i % 5];
+                let p = Patch { status: Some(to), blocked_reason: (to == "blocked").then_some("waiting"), ..Default::default() };
+                update_task(&db, &(i + 1).to_string(), &p, at + h).unwrap();
+            }
+        };
+        fill(0, 1000);
+        let now = t0 + 200 * h;
+        let none = CommitLog::default();
+        let time = |what: &str, f: &dyn Fn()| {
+            let start = std::time::Instant::now();
+            f();
+            let ms = start.elapsed().as_millis();
+            println!("{what}: {ms} ms");
+            assert!(ms < 200, "{what} took {ms} ms");
+        };
+        time("list_tasks (all open)", &|| drop(list_tasks(&db, &Filter { limit: Some(-1), ..Default::default() }, now).unwrap()));
+        time("facts week", &|| drop(facts_from(&db, "week", now, &none).unwrap()));
+        time("report month", &|| drop(report(&db, "month", now).unwrap()));
+        time("next_task", &|| drop(next_task(&db, None, None, 10, now).unwrap()));
+        time("sprint", &|| drop(sprint_detail(&db, "1", now).unwrap()));
+        time("board summary", &|| drop(board_summary(&db, now).unwrap()));
+        time("terminal board", &|| drop(crate::tui::load(&db, now, true).unwrap()));
+        fill(1000, 5000);
+        time("search on 5,000", &|| drop(list_tasks(&db, &Filter { status: Some("all"), query: Some("checkout"), limit: Some(-1), ..Default::default() }, now).unwrap()));
+        time("terminal board on 5,000", &|| drop(crate::tui::load(&db, now, true).unwrap()));
     }
 
     #[test]

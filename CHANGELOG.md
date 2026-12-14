@@ -18,6 +18,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - TaskCreated and TaskCompleted: a to-do of Claude's that names a board task (#12) of this folder's project starts it, and completing the to-do finishes it (review while criteria aren't met). To-dos naming no task change nothing.
   - Stop: once per session, when files in a registered repo changed and no task moved, Claude is asked to move the matching task or say there is none.
 - **MCP:** the board at a glance as the resource `huddle://board`, and `mcp_tools = "lean"` in the config for a smaller tool set.
+- **Speed:** an index on a task's events (migration 7) makes stand-up facts on a 1,000-task board eight times faster (238 ms to 29 ms), and the terminal board now shows every open task, not the first 1,000. `cargo test --release -- --ignored speed` measures it.
 - **Dates:** `+1mo` (calendar months), `eow` (the last workday of the week) and `eom` (the last day of the month).
 - **GitHub issues:** `huddle issue 12` opens an issue from a task in its project's repo (with `github = true`), its criteria as a checklist, and links it in a note.
 - **Reminders:** `remind` (and `huddle remind <when> "<text>" [--task]`) sets one; the session hook shows each once it's due, and it stays listed until dismissed. The skill schedules a daily stand-up through Claude Code's scheduled tasks.

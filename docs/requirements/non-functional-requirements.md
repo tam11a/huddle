@@ -40,9 +40,9 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | How it is met or checked |
 |---|---|---|---|
-| NFR-PERF-1 | Answer any CLI or MCP call in under 200 ms on a 1,000-task board, excluding `git` (proposed target) | Partial | Not measured; needs a benchmark |
+| NFR-PERF-1 | Answer any CLI or MCP call in under 200 ms on a 1,000-task board, excluding `git` | Done | Measured by `speed_on_a_big_board` (`cargo test --release -- --ignored speed`): the slowest calls (`facts week`, `report month`, the board resource) take about 30 ms; the `events_task` index (migration 7) took `facts week` from 238 ms to 29 ms |
 | NFR-PERF-2 | Use almost no CPU when the terminal board is idle: redraw at ~30 fps only while something moves, otherwise sleep until a key or the 2 s refresh | Done | `ui.rs:102` |
-| NFR-PERF-3 | Show every task on boards up to 1,000 tasks and keep search fast to 5,000. **Gap:** the terminal board loads at most 1,000 tasks and search is a `LIKE` scan | Partial | `tui.rs:25`, `board.rs:659` |
+| NFR-PERF-3 | Show every task on boards up to 1,000 tasks and keep search fast to 5,000 | Done | The terminal board loads every open task (5,000 in about 100 ms) and search on 5,000 takes about 30 ms, in `speed_on_a_big_board` |
 | NFR-PERF-4 | Build a small release binary: LTO, one codegen unit, stripped, opt-level 3 | Done | `Cargo.toml` `[profile.release]` |
 
 ## Portability
