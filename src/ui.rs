@@ -608,10 +608,10 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
     let block = if all.len() > top + fits { block.title_bottom(more(all.len() - top - fits)) } else { block };
     f.render_widget(block, area);
-    // marks, status and id take 23 cells, a project 13 and the due date 18; on a narrow screen the project goes,
+    // marks, status and id take 23 cells, a project 13 and the due date 19 ("! Wed 30 Dec, 22:59"); on a narrow screen the project goes,
     // then the due date, so the title keeps room to be read (TB-8)
-    let room = |project: bool, due: bool| (inner.width as usize).saturating_sub(23 + if project { 13 } else { 0 } + if due { 18 } else { 0 });
-    let show_project = room(true, true) >= 24;
+    let room = |project: bool, due: bool| (inner.width as usize).saturating_sub(23 + if project { 13 } else { 0 } + if due { 19 } else { 0 });
+    let show_project = room(true, true) >= 23;
     let show_due = show_project || room(false, true) >= 16;
     let title_w = room(show_project, show_due);
     let mut head = format!("   {:<9}  {:<6} {:<w$}  ", "status", "id", "title", w = title_w);

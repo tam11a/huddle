@@ -26,13 +26,13 @@ flowchart LR
 | **Done:** cursor editing, bracketed paste, multi-line descriptions, mouse | FR-TUI-8 |
 | **Done:** a layout that works at 80×24 | NFR-USE-2 |
 | **Done:** show any running timer in the header; quitting during focus stops its timer and says so | FR-TUI-6 |
-| Fix: repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
+| **Done:** fix repeat duplicates, subtask loops, "month" as Monday, past "fri" dates, re-closing sprints, `LIKE` wildcards | FR-TASK-7, FR-TASK-8, FR-CLI-3, FR-SPR-4 |
 | **Done:** one config file read by every entry point (ends the `SCRUM_DB` split); `huddle config` | NFR-PRIV-3, TR-DATA-8 |
 | **Done:** lists report totals and support paging (MCP and CLI); ISO dates and priority names in JSON | FR-TASK-5, FR-TASK-9 |
 | **Done:** `list_notes`, `get_task` with notes and history; a trash list (MCP and CLI: `notes`, `show`, `list --deleted`) | FR-NOTE-3, FR-TASK-3 |
 | **Done:** the CLI refuses stray words and short options instead of adding them to the title; the skill lists every option | FR-CLI-2 |
 | **Done:** `git` calls time out (5 s a repo), commits are read once per `facts`, and the board's stand-up doesn't freeze | NFR-REL-5 |
-| Commit hook falls back to `huddle.cmd` and logs failures | FR-PROJ-3, NFR-PORT-1 |
+| **Done:** commit hook falls back to `huddle.cmd` and says when it can't run | FR-PROJ-3, NFR-PORT-1 |
 | **Done:** CI (test, clippy, fmt) on Linux, macOS, Windows; a release workflow for prebuilt binaries on a `v*` tag, with install scripts (the first tag is still to push) | NFR-MAINT-3, NFR-USE-3, TR-REL-4 |
 
 **Exit gate:** no screen cuts content at 80×24, CI is green on all three operating systems, and a clean machine installs without Rust.
