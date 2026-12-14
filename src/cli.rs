@@ -36,7 +36,7 @@ pub fn usage() -> String {
                                (default 3); work waiting on an unfinished task isn't ready
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint close <id|current>
-  start <id>                   track time on a task (stops any running timer; backlog/todo moves to doing)
+  start <id>                   track time on a task (stops any running timer; inbox, backlog and todo move to doing)
   stop                         stop the running timer
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
   notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]   notes, newest first

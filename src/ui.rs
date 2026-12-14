@@ -1,7 +1,7 @@
 // Drawing the board: a btop-style dashboard with a little motion.
 // Colours are Catppuccin Mocha (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR or the mono theme
 // turns them off. The theme and colour depth come from the config file.
-use crate::board::{STATUSES, Task, fmt_id, fmt_minutes};
+use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
 use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, State, TaskPage, listed, selected, shown};
 use ratatui::Frame;
@@ -36,7 +36,7 @@ const MAUVE: Rgb = (203, 166, 247);
 const PINK: Rgb = (245, 194, 231);
 const OVERLAY: Rgb = (147, 153, 178);
 /// One colour per status, in STATUSES order.
-const COLUMN: [Rgb; 6] = [OVERLAY, BLUE, YELLOW, MAUVE, RED, GREEN];
+const COLUMN: [Rgb; 7] = [TEAL, OVERLAY, BLUE, YELLOW, MAUVE, RED, GREEN];
 const PRIO: [Rgb; 4] = [RED, PEACH, BLUE, DIM];
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -322,7 +322,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         }
         s.intro = None;
     }
-    let (done, doing) = (b.done_today(), b.cols[2].len());
+    let (done, doing) = (b.done_today(), b.cols[board::col("doing")].len());
     s.gauge_to = if done + doing == 0 { 0.0 } else { done as f64 / (done + doing) as f64 };
     s.gauge = if (s.gauge_to - s.gauge).abs() < 0.002 { s.gauge_to } else { s.gauge + (s.gauge_to - s.gauge) * 0.2 };
     s.grow = (s.grow + 0.07).min(1.0);
@@ -378,7 +378,7 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let open: Vec<&Task> = b.cols.iter().flatten().filter(|t| t.status != "done").collect();
     let overdue = open.iter().filter(|t| t.due_at.is_some_and(|d| d < today)).count();
     let due = open.iter().filter(|t| t.due_at.is_some_and(|d| d >= today && d < tomorrow)).count();
-    let (done, doing) = (b.done_today(), b.cols[2].len());
+    let (done, doing) = (b.done_today(), b.cols[board::col("doing")].len());
     let live = if next_frame(s, v.t) == FRAME { SPIN[(v.t.saturating_duration_since(s.started).as_millis() / 80 % 10) as usize] } else { "●" };
 
     let block = Block::bordered()
@@ -475,10 +475,17 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
 /// Below this many columns six full columns are too narrow to read, so some fold up.
 const NARROW: u16 = 90;
 
-/// Which columns fold to a thin strip (name and count): on a narrow screen, backlog, done and any empty column,
+/// Which columns fold to a thin strip (name and count): on a narrow screen, inbox, backlog, done and any empty column,
 /// but never the selected one.
 fn folded(width: u16, cols: &[Vec<Task>], col: usize) -> Vec<bool> {
-    (0..cols.len()).map(|i| width < NARROW && i != col && (i == 0 || i == 5 || cols[i].is_empty())).collect()
+    let quiet = [board::col("inbox"), board::col("backlog"), board::col("done")];
+    (0..cols.len()).map(|i| width < NARROW && i != col && (quiet.contains(&i) || cols[i].is_empty())).collect()
+}
+
+/// An empty inbox takes no room at all unless it's selected (← from backlog), so a board that doesn't use it looks
+/// as it always did.
+fn hidden(cols: &[Vec<Task>], col: usize, i: usize) -> bool {
+    i == board::col("inbox") && i != col && cols[i].is_empty()
 }
 
 /// A folded column: its name written downwards and its count, in a strip three cells wide.
@@ -494,8 +501,16 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let fold = folded(area.width, cols, s.col);
-    let areas = Layout::horizontal(fold.iter().map(|&f| if f { Constraint::Length(5) } else { Constraint::Fill(1) })).split(area);
+    let size = |i: usize| match (hidden(cols, s.col, i), fold[i]) {
+        (true, _) => Constraint::Length(0),
+        (_, true) => Constraint::Length(5),
+        _ => Constraint::Fill(1),
+    };
+    let areas = Layout::horizontal((0..cols.len()).map(size)).split(area);
     for (i, col) in cols.iter().enumerate() {
+        if hidden(cols, s.col, i) {
+            continue;
+        }
         hits.push((areas[i], Hit::Column(i)));
         if fold[i] {
             folded_column(f, areas[i], i, col.len());
@@ -504,7 +519,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
         let (on, color) = (i == s.col, COLUMN[i]);
         let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
             Span::styled(" ● ", fg(color)),
-            Span::styled(if i == 5 && s.done_week { "done · 7 days" } else { STATUSES[i] }, if on { bold(color) } else { fg(TEXT) }),
+            Span::styled(if i == board::col("done") && s.done_week { "done · 7 days" } else { STATUSES[i] }, if on { bold(color) } else { fg(TEXT) }),
             Span::styled(format!(" {} ", col.len()), fg(DIM)),
         ]));
         let inner = block.inner(areas[i]);

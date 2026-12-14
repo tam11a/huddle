@@ -22,7 +22,7 @@
 
 huddle is a personal scrum board and stand-up assistant for [Claude Code](https://claude.com/claude-code). It's for a developer who works with Claude and doesn't want to rebuild yesterday from memory every morning, or run a team tracker for a personal list. You tell Claude what you're working on and it keeps the board; each morning it writes your stand-up from what actually happened.
 
-- **A board** with backlog, todo, doing, review, blocked and done, plus priorities, due dates, projects, tags, subtasks and repeating tasks.
+- **A board** with inbox, backlog, todo, doing, review, blocked and done, plus priorities, due dates, projects, tags, subtasks and repeating tasks.
 - **Rituals:** stand-up, plan today, end of day, weekly review, reports, sprint planning and review, and turning a document into tasks.
 - **Sprints and time:** sprints with a burndown, and timers that show up on cards, stand-ups and reports.
 - **Git-aware:** your commits feed the stand-up, and in a registered repo a commit naming `#12` starts that project's task, `fixes #12` finishes it.

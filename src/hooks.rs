@@ -145,7 +145,7 @@ fn fresh_commit(dir: &Path) -> bool {
     ["commit:", "commit (initial):", "commit (merge):"].iter().any(|p| how.starts_with(p))
 }
 
-/// Runs after a commit: "#12" starts that task (backlog/todo → doing), "fixes #12" finishes it.
+/// Runs after a commit: "#12" starts that task (inbox, backlog or todo → doing), "fixes #12" finishes it.
 /// Only tasks of the project registered for this repo move, so GitHub issue numbers elsewhere touch nothing.
 pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
     let Some(slug) = project_for(db, dir)? else { return Ok(vec![]) };
@@ -165,7 +165,7 @@ pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
             (true, "review") if unmet => continue,
             (true, _) if unmet => "review",
             (true, _) => "done",
-            (false, "backlog" | "todo") => "doing",
+            (false, "inbox" | "backlog" | "todo") => "doing",
             _ => continue,
         };
         board::update_task(db, &id.to_string(), &Patch { status: Some(to), ..Default::default() }, now)?;

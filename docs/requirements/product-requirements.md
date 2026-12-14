@@ -70,7 +70,7 @@ Each ritual is triggered by plain words to Claude and defined in [`skills/scrum/
 
 | Attribute | Values |
 |---|---|
-| Status | backlog, todo, doing, review, blocked (needs a reason), done |
+| Status | inbox (quick capture, cleared in "plan today"), backlog, todo, doing, review, blocked (needs a reason), done |
 | Priority | urgent, high, normal (default), low |
 | Due | a date and time; a date alone means 18:00 |
 | Project | a registered slug, tied to a repo path |

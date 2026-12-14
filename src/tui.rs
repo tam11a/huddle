@@ -264,7 +264,7 @@ impl State {
         let t = Instant::now();
         State {
             sel: None,
-            col: 2,
+            col: board::col("doing"),
             rows: vec![0; STATUSES.len()],
             prompt: None,
             standup: None,
@@ -320,9 +320,9 @@ pub fn shown(b: &Board, s: &State) -> Vec<Vec<Task>> {
     b.cols.iter().map(|c| c.iter().filter(|t| keep(t)).cloned().collect()).collect()
 }
 
-/// Every shown task in one list, most urgent first: doing, blocked, review, todo, backlog, done.
+/// Every shown task in one list, most urgent first: doing, blocked, review, todo, inbox, backlog, done.
 pub fn listed(cols: &[Vec<Task>]) -> Vec<Task> {
-    [2, 4, 3, 1, 0, 5].iter().flat_map(|&i| cols[i].iter().cloned()).collect()
+    ["doing", "blocked", "review", "todo", "inbox", "backlog", "done"].iter().flat_map(|s| cols[board::col(s)].iter().cloned()).collect()
 }
 
 /// The selected task, in whichever view is showing. The cursor first moves to wherever the selected task is now;
@@ -546,7 +546,7 @@ fn toggle_focus(s: &mut State, db: &Connection, t: Option<&Task>, now: i64) -> R
         return Ok(());
     }
     let Some(t) = t else { return Ok(()) };
-    board::start_timer(db, &t.id.to_string(), now)?; // also moves backlog/todo to doing
+    board::start_timer(db, &t.id.to_string(), now)?; // also moves inbox, backlog and todo to doing
     s.flash = Some((t.id, Instant::now()));
     s.focus = Some(Focus { id: t.id, title: t.title.clone(), started: Instant::now(), length: s.focus_length });
     s.msg = format!("focus: {} min on {} {}", s.focus_length.as_secs() / 60, fmt_id(t.id), t.title);
@@ -1095,13 +1095,14 @@ mod tests {
         add("Late thing", None, Some("2026-10-27"), mon);
 
         let b = load_board(&db, wed).unwrap();
-        assert_eq!(b.cols[5].iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fresh win"]);
+        assert_eq!(b.cols[board::col("done")].iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fresh win"]);
         assert_eq!(b.per_day[13], 1);
         let lines = screen(&mut State::new(), &b, wed);
         assert!(has(&lines, "1 open") && has(&lines, "1 overdue") && has(&lines, "1 done today"), "{}", lines.join("\n"));
-        for st in STATUSES {
+        for st in STATUSES.iter().filter(|s| **s != "inbox") {
             assert!(has(&lines, st), "column {st}");
         }
+        assert!(!has(&lines, "inbox"), "an empty inbox takes no room");
         assert!(has(&lines, "#3 Late thing"));
         assert!(!has(&lines, "Old win"));
     }
@@ -1603,9 +1604,9 @@ then the receipt",
         keys(&mut s, &db, &["d"]);
         assert_eq!(board::get_task(&db, 2).unwrap().status, "done");
         screen(&mut s, &board_now(&db), now());
-        let (x, y) = spot(&s, Hit::Column(0));
+        let (x, y) = spot(&s, Hit::Column(board::col("backlog")));
         click(&mut s, x, y + 5, &db, now()); // the empty backlog column
-        assert_eq!(s.col, 0);
+        assert_eq!(s.col, board::col("backlog"));
         keys(&mut s, &db, &["tab"]);
         screen(&mut s, &board_now(&db), now());
         let (x, y) = spot(&s, Hit::Task(3));
@@ -1948,6 +1949,25 @@ then the receipt",
         keys(&mut s, &db, &["escape", "d"]); // done is refused, and says why
         assert_eq!(board::get_task(&db, 1).unwrap().status, "doing");
         assert!(s.msg.contains("can't be done yet"), "{}", s.msg);
+    }
+
+    #[test]
+    fn the_inbox_column_shows_when_it_has_tasks_or_is_picked() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        screen(&mut s, &board_now(&db), now());
+        keys(&mut s, &db, &["left", "left", "left"]); // doing → todo → backlog → inbox
+        assert_eq!(STATUSES[s.col], "inbox");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "inbox 0"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["a"]);
+        for k in typed("Call the bank") {
+            press(&mut s, &k, &db, now());
+        }
+        keys(&mut s, &db, &["return", "right"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "inbox");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "inbox 1") && has(&lines, "#1 Call the"), "{}", lines.join("\n"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
   - A task can have acceptance criteria (`criteria`, `--criteria "a; b"`), checked by number (`check`, `uncheck`, or 1-9 on the board's task page); it can't be done until all are met.
   - `definition_of_done` in the config file adds the same criteria to every new task.
   - A "fixes #12" commit moves a task with criteria not met to review instead of done.
+- **An inbox:** a status for quick capture (migration 6). `facts` lists it, "plan today" clears it first, `next_task` skips it, and the board shows the column when it has tasks or you move onto it.
 
 - **Prebuilt binaries:**
   - A release workflow builds huddle for Linux (x86_64, aarch64), macOS (x86_64, Apple silicon) and Windows (x86_64) when a `v*` tag is pushed.

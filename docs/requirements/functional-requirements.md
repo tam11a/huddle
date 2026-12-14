@@ -34,13 +34,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TASK-9 | List tasks by status (or open, all), project, text or id, due-before, sprint (`none` for no sprint), tag and parent, most urgent first; `%` and `_` in search text are literal. Pages of 50 by default (`limit` up to 500, `offset`), with the total and `has_more`, so a cut-off list says so; the CLI keeps a plain array and says it on stderr, or prints the object with `--with-total` | Done | `board.rs:850` |
 | FR-TASK-10 | Record that a task is blocked by others (`blocked_by`; `waiting_on` while any isn't done; loops refused), and recommend the next ready task by an urgency score with the reasons (`next_task`, `huddle next`); the board shows "⧗ waiting on" | Done | `board.rs` `set_deps`, `next_task` |
 | FR-TASK-11 | Hold acceptance criteria per task (`criteria`, checked with `check`/`uncheck` or 1-9 on the task page) and refuse done until they are met; `definition_of_done` in the config adds criteria to every new task; a "fixes #12" commit moves a task with criteria not met to review | Done | `board.rs` `set_criteria`, `check_criteria` |
-| FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning | Planned | — |
+| FR-TASK-12 | Offer an inbox status for quick capture, cleared during day planning: `facts` lists it as `inbox`, "plan today" proposes where each goes, `next_task` skips it, and the board shows its column when it has tasks or is picked | Done | `board.rs` migration 6, `skills/scrum/SKILL.md` |
 
 ## Workflow
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-FLOW-1 | Allow any move between backlog, todo, doing, review, blocked and done | Done | `board.rs:576` |
+| FR-FLOW-1 | Allow any move between inbox, backlog, todo, doing, review, blocked and done | Done | `board.rs:576` |
 | FR-FLOW-2 | Require a reason to block a task (a new one or the one it already has); clear the reason when it leaves blocked | Done | `board.rs:531` |
 | FR-FLOW-3 | Set the done time when a task moves to done and clear it when it moves out | Done | `board.rs:582` |
 | FR-FLOW-4 | Log every add, move, change, delete and restore as an event with from, to and the fields changed | Done | `board.rs:611` |
@@ -86,7 +86,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 
 | ID | Requirement | Status | Code |
 |---|---|---|---|
-| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, decisions, commits, last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
+| FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, the inbox, decisions, commits, last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
 | FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak (weekdays only, no cap), cycle time (median and average, for tasks seen in doing), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:1191` |
 | FR-FACT-3 | Report on a month or a custom range and compare with the previous period | Planned | — |
 

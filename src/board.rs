@@ -9,7 +9,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fmt, fs};
 
-pub const STATUSES: [&str; 6] = ["backlog", "todo", "doing", "review", "blocked", "done"];
+pub const STATUSES: [&str; 7] = ["inbox", "backlog", "todo", "doing", "review", "blocked", "done"];
+
+/// A status's place in STATUSES: its column on the board.
+pub fn col(status: &str) -> usize {
+    STATUSES.iter().position(|s| *s == status).unwrap_or(0)
+}
 pub const NOTE_KINDS: [&str; 3] = ["note", "decision", "report"];
 pub const PERIODS: [&str; 3] = ["last_workday", "today", "week"];
 const LOOKBACK_DAYS: i64 = 14;
@@ -123,8 +128,8 @@ fn db_file_from(var: impl Fn(&str) -> Option<std::ffi::OsString>, config: Option
 // Migration 1 is the original schema (its reminders table and test_cmd column are not used yet); migration 2
 // adds sprints, points, subtasks, recurring tasks, tags and time tracking; migration 3 links a repeat's copy to the task
 // it came from and keeps the day of the month a monthly repeat falls on; migration 4 adds dependencies (a task blocked by
-// others until they are done); migration 5 adds acceptance criteria.
-const MIGRATIONS: [&str; 5] = [
+// others until they are done); migration 5 adds acceptance criteria; migration 6 adds the inbox status.
+const MIGRATIONS: [&str; 6] = [
     "
   CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, path TEXT NOT NULL, test_cmd TEXT) STRICT;
 
@@ -196,6 +201,14 @@ const MIGRATIONS: [&str; 5] = [
   ) STRICT;
   CREATE INDEX criteria_task ON criteria(task_id);
 ",
+    // SQLite can't alter a CHECK constraint, and rebuilding tasks would fire the cascades on tags and time entries.
+    // Widening it in the stored schema is SQLite's documented way: no row changes, and every old row still passes.
+    "
+  PRAGMA writable_schema = ON;
+  UPDATE sqlite_schema SET sql = replace(sql, 'CHECK (status IN (''backlog'',', 'CHECK (status IN (''inbox'',''backlog'',')
+    WHERE type = 'table' AND name = 'tasks';
+  PRAGMA writable_schema = OFF;
+",
 ];
 
 pub fn open_db(file: &str) -> Result<Connection> {
@@ -252,6 +265,15 @@ fn migrate(db: &Connection) -> Result<()> {
             }
             let Some(sql) = usize::try_from(v).ok().and_then(|i| MIGRATIONS.get(i)) else { return Err(newer(v)) };
             db.execute_batch(&format!("{sql}\nPRAGMA user_version = {};", v + 1))?;
+            if sql.contains("writable_schema") {
+                // a schema edited in place needs a new schema version, so every connection reads it again
+                let sv: i64 = db.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+                db.execute_batch(&format!("PRAGMA schema_version = {};", sv + 1))?;
+                let ok: bool = db.query_row("SELECT sql LIKE '%''inbox''%' FROM sqlite_schema WHERE type = 'table' AND name = 'tasks'", [], |r| r.get(0))?;
+                if !ok {
+                    return Err(Error(format!("migration {} couldn't add the inbox status to this board's tasks table", v + 1), Kind::Internal, None));
+                }
+            }
             Ok(false)
         })?;
         if done {
@@ -1333,7 +1355,7 @@ pub fn list_tasks(db: &Connection, f: &Filter, now: i64) -> Result<Vec<Task>> {
     let order = if f.status.map(str::trim) == Some("deleted") {
         "t.deleted_at DESC, t.id DESC"
     } else {
-        "CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'backlog' THEN 4 ELSE 5 END,
+        "CASE t.status WHEN 'doing' THEN 0 WHEN 'blocked' THEN 1 WHEN 'review' THEN 2 WHEN 'todo' THEN 3 WHEN 'inbox' THEN 4 WHEN 'backlog' THEN 5 ELSE 6 END,
                   t.priority, t.due_at IS NULL, t.due_at, t.id"
     };
     args.extend([Sql::Integer(f.limit.unwrap_or(200)), Sql::Integer(f.offset.unwrap_or(0))]);
@@ -1704,7 +1726,7 @@ pub fn start_timer(db: &Connection, r: &str, now: i64) -> Result<Value> {
     tx(db, || {
         let stopped = if running_timer(db)?.is_some() { Some(stop_timer(db, now)?) } else { None };
         db.execute("INSERT INTO time_entries (task_id, started_at) VALUES (?1, ?2)", params![id, now])?;
-        let t = if t.status == "backlog" || t.status == "todo" {
+        let t = if ["inbox", "backlog", "todo"].contains(&t.status.as_str()) {
             update_task(db, &id.to_string(), &Patch { status: Some("doing"), ..Default::default() }, now)?
         } else {
             get_row(db, id)?
@@ -2127,6 +2149,7 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
         "due_today": briefs(&|t| t.due_at.is_some_and(|d| d >= today && d < tomorrow)),
         "overdue": briefs(&|t| t.due_at.is_some_and(|d| d < today)),
         "todo_count": open.iter().filter(|t| t.status == "todo").count(),
+        "inbox": briefs(&|t| t.status == "inbox"),
         "decisions": decisions,
         "commits": log.commits.iter().filter(|c| c.at >= from && c.at < to).map(|c| json!({ "project": c.project, "hash": c.hash, "subject": c.subject })).collect::<Value>(),
         "last_report": last_report.map(|(text, at)| json!({ "written": fmt_when(at), "written_iso": iso_local(at), "text": text })),
@@ -3564,6 +3587,47 @@ mod tests {
         let r = add_task(&db, &NewTask { title: "Weekly backup", recur: Some("weekly"), criteria: Some("Copied"), ..Default::default() }, now).unwrap();
         let done = update_task(&db, &r.id.to_string(), &Patch { check: Some("1"), status: Some("done"), ..Default::default() }, now).unwrap();
         assert_eq!(get_task(&db, done.next.unwrap()).unwrap().criteria, [("Copied".to_string(), false)]);
+    }
+
+    #[test]
+    fn migration_6_adds_the_inbox_to_a_board_in_use_and_loses_nothing() {
+        let file = env::temp_dir().join(format!("huddle-upgrade6-{}.db", std::process::id()));
+        let _ = fs::remove_file(&file);
+        {
+            let old = Connection::open(&file).unwrap();
+            old.execute_batch(&format!("{}\nPRAGMA user_version = 5;", MIGRATIONS[..5].join("\n"))).unwrap();
+            old.execute_batch(
+                "INSERT INTO tasks (title, created_at, updated_at) VALUES ('Old', 1, 1);
+                 INSERT INTO tags VALUES (1, 'kept'); INSERT INTO time_entries (task_id, started_at, ended_at) VALUES (1, 1, 60001);",
+            )
+            .unwrap();
+            assert!(old.execute("INSERT INTO tasks (title, status, created_at, updated_at) VALUES ('x', 'inbox', 1, 1)", []).is_err());
+        }
+        let other = Connection::open(&file).unwrap(); // a second process with the board open across the upgrade
+        let db = open_db(&file.to_string_lossy()).unwrap();
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), MIGRATIONS.len() as i64);
+        let t = add(&db, "Idea from the shower", Some("inbox"), None, 2);
+        assert_eq!(t.status, "inbox");
+        let old = get_task(&db, 1).unwrap();
+        assert_eq!((old.tags, old.spent), (vec!["kept".to_string()], 60_000));
+        assert_eq!(db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        other.execute("INSERT INTO tasks (title, status, created_at, updated_at) VALUES ('From the other', 'inbox', 3, 3)", []).unwrap();
+        assert!(db.execute("UPDATE tasks SET status = 'someday' WHERE id = 1", []).is_err(), "the check still holds");
+        drop((db, other));
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn the_inbox_is_open_work_that_facts_list_and_next_task_skips() {
+        let db = db();
+        let now = at("2026-10-28T10:00");
+        add(&db, "Look into Sentry", Some("inbox"), None, now);
+        add(&db, "Write the docs", None, None, now);
+        let f = facts(&db, "today", now).unwrap();
+        assert_eq!(f["inbox"][0]["title"], "Look into Sentry");
+        assert_eq!(list_tasks(&db, &Filter::default(), now).unwrap().len(), 2); // open, after todo
+        assert_eq!(list_tasks(&db, &Filter::default(), now).unwrap()[1].status, "inbox");
+        assert_eq!(next_task(&db, None, None, 5, now).unwrap()["ready"], 1); // not triaged yet
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Data model
 
-The board is one SQLite file with ten tables at schema version 5. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day; migration 4 adds dependencies between tasks; migration 5 adds acceptance criteria.
+The board is one SQLite file with ten tables at schema version 6. Tasks are the centre; an append-only `events` table records every change and is the source for cycle time, blocked time and the "moved" list in stand-ups. Migration 1 is the original schema, never changed; migration 2 adds sprints, points, subtasks, repeats, tags and time tracking; migration 3 links a repeat's copy to its task and keeps a monthly repeat's day; migration 4 adds dependencies between tasks; migration 5 adds acceptance criteria; migration 6 adds the `inbox` status.
 
 Part of the [huddle documentation](../README.md). Schema source: `src/board.rs:59`.
 
@@ -30,7 +30,7 @@ erDiagram
         int project_id FK
         text title
         text description
-        text status "backlog todo doing review blocked done"
+        text status "inbox (v6) backlog todo doing review blocked done"
         int priority "0 urgent to 3 low"
         int due_at "ms"
         text blocked_reason
@@ -212,6 +212,7 @@ Timer starts and stops are recorded in `time_entries`, not in `events`.
 | 3 | `tasks.repeat_of`, `recur_day`; one index | huddle only |
 | 4 | `deps`; one index | huddle only |
 | 5 | `criteria`; one index | huddle only |
+| 6 | `inbox` in the `tasks.status` check | huddle only. SQLite can't alter a CHECK, and rebuilding `tasks` would fire the cascades on `tags` and `time_entries`, so the stored `CREATE TABLE` text is widened with `writable_schema` (SQLite's documented way for a change no row can fail) and `schema_version` is raised so other open connections reload it |
 
 `open_db` reads `PRAGMA user_version` and applies each later migration in its own transaction, setting `user_version` in the same batch. An older board upgrades the first time huddle opens it; a repeating task from before version 3 keeps the day of its current due date. New schema changes are added as the next migration; a shipped migration is never edited.
 
