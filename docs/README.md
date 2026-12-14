@@ -23,7 +23,8 @@ docs/
 └── reviews/
     ├── 2026-12-review.md              issues found, market comparison, improvement plan
     ├── 2026-12-audit.md               line-by-line code audit and fix order
-    └── 2026-12-reaudit.md             re-audit after the audit fixes: data, board, interfaces
+    ├── 2026-12-reaudit.md             re-audit after the audit fixes: data, board, interfaces
+    └── 2026-12-tui-ux-review.md       terminal board UX gaps and the 1.1 fixes
 ```
 
 ## Documents
@@ -44,6 +45,7 @@ docs/
 | [Review, Dec 2026](reviews/2026-12-review.md) | Bugs, gaps, competitor features, improvement list |
 | [Code audit, Dec 2026](reviews/2026-12-audit.md) | 55 more issues from a line-by-line audit, with a fix order |
 | [Re-audit, Dec 2026](reviews/2026-12-reaudit.md) | 41 issues found after the audit fixes, with a fix order |
+| [Terminal board UX review, Dec 2026](reviews/2026-12-tui-ux-review.md) | 12 places the board makes you work too hard, and the 1.1 fixes |
 
 **Reading order:** business requirements say why; product requirements turn that into journeys and scope; the functional and non-functional lists state testable behaviour and qualities; technical requirements and architecture say how the code meets them.
 
