@@ -3406,7 +3406,7 @@ mod tests {
         let now = t0 + 200 * h;
         let none = CommitLog::default();
         let time = |what: &str, f: &dyn Fn()| {
-            let start = std::time::Instant::now();
+            let start = Instant::now();
             f();
             let ms = start.elapsed().as_millis();
             println!("{what}: {ms} ms");
