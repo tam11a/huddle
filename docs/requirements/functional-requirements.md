@@ -88,7 +88,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, the inbox, decisions, commits, pull requests opened, merged and reviewed (from `huddle sync`), last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
 | FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak (weekdays only, no cap), cycle time (median and average, for tasks seen in doing), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:1191` |
-| FR-FACT-3 | Report on a month or a custom range and compare with the previous period | Planned | — |
+| FR-FACT-3 | Report on today, the last 7 days (`week`), the last 30 (`month`) or a range of whole days (`2026-11-01..2026-11-30`), and compare with the period before of the same length (`previous`: done, added and minutes tracked, with the change) | Done | `board.rs` `report` |
 
 ## MCP server
 

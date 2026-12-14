@@ -24,7 +24,7 @@ const PROMPTS: [(&str, &str, &str); 7] = [
     ("plan_today", "Plan today", "Pick at most 5 tasks for today, then move them to doing once agreed"),
     ("end_of_day", "End of day", "What got done, what carries over, and save it as a report for tomorrow's stand-up"),
     ("weekly_review", "Weekly review", "Done, slipped and next for the week"),
-    ("report", "Daily or weekly report", "A daily or weekly report with charts, from the board's numbers"),
+    ("report", "Report", "A report for today, the week, the month or a range, with charts, from the board's numbers"),
     ("plan_sprint", "Sprint planning", "Propose a sprint: name, dates, goal and tasks, then start it once agreed"),
     ("sprint_review", "Sprint review", "How the sprint is going, and closing it"),
 ];
@@ -638,10 +638,10 @@ fn tools() -> Value {
         },
         {
             "name": "report",
-            "description": "The numbers for a daily or weekly report with charts: totals, tasks done on each of the last 14 days, workday streak, cycle time (doing → done), hours blocked, per-project counts, tasks sitting still in doing/review/blocked, and what carries over.",
+            "description": "The numbers for a report with charts: totals, the same totals for the period before (previous, with change), tasks done on each of the last 14 days, workday streak, cycle time (doing → done), hours blocked, per-project counts, tasks sitting still in doing/review/blocked, what carries over, and time tracked with untracked gaps.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "properties": {
-                "period": { "type": "string", "enum": ["today", "week"], "description": "Defaults to today" },
+                "period": text("today (the default), week (the last 7 days), month (the last 30), or a range of whole days like 2026-11-01..2026-11-30"),
             }},
         },
         {

@@ -78,7 +78,7 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `sprint reopen <id>` | — | sprint detail |
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
 | `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
-| `report [period]` | `today` (default), `week` | report object |
+| `report [period]` | `today` (default), `week`, `month`, or a range `2026-11-01..2026-11-30` | report object, with `previous` (the period before and the change) |
 | `log <id> <spent>` | `--at` | `{id, title, time_spent}` |
 | `entry <n>` | `--spent --at --discard` | `{id, title, time_spent}` |
 | `sync` | — | `{moved, pull_requests, warnings}`; refused unless `github = true` |

@@ -2137,11 +2137,25 @@ fn median(mut xs: Vec<f64>) -> Option<f64> {
 /// The numbers behind a daily or weekly report: throughput, streak, cycle time, time blocked, what's sitting still and what carries over.
 pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let today = start_of_day(now);
-    let from = match period {
-        "today" => today,
-        "week" => add_days(today, -6),
-        _ => return err("period must be today or week"),
+    // [from, to): today, the last 7 or 30 days, or a range of whole days like 2026-11-01..2026-11-30
+    let (from, to) = match period {
+        "today" => (today, now),
+        "week" => (add_days(today, -6), now),
+        "month" => (add_days(today, -29), now),
+        _ => match period.split_once("..") {
+            Some((a, b)) => {
+                let from = start_of_day(parse_when(a.trim(), now)?);
+                let to = next_day(start_of_day(parse_when(b.trim(), now)?)).min(now);
+                if to <= from {
+                    return err("a range runs forward and starts before now: 2026-11-01..2026-11-30");
+                }
+                (from, to)
+            }
+            None => return err("period must be today, week, month or a range like 2026-11-01..2026-11-30"),
+        },
     };
+    // the period before, of the same length, to compare with
+    let before = (from - (to - from), from);
     let days = crate::time::last_days(14, now);
     let per_day = done_per_day(db, 14, now)?;
     let open = list_tasks(db, &Filter { limit: Some(-1), ..Default::default() }, now)?; // every open task, not a page
@@ -2157,7 +2171,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
              (e.type = 'task.add' AND json_extract(e.payload, '$.status') = 'doing'))) AS started
          FROM tasks t WHERE t.deleted_at IS NULL AND t.done_at >= ?1 AND t.done_at < ?2) WHERE started IS NOT NULL",
         )?
-        .query_map([from, now], |r| r.get::<_, i64>(0))?
+        .query_map([from, to], |r| r.get::<_, i64>(0))?
         .map(|d| d.map(|d| hours(d.max(0))))
         .collect::<rusqlite::Result<_>>()?;
 
@@ -2165,7 +2179,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     let mut since = std::collections::HashMap::new();
     let (mut blocked_ms, mut blocked_tasks) = (0, std::collections::HashSet::new());
     let mut clip = |task: i64, a: i64, b: i64| {
-        let ms = b.min(now) - a.max(from);
+        let ms = b.min(to) - a.max(from);
         if ms > 0 {
             blocked_ms += ms;
             blocked_tasks.insert(task);
@@ -2175,7 +2189,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "SELECT e.task_id, e.created_at, e.type, e.payload FROM events e JOIN tasks t ON t.id = e.task_id
         WHERE t.deleted_at IS NULL AND e.type IN ('task.add', 'task.status') AND e.created_at < ?1 ORDER BY e.created_at, e.id",
     )?;
-    for row in q.query_map([now], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
+    for row in q.query_map([to], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
         let (task, at, kind, payload) = row?;
         let p: Value = serde_json::from_str(&payload).unwrap_or_default();
         let to = if kind == "task.add" { &p["status"] } else { &p["to"] };
@@ -2189,7 +2203,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         }
     }
     for (task, start) in since {
-        clip(task, start, now);
+        clip(task, start, to);
     }
 
     // tasks sitting in doing, review or blocked, by how long since their last move
@@ -2203,14 +2217,24 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
     aging.sort_by(|a, b| b.3.total_cmp(&a.3));
 
     let tomorrow = next_day(today);
-    let done_in =
-        |a: i64| -> Result<i64> { Ok(db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND done_at >= ?1 AND done_at < ?2", [a, now], |r| r.get(0))?) };
+    let count = |col: &str, (a, b): (i64, i64)| -> Result<i64> {
+        Ok(db.query_row(&format!("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND {col} >= ?1 AND {col} < ?2"), [a, b], |r| r.get(0))?)
+    };
+    let minutes = |w: (i64, i64)| -> Result<i64> { Ok(time_in(db, w.0, w.1)?["minutes"].as_i64().unwrap_or(0)) };
+    let (done, added, tracked) = (count("done_at", (from, to))?, count("created_at", (from, to))?, minutes((from, to))?);
+    let (done0, added0, tracked0) = (count("done_at", before)?, count("created_at", before)?, minutes(before)?);
+    let label = if from == today { fmt_day(from) } else { format!("{} – {}", fmt_day(from), fmt_day(to - 1)) };
     Ok(json!({
         "period": period,
-        "window": { "from": iso_local(from), "to": iso_local(now), "label": if period == "week" { format!("{} – {}", fmt_day(from), fmt_day(now)) } else { fmt_day(from) } },
+        "window": { "from": iso_local(from), "to": iso_local(to), "label": label },
+        "previous": {
+            "window": { "from": iso_local(before.0), "to": iso_local(before.1), "label": format!("{} – {}", fmt_day(before.0), fmt_day(before.1 - 1)) },
+            "done": done0, "added": added0, "minutes_tracked": tracked0,
+            "change": { "done": done - done0, "added": added - added0, "minutes_tracked": tracked - tracked0 },
+        },
         "totals": {
-            "done": done_in(from)?,
-            "added": db.query_row("SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND created_at >= ?1 AND created_at < ?2", [from, now], |r| r.get::<_, i64>(0))?,
+            "done": done,
+            "added": added,
             "open": open.len(),
             "doing": open.iter().filter(|t| t.status == "doing").count(),
             "blocked": open.iter().filter(|t| t.status == "blocked").count(),
@@ -2223,7 +2247,7 @@ pub fn report(db: &Connection, period: &str, now: i64) -> Result<Value> {
         "projects": project_stats(db, from)?.into_iter().map(|p| json!({ "project": p.slug, "open": p.open, "done": p.done })).collect::<Value>(),
         "sitting_still": aging.iter().take(8).map(|(id, title, status, days)| json!({ "id": fmt_id(*id), "title": title, "status": status, "days": round(*days) })).collect::<Value>(),
         "carry_over": open.iter().filter(|t| matches!(t.status.as_str(), "doing" | "review") || t.due_at.is_some_and(|d| d < tomorrow)).map(Task::brief).collect::<Value>(),
-        "time": time_in(db, from, now)?,
+        "time": time_in(db, from, to)?,
         "sprints": live_sprints(db, now)?,
     }))
 }
@@ -3270,6 +3294,26 @@ mod tests {
         assert_eq!(log(None, Some(2), Some("3h"), None, false).unwrap()["time_spent"], "4h30");
         assert_eq!(log(None, Some(1), None, None, true).unwrap()["time_spent"], "3h00");
         assert!(log(None, Some(9), None, None, true).unwrap_err().0.contains("no time entry 9"));
+    }
+
+    #[test]
+    fn a_range_or_month_report_compares_with_the_period_before() {
+        let db = db();
+        let h = 3_600_000;
+        // two done in the first week of November, three in the second
+        for (i, day) in ["2026-11-02", "2026-11-03", "2026-11-09", "2026-11-10", "2026-11-11"].iter().enumerate() {
+            let t = at(&format!("{day}T10:00"));
+            add(&db, &format!("Task {i}"), None, None, t);
+            update_task(&db, &(i + 1).to_string(), &Patch { status: Some("done"), ..Default::default() }, t + h).unwrap();
+        }
+        let now = at("2026-12-01T09:00");
+        let r = report(&db, "2026-11-09..2026-11-15", now).unwrap();
+        assert_eq!((r["totals"]["done"].as_i64(), r["window"]["label"].as_str()), (Some(3), Some("Mon 9 Nov – Sun 15 Nov")));
+        assert_eq!(r["previous"]["window"]["label"], "Mon 2 Nov – Sun 8 Nov");
+        assert_eq!((r["previous"]["done"].as_i64(), r["previous"]["change"]["done"].as_i64()), (Some(2), Some(1)));
+        assert_eq!(report(&db, "month", now).unwrap()["totals"]["done"], 5); // the last 30 days: 2 Nov to 1 Dec
+        assert!(report(&db, "2026-11-15..2026-11-09", now).unwrap_err().0.contains("runs forward"));
+        assert!(report(&db, "2026-12-05..2026-12-09", now).is_err()); // all in the future
     }
 
     #[test]

@@ -52,7 +52,8 @@ pub fn usage() -> String {
                                "fixes #12" finishes it; tasks with no project never move. --replace moves a slug to a new folder)
   project list
   facts last_workday|today|week
-  report [today|week]          numbers for a report: done per day, streak, cycle time, time blocked, what sits still, carry-overs
+  report [today|week|month|a..b]  numbers for a report (done per day, streak, cycle time, time blocked, what sits
+                               still, carry-overs), compared with the period before; a..b is 2026-11-01..2026-11-30
   export [--format json|csv|md] [--out file]   the whole board: json (everything, for import), csv (tasks), md (to read);
                                --out writes a new file instead of printing
   import <file.json> [--merge] [--force]   restore a json export into an empty board (ids kept); --merge adds it to a
