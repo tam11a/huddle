@@ -704,11 +704,13 @@ mod tests {
         assert!(out.ends_with("# github = false\nfocus_minutes = 50\ngithub = true\n"), "{out}"); // a comment isn't the setting
         let out = set_in_text(&out, "workdays", &toml_value("workdays", "mon, tue wed"));
         let out = set_in_text(&out, "definition_of_done", &toml_value("definition_of_done", "Tests pass; say \"done\", twice;"));
-        let out = set_in_text(&out, "db", &toml_value("db", r"/srv/a\b/scrum.db")); // a backslash survives quoting
+        // a backslash survives quoting; what counts as absolute differs on Windows
+        let db = if cfg!(windows) { r"C:\boards\scrum.db" } else { r"/srv/a\b/scrum.db" };
+        let out = set_in_text(&out, "db", &toml_value("db", db));
         let c = parse(&out, None).unwrap();
         assert_eq!((c.focus_minutes, c.github, c.intro, c.workdays), (50, true, false, [true, true, true, false, false, false, false]));
         assert_eq!(c.definition_of_done, ["Tests pass", "say \"done\", twice"]);
-        assert_eq!(c.db.as_deref(), Some(r"/srv/a\b/scrum.db"));
+        assert_eq!(c.db.as_deref(), Some(db));
         // a board-only setting gone wrong is a warning when read, and set() refuses to save on a warning
         assert!(!parse(&set_in_text(&out, "focus_minutes", &toml_value("focus_minutes", "lots")), None).unwrap().warnings.is_empty());
         assert!(parse(&set_in_text(&out, "github", &toml_value("github", "maybe")), None).is_err());
