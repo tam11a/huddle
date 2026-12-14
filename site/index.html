@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>huddle: your stand-up, written from what actually happened</title>
+<meta name="description" content="huddle is a personal scrum board and stand-up assistant for Claude Code. Claude keeps the board while you work, and writes your stand-up from what actually happened. One Rust binary, one local SQLite file.">
+<link rel="canonical" href="https://huddle.tam11a.dev/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://huddle.tam11a.dev/">
+<meta property="og:title" content="huddle: your stand-up, written from what actually happened">
+<meta property="og:description" content="A personal scrum board and stand-up assistant for Claude Code. Local, one binary, one file.">
+<meta property="og:image" content="https://huddle.tam11a.dev/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#0B0B10">
+<style>
+  :root {
+    --bg: #0B0B10; --fg: #EDEBF5; --subtle: #A9A6B8; --muted: #8A879B;
+    --line: rgba(237,235,245,.10); --faint: rgba(237,235,245,.035);
+    --lilac: #CBA6F7; --violet: #8839EF;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, ui-monospace, Menlo, monospace;
+    --ease: cubic-bezier(.16,1,.3,1);
+    --wide: 1120px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  html, body { overflow-x: clip; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  /* the profile's two corner glows and film grain, fixed behind everything */
+  body::before { content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
+    background: radial-gradient(900px 700px at 0% 0%, rgba(136,57,239,.30), rgba(136,57,239,.08) 45%, transparent 70%),
+                radial-gradient(800px 600px at 100% 100%, rgba(136,57,239,.16), transparent 70%); }
+  body::after { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .06;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23n)'/%3E%3C/svg%3E"); }
+  a { color: inherit; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--lilac); outline-offset: 3px; border-radius: 6px; }
+  code, pre, .mono { font-family: var(--mono); }
+  .wrap { width: min(var(--wide), 100% - 48px); margin-inline: auto; }
+  .skip { position: absolute; left: -999px; } .skip:focus { left: 16px; top: 16px; background: var(--fg); color: var(--bg); padding: 8px 12px; }
+
+  /* small uppercase labels and the "# 01 Title." section opener */
+  .label { font: 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--lilac); vertical-align: middle; margin-right: 10px; }
+  section { padding: 120px 0 0; }
+  .head { margin-bottom: 48px; }
+  .head h2 { font-size: clamp(32px, 4.4vw, 48px); line-height: 1.1; letter-spacing: -.02em; font-weight: 650; margin: 14px 0 0; }
+  .head h2 em { font-style: normal; color: var(--lilac); }
+  .head .bar { width: 56px; height: 2px; background: var(--lilac); margin-top: 22px; }
+  .head p { color: var(--subtle); max-width: 640px; margin: 22px 0 0; }
+
+  /* nav */
+  nav { display: flex; align-items: center; justify-content: space-between; padding: 28px 0; }
+  nav .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font: 600 18px var(--mono); }
+  nav .brand img { width: 26px; height: 26px; }
+  nav ul { display: flex; gap: 28px; list-style: none; margin: 0; padding: 0; }
+  nav ul a { text-decoration: none; color: var(--subtle); font-size: 15px; }
+  nav ul a:hover { color: var(--fg); }
+
+  /* hero */
+  .hero { padding: 72px 0 0; }
+  .hero h1 { font-size: clamp(42px, 7vw, 84px); line-height: 1.02; letter-spacing: -.035em; font-weight: 700; margin: 22px 0 0; max-width: 980px; }
+  .hero h1 em { font-style: normal; color: var(--lilac); }
+  .hero .lede { font-size: clamp(18px, 2.1vw, 22px); color: var(--subtle); max-width: 620px; margin: 28px 0 0; font-weight: 300; }
+  .ctas { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 40px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 13px 22px; border-radius: 999px; text-decoration: none; font-size: 15px; font-weight: 600; border: 1px solid var(--line); transition: border-color .2s, background .2s; }
+  .btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .btn.primary:hover { background: #fff; }
+  .btn:not(.primary):hover { border-color: rgba(237,235,245,.3); }
+  .btn svg { width: 16px; height: 16px; }
+  .meta { margin-left: 8px; }
+
+  /* install box with OS tabs */
+  .install { margin-top: 44px; max-width: 760px; border: 1px solid var(--line); border-radius: 14px; background: rgba(11,11,16,.6); overflow: hidden; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { all: unset; cursor: pointer; padding: 12px 18px; font: 12px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+  .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--lilac); }
+  .cmd { display: flex; align-items: flex-start; gap: 12px; padding: 18px 18px 18px 20px; }
+  .cmd[hidden] { display: none; }
+  .cmd pre { margin: 0; flex: 1; overflow-x: auto; font-size: 14px; line-height: 1.6; color: var(--fg); white-space: pre-wrap; word-break: break-all; }
+  .cmd pre::before { content: "$ "; color: var(--lilac); }
+  .cmd[data-prompt="ps"] pre::before { content: "PS> "; }
+  .cmd[data-prompt="cc"] pre::before { content: "› "; }
+  .copy { all: unset; cursor: pointer; flex: none; font: 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; }
+  .copy:hover { color: var(--fg); }
+  .copy.ok { color: var(--lilac); border-color: var(--lilac); }
+
+  /* the real board */
+  .shot { margin-top: 88px; border: 1px solid var(--line); border-radius: 16px; background: #1e1e2e; position: relative; container-type: inline-size; }
+  .shot::before { content: ""; position: absolute; inset: -40px; z-index: -1; background: radial-gradient(closest-side, rgba(136,57,239,.45), transparent); filter: blur(40px); }
+  .term { padding: 2.2cqw; }
+  .term svg { display: block; width: 100%; height: auto; }
+  .frames { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+  .frames button { all: unset; cursor: pointer; display: flex; gap: 10px; align-items: center; padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; font: 12px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .frames button[aria-pressed="true"] { color: var(--fg); border-color: rgba(203,166,247,.55); }
+  .frames button i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .frames button[aria-pressed="true"] i { background: var(--lilac); }
+  .caption { color: var(--muted); font-size: 14px; margin-top: 12px; }
+
+  /* problem: three big lines */
+  .why { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); }
+  .why div { padding: 32px 28px 0 0; }
+  .why div + div { padding-left: 28px; border-left: 1px solid var(--line); }
+  .why b { display: block; font-size: 22px; line-height: 1.3; font-weight: 600; letter-spacing: -.01em; }
+  .why p { color: var(--subtle); margin: 12px 0 0; font-size: 16px; }
+
+  /* flow: five columns split by hairlines */
+  .flow { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .flow li { list-style: none; padding: 32px 24px 36px; position: relative; }
+  .flow li + li { border-left: 1px solid var(--line); }
+  .flow li + li::before { content: "›"; position: absolute; left: -13px; top: 74px; width: 24px; height: 24px; border-radius: 50%; background: var(--bg); border: 1px solid var(--line); color: var(--lilac); display: grid; place-items: center; font: 15px/1 var(--mono); }
+  .flow ol { margin: 0; padding: 0; display: contents; }
+  .flow .n { font: 12px var(--mono); color: var(--muted); letter-spacing: .1em; }
+  .flow li:last-child .n { color: var(--lilac); }
+  .flow svg { display: block; width: 36px; height: 30px; margin: 20px 0 22px; fill: none; stroke: var(--subtle); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .flow li:last-child svg { stroke: var(--lilac); }
+  .flow h3 { font-size: 19px; margin: 0; font-weight: 600; }
+  .flow p { color: var(--subtle); font-size: 15px; margin: 8px 0 0; }
+  .note { display: flex; gap: 12px; align-items: baseline; color: var(--subtle); margin-top: 22px; font-size: 16px; }
+
+  /* stand-up: the chat and its sources */
+  .standup { display: grid; grid-template-columns: 1.15fr .85fr; gap: 24px; }
+  .panel { border: 1px solid var(--line); border-radius: 16px; background: var(--faint); padding: 28px; }
+  .chat .you { display: inline-block; background: rgba(237,235,245,.07); border: 1px solid var(--line); border-radius: 14px 14px 4px 14px; padding: 8px 16px; font-weight: 500; float: right; }
+  .chat .claude { clear: both; padding-top: 24px; }
+  .chat pre { margin: 12px 0 0; padding: 20px 22px; border: 1px solid var(--line); border-radius: 12px; background: rgba(11,11,16,.7); font-size: 14px; line-height: 1.75; color: var(--fg); white-space: pre-wrap; }
+  .chat pre b { color: var(--fg); }
+  .src ol { list-style: none; margin: 18px 0 0; padding: 0; }
+  .src li { display: grid; grid-template-columns: 74px 1fr; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 15px; color: var(--subtle); }
+  .src li span { font: 11px/2 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+  .src li code { color: var(--lilac); font-size: 13.5px; }
+
+  /* features */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .grid > div { background: var(--bg); padding: 30px 28px 34px; }
+  .grid > div:hover { background: #0f0f16; }
+  .grid svg { width: 26px; height: 26px; fill: none; stroke: var(--lilac); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .grid h3 { font-size: 18px; margin: 18px 0 0; font-weight: 600; }
+  .grid p { color: var(--subtle); font-size: 15px; margin: 8px 0 0; }
+
+  /* promises */
+  .promises { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 56px; }
+  .promises div { padding: 26px 0; border-top: 1px solid var(--line); }
+  .promises h3 { font-size: 19px; margin: 0; font-weight: 600; display: flex; align-items: baseline; }
+  .promises p { color: var(--subtle); font-size: 15.5px; margin: 8px 0 0 17px; }
+
+  /* steps */
+  .steps { counter-reset: s; display: grid; gap: 16px; }
+  .step { display: grid; grid-template-columns: 64px 1fr; gap: 8px 20px; padding: 28px; border: 1px solid var(--line); border-radius: 16px; background: var(--faint); }
+  .step .n { font: 600 44px/1 var(--sans); color: var(--fg); letter-spacing: -.03em; }
+  .step .n small { color: var(--lilac); }
+  .step h3 { margin: 4px 0 0; font-size: 20px; font-weight: 600; }
+  .step p { margin: 6px 0 14px; color: var(--subtle); font-size: 15.5px; }
+  .step .install { margin-top: 0; max-width: none; }
+  .step > div { min-width: 0; }
+
+  /* faq */
+  details { border-top: 1px solid var(--line); padding: 22px 0; }
+  details:last-of-type { border-bottom: 1px solid var(--line); }
+  summary { cursor: pointer; list-style: none; font-size: 19px; font-weight: 600; display: flex; justify-content: space-between; gap: 24px; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "+"; font: 400 22px/1 var(--mono); color: var(--lilac); }
+  details[open] summary::after { content: "−"; }
+  details p { color: var(--subtle); margin: 12px 0 0; max-width: 760px; font-size: 16px; }
+
+  /* closing call and footer */
+  .end { text-align: center; padding: 140px 0 0; }
+  .end h2 { font-size: clamp(36px, 5.5vw, 64px); letter-spacing: -.03em; line-height: 1.05; margin: 18px 0 0; }
+  .end h2 em { font-style: normal; color: var(--lilac); }
+  .end .ctas { justify-content: center; }
+  footer { margin-top: 140px; border-top: 1px solid var(--line); padding: 32px 0 48px; display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
+  footer ul { display: flex; flex-wrap: wrap; gap: 22px; list-style: none; margin: 0; padding: 0; }
+  footer a { text-decoration: none; color: var(--subtle); } footer a:hover { color: var(--fg); }
+
+  /* entrance motion; the final frame is the base state, so reduced motion just drops it */
+  .rise { animation: rise .9s var(--ease) both; }
+  .d1 { animation-delay: .08s; } .d2 { animation-delay: .16s; } .d3 { animation-delay: .24s; } .d4 { animation-delay: .32s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+  .ping { position: relative; } .ping::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--lilac); animation: ping 2.4s cubic-bezier(0,0,.2,1) infinite; }
+  @keyframes ping { to { transform: scale(3.2); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }
+
+  @media (max-width: 900px) {
+    nav ul { display: none; }
+    section { padding-top: 88px; }
+    .why, .promises, .standup { grid-template-columns: 1fr; }
+    .why div + div { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); margin-top: 28px; }
+    .flow { grid-template-columns: 1fr; }
+    .flow li + li { border-left: 0; border-top: 1px solid var(--line); }
+    .flow li + li::before { left: 24px; top: -13px; content: "⌄"; line-height: .6; }
+    .grid { grid-template-columns: 1fr; }
+    .step { grid-template-columns: 1fr; padding: 22px; }
+    .step .n { font-size: 34px; }
+    .shot { margin-top: 64px; }
+    .meta { margin-left: 0; width: 100%; }
+    .tabs button { padding: 12px 12px; font-size: 11px; letter-spacing: .08em; }
+  }
+  @media (min-width: 901px) and (max-width: 1100px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<div class="wrap">
+  <nav aria-label="Main">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="26" height="26">huddle</a>
+    <ul>
+      <li><a href="#how">How it works</a></li>
+      <li><a href="#features">Features</a></li>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#faq">FAQ</a></li>
+      <li><a href="https://github.com/tam11a/huddle">GitHub</a></li>
+    </ul>
+  </nav>
+</div>
+
+<main id="main">
+  <div class="wrap hero">
+    <div class="label rise"><span class="dot ping"></span>A Claude Code plugin · v<span data-version>1.0.0</span></div>
+    <h1 class="rise d1">Your stand-up, written from what <em>actually happened</em>.</h1>
+    <p class="lede rise d2">A personal scrum board for Claude Code. Claude keeps the board while you work, your commits move it too, and each morning it writes your stand-up from the facts. One binary, one local file.</p>
+    <div class="ctas rise d3">
+      <a class="btn primary" href="#install">Get started</a>
+      <a class="btn" href="https://github.com/tam11a/huddle"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a>
+      <span class="label meta">Free · MIT · Linux, macOS, Windows</span>
+    </div>
+    <div class="install rise d4" data-tabs>
+      <div class="tabs" role="tablist" aria-label="Your system">
+        <button role="tab" aria-selected="true" aria-controls="i-unix" id="t-unix">macOS / Linux</button>
+        <button role="tab" aria-selected="false" aria-controls="i-win" id="t-win" tabindex="-1">Windows</button>
+        <button role="tab" aria-selected="false" aria-controls="i-src" id="t-src" tabindex="-1">From source</button>
+      </div>
+      <div class="cmd" role="tabpanel" id="i-unix" aria-labelledby="t-unix"><pre>curl --proto '=https' --tlsv1.2 -LsSf https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.sh | sh</pre><button class="copy" type="button">Copy</button></div>
+      <div class="cmd" role="tabpanel" id="i-win" aria-labelledby="t-win" data-prompt="ps" hidden><pre>powershell -ExecutionPolicy Bypass -c "irm https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.ps1 | iex"</pre><button class="copy" type="button">Copy</button></div>
+      <div class="cmd" role="tabpanel" id="i-src" aria-labelledby="t-src" hidden><pre>cargo install --git https://github.com/tam11a/huddle</pre><button class="copy" type="button">Copy</button></div>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <figure class="shot" style="margin-inline:0" aria-label="huddle's terminal board">
+      <div class="term" id="term" aria-hidden="true"></div>
+    </figure>
+    <div class="frames" role="group" aria-label="Board frames">
+      <button type="button" aria-pressed="true" data-frame="0"><i></i>Pick a task</button>
+      <button type="button" aria-pressed="false" data-frame="1"><i></i>Move it to done</button>
+      <button type="button" aria-pressed="false" data-frame="2"><i></i>See what you're on</button>
+    </div>
+    <p class="caption">The real terminal board, drawn by huddle itself, not a mock-up. It refreshes every 2 seconds, so you can watch Claude move cards while you work.</p>
+  </div>
+
+  <section class="wrap" aria-labelledby="why-h">
+    <div class="head">
+      <div class="label"># 01</div>
+      <h2 id="why-h">Stop rebuilding yesterday from memory<em>.</em></h2>
+      <div class="bar"></div>
+    </div>
+    <div class="why">
+      <div><b>Mornings start with archaeology.</b><p>Scrolling commits and chat to remember what you did is ten minutes, every day.</p></div>
+      <div><b>Team trackers are too heavy.</b><p>A personal list doesn't need a sprint board for twelve people and a login.</p></div>
+      <div><b>Claude already knows.</b><p>It did the work with you. huddle lets it keep the board, so nothing has to be retyped.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap" id="how" aria-labelledby="how-h">
+    <div class="head">
+      <div class="label"># 02</div>
+      <h2 id="how-h">How a day flows<em>.</em></h2>
+      <div class="bar"></div>
+    </div>
+    <div class="flow"><ol>
+      <li><div class="n">01</div><svg viewBox="0 0 36 30" aria-hidden="true"><rect x="1" y="2" width="30" height="24" rx="5"/><path d="M8 10l5 4-5 4M16 20h8"/></svg><h3>Tell Claude</h3><p>"I'm blocked on #4, waiting for design."</p></li>
+      <li><div class="n">02</div><svg viewBox="0 0 38 30" aria-hidden="true"><rect x="1" y="4" width="18" height="20" rx="4"/><path d="M25 14h11M31 8l6 6-6 6"/></svg><h3>Claude moves it</h3><p>Over MCP, one task at a time, and says so in one line.</p></li>
+      <li><div class="n">03</div><svg viewBox="0 0 36 30" aria-hidden="true"><path d="M1 15h8M25 15h10"/><circle cx="17" cy="15" r="8"/></svg><h3>Commits count</h3><p><code>#12</code> starts a task, <code>fixes #12</code> finishes it.</p></li>
+      <li><div class="n">04</div><svg viewBox="0 0 32 30" aria-hidden="true"><ellipse cx="16" cy="6" rx="14" ry="5"/><path d="M2 6v18c0 2.8 6.3 5 14 5s14-2.2 14-5V6M2 15c0 2.8 6.3 5 14 5s14-2.2 14-5"/></svg><h3>Logged as events</h3><p>One local SQLite file, with an append-only log.</p></li>
+      <li><div class="n">05</div><svg viewBox="0 0 38 30" aria-hidden="true"><path d="M1 5h24M1 15h18M1 25h24"/><circle cx="33" cy="15" r="4"/></svg><h3>Stand-up, written</h3><p>Yesterday, Today, Blockers. Facts only.</p></li>
+    </ol></div>
+    <p class="note"><span class="dot"></span>Every change writes a row to the event log. The stand-up is built from those facts, and nothing else.</p>
+  </section>
+
+  <section class="wrap" aria-labelledby="standup-h">
+    <div class="head">
+      <div class="label"># 03</div>
+      <h2 id="standup-h">Say "scrum". Paste the answer<em>.</em></h2>
+      <div class="bar"></div>
+      <p>Claude reads the board's facts for your last workday and today, and replies with one block ready for Slack or Teams. It can't invent a task, a commit or a blocker: if it isn't recorded, it isn't there.</p>
+    </div>
+    <div class="standup">
+      <div class="panel chat">
+        <div class="you">scrum</div>
+        <div class="claude">
+          <div class="label">Claude</div>
+<pre><b>**Yesterday**</b>
+- Finished the session timeout and moved the login page polish to review.
+- Merged the pull request for faster signup tests.
+<b>**Today**</b>
+- Payment webhook retries (started, due Wednesday).
+- Write the API docs, due Friday.
+<b>**Blockers**</b>
+- Upload to S3: waiting for bucket access.</pre>
+        </div>
+      </div>
+      <div class="panel src">
+        <div class="label">Where each line came from</div>
+        <ol>
+          <li><span>Event</span><div>Task <code>#6</code> moved to done</div></li>
+          <li><span>Event</span><div>Task <code>#7</code> moved to review</div></li>
+          <li><span>Git</span><div>Commit <code>fixes #9</code> in your repo, and its merged pull request</div></li>
+          <li><span>Board</span><div><code>#5</code> is doing, timer running; <code>#3</code> is due Friday</div></li>
+          <li><span>Board</span><div><code>#8</code> blocked: "waiting for bucket access"</div></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap" id="features" aria-labelledby="features-h">
+    <div class="head">
+      <div class="label"># 04</div>
+      <h2 id="features-h">Everything a one-person scrum needs<em>.</em></h2>
+      <div class="bar"></div>
+    </div>
+    <div class="grid">
+      <div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/></svg><h3>A real board</h3><p>Inbox, backlog, todo, doing, review, blocked and done, with priorities, due dates, projects, tags, subtasks, repeats and dependencies.</p></div>
+      <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/><circle cx="19" cy="12" r="2"/></svg><h3>Rituals, run by Claude</h3><p>Stand-up, plan today, end of day, weekly review, sprint planning and review, and turning a document into tasks.</p></div>
+      <div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg><h3>Sprints and time</h3><p>Sprints with a burndown and rollover, focus timers, and time that shows on cards, stand-ups and reports.</p></div>
+      <div><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 8.5v7M18 11.5c0 3-3 3.5-6 4.5"/></svg><h3>Git-aware</h3><p>Commits feed the stand-up and move tasks. Turn on GitHub and pull requests move them too: opened to review, merged to done.</p></div>
+      <div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 9l3 3-3 3M12 15h5"/></svg><h3>A terminal board</h3><p>In the style of btop: see the whole week, move cards with a key, open any task, check reports, change settings.</p></div>
+      <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><h3>Updates in one key</h3><p>huddle checks for a new release once a day. Press <code>U</code> on the settings screen, or run <code>huddle upgrade</code>.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap" aria-labelledby="rules-h">
+    <div class="head">
+      <div class="label"># 05</div>
+      <h2 id="rules-h">Rules every feature follows<em>.</em></h2>
+      <div class="bar"></div>
+    </div>
+    <div class="promises">
+      <div><h3><span class="dot"></span>Facts from the board, words from Claude</h3><p>No task, commit or blocker appears that isn't recorded.</p></div>
+      <div><h3><span class="dot"></span>Nothing leaves your machine</h3><p>All data is one local file. The only network calls are a once-a-day check for a new release, which sends nothing about you, and GitHub if you turn it on.</p></div>
+      <div><h3><span class="dot"></span>Ask before bulk changes</h3><p>Creating or changing more than one task, starting a sprint or planning the day needs your yes.</p></div>
+      <div><h3><span class="dot"></span>Usable without Claude</h3><p>The terminal board and the CLI cover daily work on their own. Claude is the fast way in, not the only one.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap" id="install" aria-labelledby="install-h">
+    <div class="head">
+      <div class="label"># 06</div>
+      <h2 id="install-h">Running in three steps<em>.</em></h2>
+      <div class="bar"></div>
+      <p>You need git and Claude Code. huddle is one binary with SQLite inside it.</p>
+    </div>
+    <div class="steps">
+      <div class="step"><div class="n">1<small>.</small></div><div>
+        <h3>Install huddle</h3><p>The installer picks your build, checks its SHA-256, and puts <code>huddle</code> in <code>~/.cargo/bin</code>.</p>
+        <div class="install" data-tabs>
+          <div class="tabs" role="tablist" aria-label="Your system">
+            <button role="tab" aria-selected="true" aria-controls="s-unix" id="st-unix">macOS / Linux</button>
+            <button role="tab" aria-selected="false" aria-controls="s-win" id="st-win" tabindex="-1">Windows</button>
+          </div>
+          <div class="cmd" role="tabpanel" id="s-unix" aria-labelledby="st-unix"><pre>curl --proto '=https' --tlsv1.2 -LsSf https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.sh | sh</pre><button class="copy" type="button">Copy</button></div>
+          <div class="cmd" role="tabpanel" id="s-win" aria-labelledby="st-win" data-prompt="ps" hidden><pre>powershell -ExecutionPolicy Bypass -c "irm https://github.com/tam11a/huddle/releases/latest/download/huddle-installer.ps1 | iex"</pre><button class="copy" type="button">Copy</button></div>
+        </div>
+      </div></div>
+      <div class="step"><div class="n">2<small>.</small></div><div>
+        <h3>Add the plugin to Claude Code</h3><p>Run these two in Claude Code. The plugin brings the scrum skill, the MCP server and a summary at the start of each session.</p>
+        <div class="install">
+          <div class="cmd" data-prompt="cc"><pre>/plugin marketplace add tam11a/huddle</pre><button class="copy" type="button">Copy</button></div>
+          <div class="cmd" data-prompt="cc" style="border-top:1px solid var(--line)"><pre>/plugin install huddle@huddle</pre><button class="copy" type="button">Copy</button></div>
+        </div>
+      </div></div>
+      <div class="step"><div class="n">3<small>.</small></div><div>
+        <h3>Register a repo, and say "scrum"</h3><p>Run this in each repo you work in, so its commits show up in stand-ups and <code>fixes #12</code> moves tasks. Then open the board with <code>huddle</code>, or just tell Claude what you're working on.</p>
+        <div class="install">
+          <div class="cmd"><pre>huddle project add myapp</pre><button class="copy" type="button">Copy</button></div>
+        </div>
+      </div></div>
+    </div>
+  </section>
+
+  <section class="wrap" id="faq" aria-labelledby="faq-h">
+    <div class="head">
+      <div class="label"># 07</div>
+      <h2 id="faq-h">Questions<em>.</em></h2>
+      <div class="bar"></div>
+    </div>
+    <details><summary>Does huddle send my data anywhere?</summary><p>No. Your board is one SQLite file on your machine. Once a day huddle asks GitHub whether there's a newer release, which sends nothing about you; <code>update_check = false</code> turns that off. If you turn on GitHub (<code>github = true</code>), it reads your pull requests with the <code>gh</code> CLI. That's all.</p></details>
+    <details><summary>Do I need Claude to use it?</summary><p>No. The terminal board and the CLI cover daily work on their own: add, move, block, time and report. Claude makes it effortless, because it keeps the board while you work and writes the stand-up.</p></details>
+    <details><summary>Is it for teams?</summary><p>No. huddle is a personal board: one person, one file. Your stand-up is meant to be pasted into your team's channel, wherever your team keeps its own tracker.</p></details>
+    <details><summary>Which systems does it run on?</summary><p>Linux (x86_64 and ARM64), macOS (Intel and Apple silicon) and Windows (x86_64), with prebuilt binaries and checksums on every release. Or build it from source with Rust 1.85 or newer.</p></details>
+    <details><summary>What does it cost?</summary><p>Nothing. huddle is open source under the MIT licence.</p></details>
+  </section>
+
+  <section class="wrap end" aria-labelledby="end-h">
+    <div class="label"><span class="dot"></span>Two minutes to set up</div>
+    <h2 id="end-h">Let the board keep itself<em>.</em></h2>
+    <div class="ctas">
+      <a class="btn primary" href="#install">Install huddle</a>
+      <a class="btn" href="https://github.com/tam11a/huddle#readme">Read the docs</a>
+    </div>
+  </section>
+</main>
+
+<div class="wrap">
+  <footer>
+    <span>huddle v<span data-version>1.0.0</span> · MIT · made by <a href="https://tam11a.dev">tam11a</a></span>
+    <ul>
+      <li><a href="https://github.com/tam11a/huddle">GitHub</a></li>
+      <li><a href="https://github.com/tam11a/huddle/tree/main/docs">Docs</a></li>
+      <li><a href="https://github.com/tam11a/huddle/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="https://github.com/tam11a/huddle/releases">Releases</a></li>
+      <li><a href="https://github.com/tam11a/huddle/blob/main/LICENSE">Licence</a></li>
+    </ul>
+  </footer>
+</div>
+
+<script src="/board-frames.js"></script>
+<script>
+  // OS tabs: arrow keys move between them, as a tablist should
+  document.querySelectorAll('[data-tabs]').forEach(box => {
+    const tabs = [...box.querySelectorAll('[role=tab]')];
+    const pick = t => tabs.forEach(o => {
+      const on = o === t;
+      o.setAttribute('aria-selected', on); o.tabIndex = on ? 0 : -1;
+      document.getElementById(o.getAttribute('aria-controls')).hidden = !on;
+    });
+    tabs.forEach((t, i) => {
+      t.addEventListener('click', () => pick(t));
+      t.addEventListener('keydown', e => {
+        const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; pick(n); n.focus(); }
+      });
+    });
+    if (/Win/.test(navigator.platform) && tabs[1]) pick(tabs[1]);
+  });
+
+  document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(b.previousElementSibling.textContent);
+      b.textContent = 'Copied'; b.classList.add('ok');
+    } catch { b.textContent = 'Select it'; }
+    setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('ok'); }, 1600);
+  }));
+
+  // the board: three real frames, stepped through on a timer unless motion is reduced or one was picked
+  const term = document.getElementById('term');
+  const buttons = [...document.querySelectorAll('[data-frame]')];
+  let i = 0, timer;
+  const show = n => {
+    i = n; term.innerHTML = window.BOARD_FRAMES[n];
+    buttons.forEach((b, k) => b.setAttribute('aria-pressed', k === n));
+  };
+  if (window.BOARD_FRAMES) {
+    show(0);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) timer = setInterval(() => show((i + 1) % 3), 3200);
+    buttons.forEach((b, k) => b.addEventListener('click', () => { clearInterval(timer); show(k); }));
+  }
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Draws the README's three pictures (banner, flow, architecture) into docs/assets/readme/.
+"""Draws the README's three pictures (banner, flow, architecture) into docs/assets/readme/, and the landing page's
+link preview into site/og.svg.
 
 One dark card style for all three, matching the owner's GitHub profile: a near-black card, one accent used sparingly,
 a soft violet glow from a corner, film grain and hairline borders. The accent is huddle's Lilac (Violet on a dark
@@ -248,7 +249,26 @@ def architecture():
                 "\n  ".join(body), [(0, 0, 620, 0.26), (w, h, 640, 0.18)])
 
 
+def og():
+    """The landing page's link preview, 1200x630."""
+    w, h, lx = 1200, 630, 88
+    body = [
+        label(lx, 112, "huddle.tam11a.dev · a Claude Code plugin", size=14),
+        f'<g transform="translate({lx - 16} 142) scale(.5)">{logo()}</g>',
+        text(lx, 354, "Your stand-up, written from", 52, FG, 700),
+        f'<text class="sans" x="{lx}" y="418" font-size="52" font-weight="700" fill="{FG}">what <tspan fill="{LILAC}">actually happened</tspan>.</text>',
+        f'<rect x="{lx}" y="452" width="64" height="2" fill="{LILAC}"/>',
+        label(lx, 520, "local-first · one Rust binary · one SQLite file", size=14),
+    ]
+    return card(w, h, "huddle: your stand-up, written from what actually happened",
+                "The huddle logo and the line: your stand-up, written from what actually happened.",
+                "\n  ".join(body), [(0, 0, 900, 0.42), (w, h, 700, 0.2)])
+
+
 if __name__ == "__main__":
     for name, draw in [("banner", banner), ("flow", flow), ("architecture", architecture)]:
         (OUT / f"{name}.svg").write_text(draw(), "utf-8")
         print(f"wrote docs/assets/readme/{name}.svg")
+    # the landing page's preview: rsvg-convert -b "#0B0B10" site/og.svg -o site/og.png (link previews need a PNG)
+    (OUT.parents[2] / "site" / "og.svg").write_text(og(), "utf-8")
+    print("wrote site/og.svg")

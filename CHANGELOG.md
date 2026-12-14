@@ -4,6 +4,10 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 ## [Unreleased]
 
+### Added
+
+- **A landing page** for huddle.tam11a.dev in `site/`: plain HTML with no build step, published by Netlify (`netlify.toml`). Its board pictures are real frames drawn by the terminal board (`cargo test site_frames -- --ignored`), and `scripts/set-version.sh` keeps its version in step.
+
 ## [1.0.0] - 2026-12-15
 
 The first tagged release, with prebuilt binaries. It holds everything since 0.7.0: the 0.8 fixes, and the 0.9, 0.10 and 1.0 work from the [roadmap](docs/roadmap.md), none of which was tagged on its own. The board's schema goes from 2 (0.7.0) to 7 the first time 1.0.0 opens it; a huddle older than 1.0.0 then refuses the board, so back it up first if you might go back (`huddle backup`).
