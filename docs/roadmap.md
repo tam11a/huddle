@@ -66,7 +66,7 @@ flowchart LR
 |---|---|
 | **Done:** config: work week, end-of-day time, focus length, theme, intro on/off | NFR-PORT-3 |
 | **Done:** light theme, 256- and 16-colour fallbacks, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
-| Time: manual entries, edit or discard, idle cap, a gaps report | FR-TIME-4 |
+| **Done:** time: manual entries, edit or discard, a cap on a forgotten timer, gaps in the report | FR-TIME-4 |
 | Reports for a month or custom range, compared with the previous period | FR-FACT-3 |
 | **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`. Still to do: GitHub issues | NFR-REL-6 |
 | Reminders (the table already exists); scheduled stand-ups | — |

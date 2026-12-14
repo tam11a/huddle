@@ -21,7 +21,8 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 | `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, pull requests opened, merged and reviewed (with `github = true`), the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing), and `warnings` when commits may be missing (say so) |
 | `report` | `report [today\|week]` | The numbers for a report: done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
 | `add_sprint` / `list_sprints` / `sprint` / `update_sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint edit <id> [--name n] [--goal text] [--start d] [--end d]`, `sprint reopen <id>`, `sprint close <id\|current> [--into id\|current\|new]` | Time-boxed sprints with a goal; `sprint` gives progress, scope `planned` and `added`, `capacity` from past sprints and a burndown; closing with `into` moves unfinished work on (`new` starts the next sprint) |
-| `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time |
+| `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time, and counts at most `timer_cap_hours` (8) at a stretch |
+| `log_time` | `log <id> <spent> [--at when]`, `entry <n> [--spent d] [--at when] [--discard]` | Log time after the fact ("I spent 2h on #12 this morning"), or fix or discard an entry (`get_task` lists `time_entries` with each `entry` number) |
 
 **The inbox** is for quick capture: when the user mentions something to look at later, without saying when, add it with status `inbox` rather than guessing a priority or due date. It's cleared during "plan today". `next_task` skips it.
 
@@ -48,7 +49,7 @@ Priorities: `urgent`, `high`, `normal`, `low`. Dates: `2026-10-31`, `2026-10-31T
 - If the user wants to see the whole board, tell them to run `huddle` with no arguments in their terminal.
 - Settings (which board file, work week, end of day, focus length, theme) live in one config file: `huddle config` shows them and where each came from, `huddle config init` writes a commented one. To use another board, set `db` there rather than only `SCRUM_DB` in Claude Code's settings, which the git hook and the terminal don't see.
 - To move or save the board, use the command line (there is no MCP tool for it): `huddle export` (`--format json|csv|md`, `--out file`) writes the whole board, `huddle import file.json` restores a JSON export into an empty board (`--merge` adds it to a board in use, with new ids; merging the same export again is refused unless `--force`, since it would add every task twice), and `huddle backup` (`--out file`) copies the board file safely while it is in use. Ask before importing.
-- When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first).
+- When the user says they're starting focused work on a task, `start_timer` it; when they stop or switch, `stop_timer` (starting another stops the first). If `stop_timer` answers with `capped`, say so and ask how long they really worked; fix it with `log_time` and the entry. Time they mention after the fact goes in with `log_time`.
 
 ## Rituals
 

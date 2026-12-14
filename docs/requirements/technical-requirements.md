@@ -42,7 +42,7 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | TR-DATA-5 | Tasks are soft-deleted (`deleted_at`); nothing in normal use hard-deletes a task | Done |
 | TR-DATA-6 | Every task, note, project and sprint change appends a row to `events` with a JSON payload (`{"from","to","fields"}` for status changes, also when made with a delete or restore). A failed `COMMIT` rolls back | Done |
 | TR-DATA-7 | `:memory:` works as a board path, for tests | Done |
-| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`), `github` (true lets huddle run `gh`; false by default). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
+| TR-DATA-8 | One config file, read by `main.rs` before any entry point runs (CLI, MCP server, terminal board, both hooks): `$HUDDLE_CONFIG`; else `$XDG_CONFIG_HOME/huddle/config.toml` (when absolute); else `%APPDATA%\huddle\config.toml` on Windows; else `$HOME/.config/huddle/config.toml` (`%USERPROFILE%` when `HOME` is unset). Flat `key = value` TOML with the keys `db`, `workdays`, `end_of_day`, `focus_minutes`, `theme`, `colors`, `intro`, `definition_of_done` (a list of one-line criteria every new task gets), `mcp_tools` (`all` or `lean`), `timer_cap_hours` (1 to 24, default 8), `github` (true lets huddle run `gh`; false by default). A missing file means the defaults; an unknown key, a table or a bad value is an error naming the file and line. A bad value of a key only the terminal board reads (`focus_minutes`, `theme`, `colors`, `intro`) is instead a warning on stderr (`huddle: warning: config file …: line N: …`) for the CLI, the MCP server and both hooks, which go on with that key's default, and is listed under `warnings` by `huddle config`; only the terminal board refuses to open until it is fixed | Done |
 
 ## CLI contract
 
@@ -79,6 +79,8 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
 | `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
 | `report [period]` | `today` (default), `week` | report object |
+| `log <id> <spent>` | `--at` | `{id, title, time_spent}` |
+| `entry <n>` | `--spent --at --discard` | `{id, title, time_spent}` |
 | `sync` | — | `{moved, pull_requests, warnings}`; refused unless `github = true` |
 | `hook <commit\|session\|claude-task\|stop>` | `session [startup\|resume\|…]`, `claude-task created\|completed` | plain text; `stop` prints `{"decision":"block","reason"}` or nothing. Claude Code's hooks read its JSON on stdin (`session_id`, `task_subject`, `task_description`, `stop_hook_active`); `session` records a `session.start` event and `stop` a `session.remind` one |
 | `mcp` | — (any argument is an error) | runs the MCP server |
@@ -155,6 +157,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | `add_sprint` | `name` | `project, start, end, goal` | |
 | `list_sprints` | — | `all` | yes |
 | `sprint` | — | `sprint` | yes |
+| `log_time` | — | `id, entry, spent, at, discard` | |
 | `close_sprint` | `sprint` | `into` | |
 | `update_sprint` | `sprint` | `name, goal, start, end, reopen` | |
 | `start_timer` | `id` | — | |

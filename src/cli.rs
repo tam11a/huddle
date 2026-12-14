@@ -42,7 +42,9 @@ pub fn usage() -> String {
   sprint close <id|current> [--into id|current|new]   unfinished work moves on with --into ("new" starts the next
                                sprint, same length, named like "Sprint 13"); without it, it's listed to move by hand
   start <id>                   track time on a task (stops any running timer; inbox, backlog and todo move to doing)
-  stop                         stop the running timer
+  stop                         stop the running timer (it counts at most timer_cap_hours at a stretch)
+  log <id> <spent> [--at when] log time after the fact: 1h30, 45m; it ends now, or starts --at
+  entry <n> [--spent d] [--at when] [--discard]   change or discard a time entry (show <id> lists them)
   note "<text>" [--kind note|decision|report] [--task id] [--project p]
   notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]   notes, newest first
   project add <slug> [path] [--no-hook] [--replace]   (path defaults to the current folder; its repo's git commits feed the
@@ -66,8 +68,10 @@ dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +
     )
 }
 
-const VALUES: [&str; 30] = [
+const VALUES: [&str; 32] = [
     "format",
+    "spent",
+    "at",
     "out",
     "project",
     "due",
@@ -98,7 +102,7 @@ const VALUES: [&str; 30] = [
     "limit",
     "offset",
 ];
-const FLAGS: [&str; 10] = ["delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge", "force"];
+const FLAGS: [&str; 11] = ["discard", "delete", "restore", "help", "no-hook", "all", "replace", "deleted", "with-total", "merge", "force"];
 
 struct Args {
     /// words before `--`
@@ -199,6 +203,8 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("sprint", Some("reopen")) => s(2, (1, 1), false, &[]),
         ("start", _) => s(1, (1, 1), false, &[]),
         ("stop", _) => s(1, (0, 0), false, &[]),
+        ("log", _) => s(1, (2, 2), false, &["at"]),
+        ("entry", _) => s(1, (1, 1), false, &["spent", "at", "discard"]),
         ("facts", _) => s(1, (1, 1), false, &[]),
         ("report", _) => s(1, (0, 1), false, &[]),
         ("hook", _) => s(1, (0, 2), false, &[]),
@@ -417,6 +423,15 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         }
         "sprint reopen" => json(board::update_sprint(db, need(arg(0), "sprint id")?, &board::SprintPatch { reopen: true, ..Default::default() }, now())?),
         "start" => json(board::start_timer(db, need(arg(0), "task id")?, now())?),
+        "log" => {
+            let l = board::TimeLog { task: arg(0), entry: None, spent: arg(1), at: o("at"), discard: false };
+            json(board::log_time(db, &l, now())?)
+        }
+        "entry" => {
+            let e = need(arg(0), "entry number")?.trim_start_matches('#').parse().map_err(|_| Error::invalid("an entry is a number, from show <task>"))?;
+            let l = board::TimeLog { task: None, entry: Some(e), spent: o("spent"), at: o("at"), discard: o("discard").is_some() };
+            json(board::log_time(db, &l, now())?)
+        }
         "stop" => json(board::stop_timer(db, now())?),
         "facts" => json(board::facts(db, need(arg(0), "period")?, now())?),
         "report" => json(board::report(db, arg(0).unwrap_or("today"), now())?),

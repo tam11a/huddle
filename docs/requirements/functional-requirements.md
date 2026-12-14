@@ -80,7 +80,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TIME-1 | Start a timer on an open task; one runs at a time, starting another stops it, and a backlog or todo task moves to doing | Done | `board.rs:817` |
 | FR-TIME-2 | Stop the timer and report this session's time and the task's total | Done | `board.rs:830` |
 | FR-TIME-3 | Show tracked time on tasks and in facts and reports (total and top 8 tasks) | Done | `board.rs:844` |
-| FR-TIME-4 | Log time after the fact, edit or discard entries, and cap a timer left running while idle | Planned | — |
+| FR-TIME-4 | Log time after the fact (`log_time`, `huddle log <id> 1h30 [--at]`), change or discard an entry (`huddle entry <n>`), cap a timer left running at `timer_cap_hours` (8 by default; `stop_timer` says when it capped), and list gaps of 30 minutes or more between tracked time on the same day in the report's `time` | Done | `board.rs` `log_time`, `time_in` |
 
 ## Facts and reports
 
@@ -95,7 +95,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | ID | Requirement | Status | Code |
 |---|---|---|---|
 | FR-MCP-1 | Speak JSON-RPC 2.0 over stdio, one message per line: `initialize` (agreeing a protocol version), `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`; notifications get no reply; malformed messages get the JSON-RPC error codes | Done | `mcp.rs` |
-| FR-MCP-2 | Offer 19 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
+| FR-MCP-2 | Offer 20 tools matching the CLI operations; mark read-only tools with `readOnlyHint` | Done | `mcp.rs` |
 | FR-MCP-3 | Return bad input as tool results with `isError`, so Claude can fix and retry; an unknown tool is −32602 and a board failure −32603 | Done | `mcp.rs` |
 | FR-MCP-4 | Send the facts-only, keep-it-true and ask-before-bulk rules as server instructions | Done | `mcp.rs:10` |
 | FR-MCP-5 | Offer the rituals as MCP prompts (`standup`, `plan_today`, `end_of_day`, `weekly_review`, `report`, `plan_sprint`, `sprint_review`, taken from the skill), the board at a glance as the resource `huddle://board`, and a lean tool set (`mcp_tools = "lean"`: tasks, next task, notes and facts) | Done | `mcp.rs`, `board.rs` `board_summary` |

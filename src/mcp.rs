@@ -314,7 +314,7 @@ fn offered() -> Value {
     tools().as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(offers)).cloned().collect()
 }
 
-pub const TOOLS: [&str; 19] = [
+pub const TOOLS: [&str; 20] = [
     "add_task",
     "move_task",
     "update_task",
@@ -334,6 +334,7 @@ pub const TOOLS: [&str; 19] = [
     "update_sprint",
     "start_timer",
     "stop_timer",
+    "log_time",
 ];
 
 fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
@@ -454,6 +455,15 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         }
         "start_timer" => board::start_timer(db, &a.need("id")?, n)?,
         "stop_timer" => board::stop_timer(db, n)?,
+        "log_time" => {
+            let (task, spent, at) = (a.s("id")?, a.s("spent")?, a.s("at")?);
+            let entry = match a.s("entry")? {
+                Some(e) => Some(e.trim_start_matches('#').parse().map_err(|_| Error::invalid("entry is a number from get_task's time_entries"))?),
+                None => None,
+            };
+            let l = board::TimeLog { task: task.as_deref(), entry, spent: spent.as_deref(), at: at.as_deref(), discard: a.flag("discard")?.unwrap_or(false) };
+            board::log_time(db, &l, n)?
+        }
         _ => return err(format!("unknown tool {name}")),
     })
 }
@@ -684,8 +694,19 @@ fn tools() -> Value {
         },
         {
             "name": "stop_timer",
-            "description": "Stop the running timer; returns this session's time and the task's total.",
+            "description": "Stop the running timer; returns this session's time and the task's total. A timer counts at most timer_cap_hours (8 by default) at a stretch; past that the answer has capped, and log_time can fix it.",
             "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
+            "name": "log_time",
+            "description": "Log time after the fact on a task (id + spent, ending now or starting at), or change or discard an entry (entry + spent, at or discard; get_task lists a task's time_entries with their entry numbers).",
+            "inputSchema": { "type": "object", "properties": {
+                "id": id,
+                "entry": { "type": ["integer", "string"], "description": "A time entry's number, from get_task" },
+                "spent": text("How long: 1h30, 45m, 2h"),
+                "at": text(&format!("When it started. {DATES}")),
+                "discard": { "type": "boolean", "description": "Delete the entry" },
+            }},
         },
     ]);
     // every tool says it takes nothing beyond its properties, and check_args holds it to that
