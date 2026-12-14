@@ -18,9 +18,9 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 | `add_note` | `note "<text>" [--kind note\|decision\|report] [--task id] [--project p]` | Save a note; `report` notes are read back by the next stand-up |
 | `list_notes` | `notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]` | Notes, newest first |
 | `add_project` / `list_projects` | `project add <slug> [path] [--no-hook] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
-| `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing), and `warnings` when commits may be missing (say so) |
+| `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, pull requests opened, merged and reviewed (with `github = true`), the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing), and `warnings` when commits may be missing (say so) |
 | `report` | `report [today\|week]` | The numbers for a report: done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
-| `add_sprint` / `list_sprints` / `sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint close <id\|current>` | Time-boxed sprints with a goal; `sprint` gives progress and a burndown |
+| `add_sprint` / `list_sprints` / `sprint` / `update_sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint edit <id> [--name n] [--goal text] [--start d] [--end d]`, `sprint reopen <id>`, `sprint close <id\|current> [--into id\|current\|new]` | Time-boxed sprints with a goal; `sprint` gives progress, scope `planned` and `added`, `capacity` from past sprints and a burndown; closing with `into` moves unfinished work on (`new` starts the next sprint) |
 | `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time |
 
 **The inbox** is for quick capture: when the user mentions something to look at later, without saying when, add it with status `inbox` rather than guessing a priority or due date. It's cleared during "plan today". `next_task` skips it.
@@ -68,7 +68,7 @@ Use the matching one when the user asks for it. Anything the user adds after the
    - … (or "None")
    ```
 
-   - **Yesterday:** done tasks, commits and status moves from `last_workday`, merged into plain sentences (no hashes, no ids, no duplicates).
+   - **Yesterday:** done tasks, commits, pull requests (opened, merged, reviewed) and status moves from `last_workday`, merged into plain sentences (no hashes, no ids, no duplicates).
    - **Today:** what's in doing, due today and overdue.
    - **Blockers:** blocked tasks with their reasons.
 
@@ -102,14 +102,14 @@ Use the matching one when the user asks for it. Anything the user adds after the
 ### Sprint planning ("plan a sprint", "start a sprint")
 
 1. `list_tasks` (open) and `list_sprints`. If a sprint is still open, say so and offer to close it first.
-2. Propose: a name, the dates (default two weeks from today), a one-line goal, and the tasks to include as a table: id · title · points (suggest points where missing: 1, 2, 3, 5, 8). Keep the total near what got done in past sprints (`list_sprints` with `all`), if there are any.
+2. Propose: a name, the dates (default two weeks from today), a one-line goal, and the tasks to include as a table: id · title · points (suggest points where missing: 1, 2, 3, 5, 8). Keep the total near the `capacity` the new sprint's `sprint` gives (`average_done` of the last three closed sprints of that project); before it exists, use the last closed sprint's `capacity` or its `done`. Say the capacity you planned against.
 3. Ask "Start it?" and stop. On yes, `add_sprint` and note the id it returns (like `#4`), then `update_task` each chosen task with that id as `sprint` (not `current`: the new sprint may start later, or belong to another project) and its points. Confirm in one line.
 
 ### Sprint review ("how's the sprint going", "close the sprint")
 
 1. Get `sprint` for `current` (or the id given).
-2. Say: the goal, done vs scope, days left, and whether the burndown is ahead of or behind the ideal line. If you can publish a page here, chart the burndown (remaining and ideal per day).
-3. To close: list what's unfinished, ask where it goes (next sprint, backlog), and only on yes `close_sprint` and move those tasks.
+2. Say: the goal, done vs scope, days left, whether the burndown is ahead of or behind the ideal line, and any scope `added` since the start. If you can publish a page here, chart the burndown (remaining and ideal per day, and scope when it changed).
+3. To close: list what's unfinished, ask where it goes (the next sprint, an open sprint, or the backlog), and only on yes `close_sprint`, with `into` `new` or a sprint id to move it on in one step (for the backlog, close without `into` and `move_task` each). A sprint closed by mistake can be reopened with `update_sprint`.
 
 ### Plan from a document
 

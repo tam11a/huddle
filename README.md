@@ -41,13 +41,13 @@ Facts come from the board, words come from Claude: it can't invent a task, commi
 | ✋ | **Ask before bulk changes.** Creating or changing more than one task, starting a sprint or planning the day needs your yes. | PR-3 |
 | 🗂️ | **One file, one binary.** Every surface reads and writes the same SQLite file through the same rules. | PR-4 |
 | ⌨️ | **Usable without Claude.** The terminal board and the CLI cover daily work on their own. | PR-5 |
-| 🔒 | **Nothing leaves your machine.** All data is one local file, and huddle makes no network calls. | NFR-PRIV-1 |
+| 🔒 | **Nothing leaves your machine.** All data is one local file, and huddle makes no network calls unless you turn on GitHub (`github = true`), when it reads your pull requests with `gh`. | NFR-PRIV-1 |
 
 <p align="center"><img src="docs/assets/readme/flow.svg" alt="Five steps from left to right: you tell Claude what happened, Claude moves the task over MCP, your commits move tasks too, every change is logged to one local SQLite file, and the stand-up is written from those facts only." width="100%"></p>
 
 ## How it fits together
 
-<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls." width="100%"></p>
+<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls unless you turn on GitHub." width="100%"></p>
 
 - **Every rule lives in `src/board.rs`.** The CLI, MCP server, terminal board and hooks only call it, so a task moved by Claude, a key or a commit leaves the same trail (ADR-3).
 - **One SQLite file, in WAL mode,** so Claude's MCP server and the terminal board can write at the same time (ADR-2).

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">How huddle fits together</title>
-  <desc id="arch-desc">You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls.</desc>
+  <desc id="arch-desc">You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls unless you turn on GitHub.</desc>
   <defs>
     <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#CBA6F7"/>
@@ -49,7 +49,7 @@
 
   <!-- boundaries -->
   <rect class="bound" x="20" y="14" width="1240" height="412" rx="20"/>
-  <text class="csec onbg mono" x="44" y="42" font-size="14">your machine · huddle makes no network calls</text>
+  <text class="csec onbg mono" x="44" y="42" font-size="14">your machine · network only for opt-in GitHub</text>
   <rect class="bound" x="300" y="58" width="600" height="344" rx="16"/>
   <text class="csec onbg mono" x="324" y="84" font-size="14">huddle binary · one process per command or session</text>
 

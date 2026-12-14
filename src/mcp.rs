@@ -314,7 +314,7 @@ fn offered() -> Value {
     tools().as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(offers)).cloned().collect()
 }
 
-pub const TOOLS: [&str; 18] = [
+pub const TOOLS: [&str; 19] = [
     "add_task",
     "move_task",
     "update_task",
@@ -331,6 +331,7 @@ pub const TOOLS: [&str; 18] = [
     "list_sprints",
     "sprint",
     "close_sprint",
+    "update_sprint",
     "start_timer",
     "stop_timer",
 ];
@@ -439,7 +440,18 @@ fn call(db: &Connection, name: &str, a: &Value) -> Result<Value> {
         "add_sprint" => board::add_sprint(db, &a.need("name")?, project.as_deref(), a.s("start")?.as_deref(), a.s("end")?.as_deref(), a.s("goal")?.as_deref(), n)?,
         "list_sprints" => board::list_sprints(db, a.flag("all")?.unwrap_or(false), n)?.into(),
         "sprint" => board::sprint_detail(db, sprint.as_deref().unwrap_or("current"), n)?,
-        "close_sprint" => board::close_sprint(db, &a.need("sprint")?, n)?,
+        "close_sprint" => board::close_sprint(db, &a.need("sprint")?, a.s("into")?.as_deref(), n)?,
+        "update_sprint" => {
+            let (name, goal, start, end) = (a.s("name")?, a.s("goal")?, a.s("start")?, a.s("end")?);
+            let p = board::SprintPatch {
+                name: name.as_deref(),
+                goal: goal.as_deref(),
+                start: start.as_deref(),
+                end: end.as_deref(),
+                reopen: a.flag("reopen")?.unwrap_or(false),
+            };
+            board::update_sprint(db, &a.need("sprint")?, &p, n)?
+        }
         "start_timer" => board::start_timer(db, &a.need("id")?, n)?,
         "stop_timer" => board::stop_timer(db, n)?,
         _ => return err(format!("unknown tool {name}")),
@@ -641,14 +653,29 @@ fn tools() -> Value {
         },
         {
             "name": "sprint",
-            "description": "One sprint in detail: progress, its open tasks, and a burndown (remaining work at the end of each day, with the ideal line). Good for sprint charts and reviews.",
+            "description": "One sprint in detail: progress, its open tasks, scope planned at the start and added since, capacity from past sprints (average_done of the last three closed ones), and a burndown (remaining, scope and done at the end of each day, with the ideal line). Good for sprint charts and reviews.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "properties": { "sprint": text("A sprint id, or \"current\" (the default)") } },
         },
         {
             "name": "close_sprint",
-            "description": "Close a sprint (a closed one can't be closed again). Its unfinished tasks are listed in the answer, to move to the next sprint or back to the backlog.",
-            "inputSchema": { "type": "object", "required": ["sprint"], "properties": { "sprint": sprint } },
+            "description": "Close a sprint (a closed one can't be closed again). With into, its unfinished tasks move on: into a sprint (an id, or \"current\") or \"new\" (the next sprint, same length, named like \"Sprint 13\"); the answer lists them as moved. Without it, they're listed as unfinished, to move by hand.",
+            "inputSchema": { "type": "object", "required": ["sprint"], "properties": {
+                "sprint": sprint,
+                "into": text("Where unfinished work goes: a sprint id, \"current\", or \"new\""),
+            }},
+        },
+        {
+            "name": "update_sprint",
+            "description": "Change a sprint's name, goal or dates, or reopen a closed one (reopen: true).",
+            "inputSchema": { "type": "object", "required": ["sprint"], "properties": {
+                "sprint": sprint,
+                "name": text("New name"),
+                "goal": text("New goal"),
+                "start": text(&format!("First day. {DATES}")),
+                "end": text("Last day as a date, or a length from the start like +14d"),
+                "reopen": { "type": "boolean", "description": "Reopen a closed sprint" },
+            }},
         },
         {
             "name": "start_timer",

@@ -8,6 +8,46 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const CLOSE: [&str; 10] = ["fix", "fixes", "fixed", "close", "closes", "closed", "resolve", "resolves", "resolved", "done"];
+/// Words after which a ref only links the commit to its task, moving nothing ("refs #12", "see #12").
+const LINK: [&str; 6] = ["ref", "refs", "references", "see", "re", "related"];
+
+/// What a ref in a commit, a pull request or a to-do does to its task. Later variants win when one id is named twice.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub enum Act {
+    Link,
+    Start,
+    /// a pull request opened for it: ready for review (refs never give this)
+    Review,
+    Close,
+}
+
+/// Does `act` to task `id` of project `slug`, if it is one: links it (an event naming `source`), starts it (inbox,
+/// backlog or todo → doing), puts it in review, or finishes it (review instead while its acceptance criteria aren't
+/// all met). A task already done, or already past where `act` would put it, stays. Returns what moved, or linked.
+pub(crate) fn apply(db: &Connection, slug: &str, id: i64, act: Act, source: &Value, now: i64) -> Result<Option<Value>> {
+    let f = Filter { status: Some("all"), project: Some(slug), query: Some(&id.to_string()), ..Default::default() };
+    let Some(t) = board::list_tasks(db, &f, now)?.pop() else { return Ok(None) };
+    let unmet = t.met() < t.criteria.len();
+    let to = match (act, t.status.as_str()) {
+        (_, "done") => return Ok(None),
+        (Act::Link, _) => {
+            board::log_event(db, "task.link", Some(id), source.clone(), now)?;
+            return Ok(Some(json!({ "id": fmt_id(id), "title": t.title, "linked": source })));
+        }
+        (Act::Start, "inbox" | "backlog" | "todo") => "doing",
+        (Act::Review | Act::Close, "review") if unmet || act == Act::Review => return Ok(None),
+        (Act::Review, _) => "review",
+        (Act::Close, _) if unmet => "review",
+        (Act::Close, _) => "done",
+        _ => return Ok(None),
+    };
+    board::update_task(db, &id.to_string(), &Patch { status: Some(to), ..Default::default() }, now)?;
+    let mut v = json!({ "id": fmt_id(id), "title": t.title, "from": t.status, "to": to });
+    if let (Some(v), Some(src)) = (v.as_object_mut(), source.as_object()) {
+        v.extend(src.clone());
+    }
+    Ok(Some(v))
+}
 /// The line huddle adds to a repo's own (untracked) post-commit hook. Git for Windows runs hooks in its own sh, where
 /// `huddle` finds huddle.exe but a huddle.cmd can only run through cmd.exe (with MSYS path conversion off, so `/c`
 /// stays `/c`); `where /q` asks first, so a missing huddle.cmd never prints cmd.exe's "is not recognized". huddle's own
@@ -74,23 +114,35 @@ fn within(p: &Path, base: &Path) -> bool {
     }
 }
 
-/// Task refs in a commit message, in order, each with whether a closing word came first ("fixes #12, #13").
-/// Skips a GitHub squash-merge suffix ("Title (#45)") on the subject line, links and code spans.
-pub fn refs(msg: &str) -> Vec<(i64, bool)> {
-    let mut out: Vec<(i64, bool)> = vec![];
-    let mut closing = false;
+/// Task refs in a commit message, in order, each with what it does: after a closing word it closes ("fixes #12,
+/// #13"), after a linking word it only links ("refs #12"), otherwise it starts. Skips a GitHub squash-merge suffix
+/// ("Title (#45)") on the subject line, links and code spans.
+pub fn refs(msg: &str) -> Vec<(i64, Act)> {
+    let mut out: Vec<(i64, Act)> = vec![];
+    let mut mode = Act::Start;
     let text = without_links(&without_code(&without_squash_suffix(msg)));
     for w in text.split(|c: char| c.is_whitespace() || ",()[]".contains(c)).filter(|w| !w.is_empty()) {
         let w = w.trim_end_matches(['.', ':', ';', '!']).to_lowercase();
         match w.strip_prefix('#').and_then(|n| n.parse::<i64>().ok()) {
             Some(n) => match out.iter_mut().find(|r| r.0 == n) {
-                Some(r) => r.1 |= closing,
-                None => out.push((n, closing)),
+                Some(r) => r.1 = if mode > r.1 { mode } else { r.1 },
+                None => out.push((n, mode)),
             },
-            None => closing = CLOSE.contains(&w.as_str()) || (closing && w == "and"),
+            None if CLOSE.contains(&w.as_str()) => mode = Act::Close,
+            None if LINK.contains(&w.as_str()) => mode = Act::Link,
+            None if w == "and" => {}
+            None => mode = Act::Start,
         }
     }
     out
+}
+
+/// The task a branch is named for: "12-fix-login" or "feat/12-fix-login" → 12 (the number that starts its last part).
+pub fn branch_ref(branch: &str) -> Option<i64> {
+    let last = branch.rsplit('/').next()?;
+    let digits = last.len() - last.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let rest = &last[digits..];
+    (digits > 0 && (rest.is_empty() || rest.starts_with(['-', '_']))).then(|| last[..digits].parse().ok()).flatten()
 }
 
 /// The message without trailing "(#45)" on its first line: GitHub adds the pull request's number there when it squashes.
@@ -131,7 +183,7 @@ fn without_links(msg: &str) -> String {
 
 /// The registered project for this repo: the one whose path is this checkout's top folder or, for a linked worktree,
 /// the main checkout's folder.
-fn project_for(db: &Connection, dir: &Path) -> Result<Option<String>> {
+pub(crate) fn project_for(db: &Connection, dir: &Path) -> Result<Option<String>> {
     let Some(r) = repo(dir) else { return Ok(None) };
     let projects = board::list_projects(db)?;
     let find = |at: &Path| projects.iter().find(|(_, p)| same_path(p, &at.to_string_lossy())).map(|p| p.0.clone());
@@ -154,22 +206,16 @@ pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
     }
     let msg = git(dir, &["log", "-1", "--format=%B"]).unwrap_or_default();
     let hash = git(dir, &["log", "-1", "--format=%h"]).unwrap_or_default();
+    let mut found = refs(&msg);
+    // a branch named for a task ("12-fix-login") starts it, as "#12" in the message would
+    if let Some(n) = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref().and_then(branch_ref)
+        && !found.iter().any(|r| r.0 == n)
+    {
+        found.push((n, Act::Start));
+    }
     let mut moved = vec![];
-    for (id, closes) in refs(&msg) {
-        let f = Filter { status: Some("all"), project: Some(&slug), query: Some(&id.to_string()), ..Default::default() };
-        let Some(t) = board::list_tasks(db, &f, now)?.pop() else { continue };
-        // a task whose acceptance criteria aren't all met goes to review instead, for someone to check them
-        let unmet = t.met() < t.criteria.len();
-        let to = match (closes, t.status.as_str()) {
-            (_, "done") => continue,
-            (true, "review") if unmet => continue,
-            (true, _) if unmet => "review",
-            (true, _) => "done",
-            (false, "inbox" | "backlog" | "todo") => "doing",
-            _ => continue,
-        };
-        board::update_task(db, &id.to_string(), &Patch { status: Some(to), ..Default::default() }, now)?;
-        moved.push(json!({ "id": fmt_id(id), "title": t.title, "from": t.status, "to": to, "commit": hash }));
+    for (id, act) in found {
+        moved.extend(apply(db, &slug, id, act, &json!({ "commit": hash }), now)?);
     }
     Ok(moved)
 }
@@ -177,7 +223,14 @@ pub fn on_commit(db: &Connection, dir: &Path, now: i64) -> Result<Vec<Value>> {
 /// What the commit hook prints: one line per moved task, with control characters (escape codes) taken out of titles.
 fn commit_lines(moved: &[Value]) -> String {
     let s = |v: &Value| board::printable(v.as_str().unwrap_or(""), false);
-    moved.iter().map(|m| format!("huddle: {} {} → {}", s(&m["id"]), s(&m["title"]), s(&m["to"]))).collect::<Vec<_>>().join("\n")
+    moved
+        .iter()
+        .map(|m| match m.get("to") {
+            Some(to) => format!("huddle: {} {} → {}", s(&m["id"]), s(&m["title"]), s(to)),
+            None => format!("huddle: {} {} linked", s(&m["id"]), s(&m["title"])),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The hook's interpreter from its `#!` line ("python3" for `#!/usr/bin/env python3`); None without one.
@@ -423,20 +476,8 @@ pub fn on_claude_task(db: &Connection, dir: &Path, completed: bool, input: &Valu
     let Some(slug) = project_for(db, dir)? else { return Ok(vec![]) };
     let text = format!("{}\n{}", input["task_subject"].as_str().unwrap_or(""), input["task_description"].as_str().unwrap_or(""));
     let mut moved = vec![];
-    for (id, _) in refs(&text) {
-        let f = Filter { status: Some("all"), project: Some(&slug), query: Some(&id.to_string()), ..Default::default() };
-        let Some(t) = board::list_tasks(db, &f, now)?.pop() else { continue };
-        let unmet = t.met() < t.criteria.len();
-        let to = match (completed, t.status.as_str()) {
-            (_, "done") => continue,
-            (false, "inbox" | "backlog" | "todo") => "doing",
-            (true, "review") if unmet => continue,
-            (true, _) if unmet => "review",
-            (true, _) => "done",
-            _ => continue,
-        };
-        board::update_task(db, &id.to_string(), &Patch { status: Some(to), ..Default::default() }, now)?;
-        moved.push(json!({ "id": fmt_id(id), "title": t.title, "from": t.status, "to": to }));
+    for (id, _) in refs(&text).into_iter().filter(|r| r.1 != Act::Link) {
+        moved.extend(apply(db, &slug, id, if completed { Act::Close } else { Act::Start }, &json!({}), now)?);
     }
     Ok(moved)
 }
@@ -487,7 +528,16 @@ pub fn run(db: &Connection, which: Option<&str>, source: Option<&str>, now: i64)
         (Some("commit"), _) => Ok(commit_lines(&on_commit(db, &dir, now)?)),
         (Some("session"), _) => {
             session_started(db, &dir, &hook_input(), now)?;
-            session_summary(db, &dir, source, now)
+            // with github on, the folder's pull requests first, so the summary shows where they left its tasks
+            let synced = match crate::config::get().github {
+                true => match crate::github::sync(db, Some(&dir), now) {
+                    Ok(v) => commit_lines(v["moved"].as_array().map_or(&[][..], Vec::as_slice)),
+                    Err(e) => format!("huddle: pull requests weren't read: {}", e.0),
+                },
+                false => String::new(),
+            };
+            let summary = session_summary(db, &dir, source, now)?;
+            Ok(if synced.is_empty() { summary } else { format!("{synced}\n{summary}") })
         }
         (Some("claude-task"), Some(w @ ("created" | "completed"))) => Ok(commit_lines(&on_claude_task(db, &dir, w == "completed", &hook_input(), now)?)),
         (Some("stop"), _) => on_stop(db, &dir, &hook_input(), now),
@@ -521,20 +571,31 @@ mod tests {
 
     #[test]
     fn refs_read_mentions_and_closing_words() {
-        assert_eq!(refs("Start #3"), [(3, false)]);
-        assert_eq!(refs("Fixes #12, #13 and #14; see #2."), [(12, true), (13, true), (14, true), (2, false)]);
-        assert_eq!(refs("wip on #4 (closes #5)"), [(4, false), (5, true)]);
+        assert_eq!(refs("Start #3"), [(3, Act::Start)]);
+        assert_eq!(refs("Fixes #12, #13 and #14; see #2."), [(12, Act::Close), (13, Act::Close), (14, Act::Close), (2, Act::Link)]);
+        assert_eq!(refs("wip on #4 (closes #5)"), [(4, Act::Start), (5, Act::Close)]);
         assert_eq!(refs("PR#9 and issue 9"), []);
     }
 
     #[test]
+    fn refs_link_and_branches_name_their_task() {
+        assert_eq!(refs("Refs #3; see #4 and #5. Start #6"), [(3, Act::Link), (4, Act::Link), (5, Act::Link), (6, Act::Start)]);
+        assert_eq!(refs("refs #7, fixes #7"), [(7, Act::Close)]); // the stronger word wins
+        assert_eq!(branch_ref("12-fix-login"), Some(12));
+        assert_eq!(branch_ref("feat/12_fix"), Some(12));
+        assert_eq!(branch_ref("feat/0.9-agent-native"), None);
+        assert_eq!(branch_ref("v2"), None);
+        assert_eq!(branch_ref("main"), None);
+    }
+
+    #[test]
     fn refs_skip_squash_suffixes_links_and_code() {
-        assert_eq!(refs("Fix the login page, fixes #12 (#45)"), [(12, true)]);
-        assert_eq!(refs("Add search (#45) (#46)\n\nStarts #3"), [(3, false)]);
-        assert_eq!(refs("See https://github.com/o/r/issues/1#issuecomment-2 and http://x.dev/#7, fixes #8"), [(8, true)]);
-        assert_eq!(refs("Set `color: #333` and\n```\nfixes #9\n```\nfixes #10"), [(10, true)]);
-        assert_eq!(refs("Start [#12](https://x.dev/t/12)"), [(12, false)]);
-        assert_eq!(refs("(#4) starts here\n\nand (#5)"), [(4, false), (5, false)]); // only a suffix on the subject line goes
+        assert_eq!(refs("Fix the login page, fixes #12 (#45)"), [(12, Act::Close)]);
+        assert_eq!(refs("Add search (#45) (#46)\n\nStarts #3"), [(3, Act::Start)]);
+        assert_eq!(refs("See https://github.com/o/r/issues/1#issuecomment-2 and http://x.dev/#7, fixes #8"), [(8, Act::Close)]);
+        assert_eq!(refs("Set `color: #333` and\n```\nfixes #9\n```\nfixes #10"), [(10, Act::Close)]);
+        assert_eq!(refs("Start [#12](https://x.dev/t/12)"), [(12, Act::Start)]);
+        assert_eq!(refs("(#4) starts here\n\nand (#5)"), [(4, Act::Start), (5, Act::Start)]); // only a suffix on the subject line goes
     }
 
     #[test]

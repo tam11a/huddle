@@ -54,9 +54,9 @@ flowchart LR
 
 | Item | Requirements |
 |---|---|
-| Branch names and pull-request events through `gh`: opened → review, merged → done; `refs #12` links without moving | FR-PROJ-5 |
-| Stand-ups include pull requests and reviews, not only commits | FR-FACT-1 |
-| Sprints: edit, reopen, roll unfinished work into the next sprint, scope history, capacity from velocity | FR-SPR-3, FR-SPR-4, FR-SPR-5 |
+| **Done:** branch names and pull-request events through `gh` (opt-in, `github = true`): opened → review, merged → done; `refs #12` links without moving | FR-PROJ-5 |
+| **Done:** stand-ups include pull requests and reviews, not only commits | FR-FACT-1 |
+| **Done:** sprints: edit, reopen, roll unfinished work into the next sprint, scope history, capacity from velocity | FR-SPR-3, FR-SPR-4, FR-SPR-5 |
 
 **Exit gate:** merging a pull request that names a task moves it to done with no other action.
 
