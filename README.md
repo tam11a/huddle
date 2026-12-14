@@ -62,13 +62,14 @@ The reasoning and trade-offs behind each one are in [design decisions](docs/arch
 .claude-plugin/   Claude Code plugin manifest and marketplace entry (declares the huddle mcp server)
 brand/            logo masters, exports, presentation board and usage guidelines
 docs/             requirements, architecture, roadmap and reviews
+site/             the landing page at huddle.tam11a.dev: one HTML file, no build step (netlify.toml publishes it)
 hooks/            Claude Code hooks: what's in flight at session start, task-list mirroring, a Stop reminder
 skills/scrum/     the skill: the tools, rules and rituals Claude follows
 src/              the huddle binary: board.rs, CLI, MCP server, terminal board, hooks, config file
 tests/            end-to-end tests of the built binary
 Cargo.toml        crate manifest: version, dependencies, lints, release profile
 rustfmt.toml      formatting settings for cargo fmt
-scripts/          set-version.sh: sets the version in Cargo.toml, Cargo.lock, the plugin manifest and this README's badge
+scripts/          set-version.sh: sets the version in Cargo.toml, Cargo.lock, the plugin manifest, this README's badge and the landing page
 CHANGELOG.md      what changed in each release
 dist-workspace.toml  cargo-dist settings for the release workflow (targets, installers)
 ```

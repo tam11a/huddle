@@ -1186,6 +1186,178 @@ mod tests {
         board::list_tasks(db, &Filter { status: Some("all"), ..Default::default() }, now()).unwrap().remove(0)
     }
 
+    /// The landing page's board frames, drawn by the real board from a demo day and saved as SVG:
+    /// `COLORTERM=truecolor HUDDLE_SITE_FRAMES=site/board-frames.js cargo test site_frames -- --ignored`
+    #[test]
+    #[ignore]
+    fn site_frames() {
+        let Some(out) = std::env::var_os("HUDDLE_SITE_FRAMES") else { return };
+        let db = board::open_db(":memory:").unwrap();
+        let t0 = at("2026-12-15T09:10");
+        let now = at("2026-12-15T10:42");
+        board::add_project(&db, "web", "/tmp/web", false).unwrap();
+        board::add_project(&db, "api", "/tmp/api", false).unwrap();
+        let add = |title, status, project, priority, due| {
+            board::add_task(&db, &NewTask { title, status: Some(status), project: Some(project), priority, due, ..Default::default() }, t0).unwrap()
+        };
+        add("Rate-limit the public API", "backlog", "api", None, None);
+        add("Dark mode for settings", "backlog", "web", Some("low"), None);
+        add("Write the API docs", "todo", "api", None, Some("2026-12-18"));
+        add("Empty state for search", "todo", "web", None, None);
+        add("Payment webhook retries", "doing", "api", Some("high"), Some("2026-12-16"));
+        add("Session timeout", "review", "web", None, None);
+        add("Login page polish", "review", "web", None, None);
+        board::add_task(
+            &db,
+            &NewTask { title: "Upload to S3", status: Some("blocked"), project: Some("api"), blocked_reason: Some("waiting for bucket access"), ..Default::default() },
+            t0,
+        )
+        .unwrap();
+        add("Fix the flaky signup test", "done", "web", None, None);
+        add("Retry queue for emails", "todo", "api", Some("high"), Some("2026-12-17"));
+        add("Onboarding checklist", "backlog", "web", None, None);
+        add("Cache the pricing page", "review", "web", None, None);
+        board::start_timer(&db, "#5", at("2026-12-15T09:30")).unwrap();
+        // two weeks of finished work, so the chart and the report have something to show
+        let past = [
+            "Signup form validation",
+            "Billing emails",
+            "CSV export",
+            "Fix timezone bug",
+            "Invite flow",
+            "Audit log",
+            "Search ranking",
+            "Password reset",
+            "Webhook signatures",
+            "Profile page",
+            "Error pages",
+            "Health check",
+            "Release notes page",
+            "Faster test suite",
+            "Usage limits",
+            "Team avatars",
+            "Sort by due date",
+        ];
+        for (i, title) in past.iter().enumerate() {
+            let day = 14 - (i * 13 / past.len()) as i64;
+            let start = now - day * DAY - 3 * DAY / 24;
+            let t =
+                board::add_task(&db, &NewTask { title, status: Some("doing"), project: Some(if i % 2 == 0 { "web" } else { "api" }), ..Default::default() }, start - DAY)
+                    .unwrap();
+            board::update_task(&db, &format!("#{}", t.id), &Patch { status: Some("done"), ..Default::default() }, start + (i as i64 % 5) * DAY / 24).unwrap();
+        }
+        // Each frame becomes an SVG on a 9x18 cell grid: box lines and bars are drawn as shapes, and each run of text is
+        // stretched to its cells, so it lines up in any font and the borders join up.
+        let frame = |s: &mut State, b: &Board| {
+            use ratatui::style::{Color, Modifier};
+            let (w, h, cw, ch) = (128u16, 26u16, 9.0, 18.0);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            s.grow = 1.0; // the chart as it is once it has grown in
+            term.draw(|f| ui::draw(f, s, b, &ui::View { now, t: Instant::now(), file: "" })).unwrap();
+            let buf = term.backend().buffer();
+            let hex = |c: Color, d: &str| match c {
+                Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+                _ => d.to_string(),
+            };
+            let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let (mut bg, mut fg) = (String::new(), String::new());
+            for y in 0..h {
+                let (top, mid) = (y as f64 * ch, y as f64 * ch + ch / 2.0);
+                let mut run: Option<(u16, String, String, bool)> = None; // start, text, colour, bold
+                for x in 0..=w {
+                    let cell = (x < w).then(|| &buf[(x, y)]);
+                    let sym = cell.map_or("", |c| c.symbol());
+                    let (left, cx) = (x as f64 * cw, x as f64 * cw + cw / 2.0);
+                    let color = cell.map_or(String::new(), |c| hex(c.fg, "#cdd6f4"));
+                    let bold = cell.is_some_and(|c| c.modifier.contains(Modifier::BOLD));
+                    if let Some(c) = cell {
+                        let back = hex(c.bg, "#1e1e2e");
+                        if back != "#1e1e2e" {
+                            bg += &format!("<rect x=\"{left}\" y=\"{top}\" width=\"{cw}\" height=\"{ch}\" fill=\"{back}\"/>");
+                        }
+                    }
+                    let shape = match sym {
+                        "─" => Some(format!("M{left} {mid}h{cw}")),
+                        "│" => Some(format!("M{cx} {top}v{ch}")),
+                        "╭" => Some(format!("M{} {mid}H{}Q{cx} {mid} {cx} {}V{}", left + cw, cx + 3.0, mid + 3.0, top + ch)),
+                        "╮" => Some(format!("M{left} {mid}H{}Q{cx} {mid} {cx} {}V{}", cx - 3.0, mid + 3.0, top + ch)),
+                        "╰" => Some(format!("M{cx} {top}V{}Q{cx} {mid} {} {mid}H{}", mid - 3.0, cx + 3.0, left + cw)),
+                        "╯" => Some(format!("M{cx} {top}V{}Q{cx} {mid} {} {mid}H{left}", mid - 3.0, cx - 3.0)),
+                        _ => None,
+                    };
+                    let block = match sym {
+                        "█" => Some(cw),
+                        "▌" => Some(cw / 2.0),
+                        _ => None,
+                    };
+                    if let Some(d) = &shape {
+                        fg += &format!("<path d=\"{d}\" stroke=\"{color}\" fill=\"none\"/>");
+                    }
+                    if let Some(bw) = block {
+                        fg += &format!("<rect x=\"{left}\" y=\"{top}\" width=\"{bw}\" height=\"{ch}\" fill=\"{color}\" shape-rendering=\"crispEdges\"/>");
+                    }
+                    let plain = cell.is_some() && shape.is_none() && block.is_none();
+                    let same = run.as_ref().is_some_and(|r| r.2 == color && r.3 == bold);
+                    if !(plain && (same || sym == " ")) || run.is_none() && sym != " " {
+                        if let Some((sx, text, c, b)) = run.take() {
+                            let text = text.trim_end();
+                            if !text.is_empty() {
+                                let n = text.chars().count() as f64;
+                                fg += &format!(
+                                    "<text x=\"{}\" y=\"{}\" textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\" fill=\"{c}\"{}>{}</text>",
+                                    sx as f64 * cw,
+                                    top + 13.5,
+                                    n * cw,
+                                    if b { " font-weight=\"700\"" } else { "" },
+                                    esc(text)
+                                );
+                            }
+                        }
+                        if plain && sym != " " {
+                            run = Some((x, String::new(), color.clone(), bold));
+                        }
+                    }
+                    if let Some(r) = run.as_mut() {
+                        r.1 += if sym.is_empty() { " " } else { sym };
+                    }
+                }
+            }
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" font-family=\"JetBrains Mono, Cascadia Code, SF Mono, Consolas, Menlo, monospace\" font-size=\"14.5\"><rect width=\"100%\" height=\"100%\" fill=\"#1e1e2e\"/><g shape-rendering=\"crispEdges\">{bg}</g><g stroke-width=\"1.2\">{fg}</g></svg>",
+                w as f64 * cw,
+                h as f64 * ch
+            );
+            serde_json::to_string(&svg).unwrap()
+        };
+        let mut s = State::new();
+        let mut b = load(&db, now, false).unwrap();
+        let mut frames = vec![];
+        // pick "Session timeout" in review, move it to done, then pick the task with the timer running
+        s.sel = Some(6);
+        s.col = board::col("review");
+        frames.push(frame(&mut s, &b));
+        press(&mut s, ">", &db, now);
+        reload(&mut s, &db, &mut b, now);
+        frames.push(frame(&mut s, &b));
+        board::update_task(
+            &db,
+            "#5",
+            &Patch {
+                description: Some("Stripe retries a webhook for 3 days. Make the handler idempotent: store the event id, skip one we've seen, and answer 200 fast."),
+                ..Default::default()
+            },
+            t0,
+        )
+        .unwrap();
+        board::add_note(&db, "Decided: key on Stripe's event id, not ours", Some("decision"), Some("#5"), None, at("2026-12-15T10:05")).unwrap();
+        reload(&mut s, &db, &mut b, now);
+        s.sel = Some(5);
+        s.col = board::col("doing");
+        press(&mut s, "enter", &db, now);
+        frames.push(frame(&mut s, &b));
+        std::fs::write(out, format!("// Drawn by the real board: see site_frames in src/tui.rs.\nwindow.BOARD_FRAMES = [{}];\n", frames.join(",\n"))).unwrap();
+    }
+
     #[test]
     fn board_has_a_column_per_status_and_done_shows_only_today() {
         let db = board::open_db(":memory:").unwrap();
