@@ -35,6 +35,7 @@ pub fn usage() -> String {
   next [--project p] [--sprint id|current] [--limit n]   the task to work on next, by urgency, with why, and the n after it
   sync                         read your pull requests with gh (needs github = true in the config): opened → review,
                                merged → done, for the task each names (#12, or a branch like 12-fix-login)
+  issue <id>                   open a GitHub issue from a task in its project's repo, with gh (needs github = true)
                                (default 3); work waiting on an unfinished task isn't ready
   sprint add "<name>" [--project p] [--start d] [--end d|+14d] [--goal text]   (defaults: today, for two weeks)
   sprint list [--all] | sprint show <id|current> | sprint reopen <id>
@@ -194,6 +195,7 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("show", _) => s(1, (1, 1), false, &[]),
         ("next", _) => s(1, (0, 0), false, &["project", "sprint", "limit"]),
         ("sync", _) => s(1, (0, 0), false, &[]),
+        ("issue", _) => s(1, (1, 1), false, &[]),
         ("note", _) => s(1, (1, 1), true, &["kind", "task", "project"]),
         ("notes", _) => s(1, (0, 0), false, &["task", "project", "kind", "limit", "offset", "with-total"]),
         ("project", Some("add")) => s(2, (1, 2), false, &["no-hook", "replace"]),
@@ -408,6 +410,7 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
             json(board::next_task(db, o("project"), o("sprint"), limit, now())?)
         }
         "sync" => json(crate::github::sync(db, None, now())?),
+        "issue" => json(crate::github::create_issue(db, need(arg(0), "task id")?, now())?),
         "note" => json(board::add_note(db, need(arg(0), "note text")?, o("kind"), o("task"), o("project"), now())?),
         "notes" => {
             let (limit, offset) = board::paging(o("limit"), o("offset"), board::PAGE)?;

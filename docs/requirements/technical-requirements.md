@@ -84,6 +84,7 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `dismiss <n>` | — | reminder |
 | `log <id> <spent>` | `--at` | `{id, title, time_spent}` |
 | `entry <n>` | `--spent --at --discard` | `{id, title, time_spent}` |
+| `issue <id>` | — | `{id, title, issue}` (the issue's URL); refused unless `github = true` and the task has a project |
 | `sync` | — | `{moved, pull_requests, warnings}`; refused unless `github = true` |
 | `hook <commit\|session\|claude-task\|stop>` | `session [startup\|resume\|…]`, `claude-task created\|completed` | plain text; `stop` prints `{"decision":"block","reason"}` or nothing. Claude Code's hooks read its JSON on stdin (`session_id`, `task_subject`, `task_description`, `stop_hook_active`); `session` records a `session.start` event and `stop` a `session.remind` one |
 | `mcp` | — (any argument is an error) | runs the MCP server |

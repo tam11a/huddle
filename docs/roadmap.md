@@ -68,7 +68,7 @@ flowchart LR
 | **Done:** light theme, 256- and 16-colour fallbacks, non-colour signals for priority and overdue | NFR-A11Y-2, NFR-A11Y-3 |
 | **Done:** time: manual entries, edit or discard, a cap on a forgotten timer, gaps in the report | FR-TIME-4 |
 | **Done:** reports for a month or custom range, compared with the previous period | FR-FACT-3 |
-| **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`. Still to do: GitHub issues | NFR-REL-6 |
+| **Done:** export (JSON, Markdown, CSV), import of a JSON export, `huddle backup`, and a task to a GitHub issue (`huddle issue`) | NFR-REL-6 |
 | **Done:** reminders (the table already existed), shown at session start; scheduled stand-ups through Claude Code's scheduled tasks | FR-TASK-13 |
 | **Done:** version set in one place (`scripts/set-version.sh`), and a CHANGELOG checked by the tests | NFR-MAINT-4, TR-REL-5 |
 
