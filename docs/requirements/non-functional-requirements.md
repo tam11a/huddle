@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-huddle meets 28 of 32 quality requirements in full and 4 in part; none are planned. Its strongest qualities are privacy and data safety. Its weakest is still packaging: prebuilt binaries and install scripts are ready, but no package manager carries huddle yet. The performance targets are proposed and have not been measured.
+huddle meets 31 of 33 quality requirements in full and 2 in part; none are planned. Its strongest qualities are privacy and data safety, and the performance targets are measured (`cargo test --release -- --ignored speed`). Its weakest is still packaging: prebuilt binaries and install scripts are ready, but no package manager carries huddle yet.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**.
 
@@ -8,14 +8,14 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | [Privacy](#privacy) | 3 | 0 | 0 |
 | [Reliability](#reliability) | 6 | 0 | 0 |
-| [Performance](#performance) | 2 | 2 | 0 |
+| [Performance](#performance) | 4 | 0 | 0 |
 | [Portability](#portability) | 3 | 0 | 0 |
 | [Usability](#usability) | 2 | 1 | 0 |
-| [Accessibility](#accessibility) | 3 | 0 | 0 |
+| [Accessibility](#accessibility) | 4 | 0 | 0 |
 | [Maintainability](#maintainability) | 4 | 0 | 0 |
 | [Security](#security) | 2 | 1 | 0 |
 | [Compatibility](#compatibility) | 3 | 0 | 0 |
-| **Total** | **28** | **4** | **0** |
+| **Total** | **31** | **2** | **0** |
 
 ## Privacy
 

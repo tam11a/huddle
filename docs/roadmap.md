@@ -73,3 +73,7 @@ flowchart LR
 | **Done:** version set in one place (`scripts/set-version.sh`), and a CHANGELOG checked by the tests | NFR-MAINT-4, TR-REL-5 |
 
 **Exit gate:** every requirement marked Partial in 0.7.0 is Done, and the documentation matches the shipped behaviour.
+
+**Still open for the gate (December 2026):** every functional requirement is Done. Two others are Partial, and neither can be closed in code alone:
+- **NFR-USE-3 and TR-REL-4 (packaging):** the binaries appear with the first `v*` tag, and Homebrew, Scoop or winget each need a tap or manifest repository.
+- **NFR-SEC-3 (asking before bulk changes):** it's a rule Claude follows, not a check in code. Enforcing it in the MCP server would also block the bulk moves the user has already approved, such as closing a sprint `into` the next one.
