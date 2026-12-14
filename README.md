@@ -47,7 +47,7 @@ Facts come from the board, words come from Claude: it can't invent a task, commi
 
 ## How it fits together
 
-<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls." width="100%"></p>
+<p align="center"><img src="docs/assets/readme/architecture.svg" alt="You and Claude Code reach huddle through four entry points: the terminal board, the CLI, the MCP server and two hooks. All of them call one core module, board.rs, which reads and writes one SQLite file and reads your git repos. Everything runs on your machine, and huddle makes no network calls unless you turn on GitHub." width="100%"></p>
 
 - **Every rule lives in `src/board.rs`.** The CLI, MCP server, terminal board and hooks only call it, so a task moved by Claude, a key or a commit leaves the same trail (ADR-3).
 - **One SQLite file, in WAL mode,** so Claude's MCP server and the terminal board can write at the same time (ADR-2).
