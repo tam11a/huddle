@@ -11,6 +11,8 @@ use std::io::{self, BufRead, Write};
 pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// Tool results carry `structuredContent` from this version on.
 const STRUCTURED_FROM: &str = "2025-06-18";
+/// Tools whose answer can be a list, so they declare no outputSchema (structured content has to be an object).
+const LIST_RESULTS: [&str; 3] = ["list_projects", "list_sprints", "remind"];
 const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo. A date with no time means the end of the workday (18:00 unless the config file sets end_of_day).";
 const INSTRUCTIONS: &str = "Huddle is the user's personal scrum board. Facts come from the board, words come from you: \
 never invent a task, commit or blocker. When you start, finish, hand off for review or get blocked on work that matches \
@@ -131,7 +133,16 @@ impl<'a> Session<'a> {
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": offered() }),
+            "tools/list" => {
+                let mut tools = offered();
+                // every other tool always answers with an object, which comes back as structuredContent too
+                if self.version >= STRUCTURED_FROM {
+                    for t in tools.as_array_mut().into_iter().flatten().filter(|t| !LIST_RESULTS.iter().any(|l| t["name"] == *l)) {
+                        t["outputSchema"] = json!({ "type": "object" });
+                    }
+                }
+                json!({ "tools": tools })
+            }
             "tools/call" => match self.call_tool(params) {
                 Ok(r) => r,
                 Err((code, message)) => return Some(error(id, code, message)),
@@ -998,8 +1009,21 @@ mod tests {
         let r = call(&mut s, "list_tasks");
         assert_eq!(r["structuredContent"], serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap());
         assert!(call(&mut s, "list_projects").get("structuredContent").is_none()); // a list isn't an object
+        // a tool that declares an outputSchema answers with structured content that fits it
+        let listed = s.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).unwrap()["result"]["tools"].clone();
+        for t in listed.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert_eq!(t.get("outputSchema").is_some(), !LIST_RESULTS.contains(&name), "{name}");
+        }
+        for name in ["get_task", "next_task", "facts", "report", "sprint", "stop_timer", "add_note", "list_notes"] {
+            let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": name, "arguments": {} } }).to_string()).unwrap()["result"]
+                .clone();
+            assert!(r["isError"] == true || r["structuredContent"].is_object(), "{name}: {r}");
+        }
         s.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#);
         assert!(call(&mut s, "list_tasks").get("structuredContent").is_none());
+        let old = s.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).unwrap()["result"]["tools"].clone();
+        assert!(old.as_array().unwrap().iter().all(|t| t.get("outputSchema").is_none()));
     }
 
     #[test]
