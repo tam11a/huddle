@@ -185,7 +185,7 @@ Other times come in pairs too: a readable one and an `_iso` one (`now_iso` in `f
 | TR-TIME-1 | Stored times are UTC epoch milliseconds; days start at local midnight, computed so DST gaps move forward an hour. Day counts (`+3d`, `+2w`, the week window, sprint lengths) are calendar days in local time, so a week across a DST change is still 7 days. Times Claude reads are local; window times are local ISO with offset | Done |
 | TR-TIME-2 | Accepted input: `2026-10-31`, `2026-10-31T09:30`, RFC 3339, `today`, `tomorrow`/`tmrw`, weekday names (`fri`, `friday`), `next fri`, `+30m`, `+2h`, `+3d`, `+2w`, `in 2h`, each with an optional time (`9:30`, `5pm`, `at 9`). Results must fall in years 1000–9999; anything else is an error, never a wrapped or 1970 date | Done |
 | TR-TIME-3 | A date with no time means the end of the workday (`end_of_day` in the config file, 18:00 by default); a time with no date means its next occurrence; today's weekday name after its time means next week; `next fri` is Friday of next week (weeks start Monday) | Done |
-| TR-TIME-4 | Weekday names match whole words only; `next <weekday>` and weeks (`+2w`) are accepted. **Gap:** no months (`+1mo`), `eow` or `eom` | Partial |
+| TR-TIME-4 | Weekday names match whole words only; `next <weekday>`, weeks (`+2w`), calendar months (`+1mo`, the 31st landing on a shorter month's last day), `eow` (the last workday of this week, next week's once it has passed) and `eom` (the last day of this month) are accepted | Done |
 
 ## Terminal board
 

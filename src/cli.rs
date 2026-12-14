@@ -66,7 +66,7 @@ pub fn usage() -> String {
                                and where each came from; `config path` prints the config file, `config init` writes a
                                commented one if there is none
 Titles, names, note text and paths with spaces go in quotes ("Fix the login") or after -- (add --due fri -- Fix the login).
-dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w (no time means end_of_day, 18:00)"##,
+dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo (no time means end_of_day, 18:00)"##,
         board::db_file().unwrap_or_else(|e| e.0),
         board::STATUSES.join(", ")
     )

@@ -11,7 +11,7 @@ use std::io::{self, BufRead, Write};
 pub const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 /// Tool results carry `structuredContent` from this version on.
 const STRUCTURED_FROM: &str = "2025-06-18";
-const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, +2h, +3d, +2w. A date with no time means the end of the workday (18:00 unless the config file sets end_of_day).";
+const DATES: &str = "2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo. A date with no time means the end of the workday (18:00 unless the config file sets end_of_day).";
 const INSTRUCTIONS: &str = "Huddle is the user's personal scrum board. Facts come from the board, words come from you: \
 never invent a task, commit or blocker. When you start, finish, hand off for review or get blocked on work that matches \
 a task on the board, move that task and say so in one line. Ask before creating or changing more than one task at a time.";
