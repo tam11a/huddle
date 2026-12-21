@@ -1,6 +1,8 @@
 // The interactive board: state, keys and the event loop. Drawing lives in ui.rs.
 // Same file and rules as the commands, so stand-ups see every move made here.
 use crate::board::{self, CommitLog, Filter, NewTask, Patch, ProjectStat, Result, STATUSES, Task, fmt_id};
+use crate::config::{Kind, SPECS, Spec};
+use crate::pick::{self, Offer, Pick, Typed};
 use crate::time::{DAY, now, start_of_day};
 use crate::ui;
 use ratatui::crossterm::event::{
@@ -70,7 +72,23 @@ pub fn load(db: &Connection, now: i64, week: bool) -> Result<Board> {
 pub enum Action {
     /// a new task, into the column the cursor was on when `a` was pressed (TB-1)
     Add(&'static str),
+    /// one of `FIELDS`, picked from the task page's list
+    Field(i64),
+    /// a command picked from the palette
+    Run,
+    Status(i64),
+    Priority(i64),
+    Sprint(i64),
+    Repeat(i64),
+    Waits(i64),
+    Parent(i64),
+    /// a criterion picked to edit, or a new one typed
+    Criteria(i64),
+    /// the text of the criterion at this place
+    Criterion(i64, usize),
     Search,
+    /// which project the board shows
+    Show,
     Block(i64),
     Title(i64),
     Description(i64),
@@ -81,21 +99,17 @@ pub enum Action {
     Delete(i64),
     /// a setting from the settings screen, written to the config file
     Setting(&'static str),
+    /// one line of a list setting: the one at this place, or a new one
+    Item(&'static str, Option<usize>),
 }
 
-/// The settings screen's rows, in order: the config file's keys, the ones people change most first.
-pub const SETTINGS: [&str; 12] =
-    ["github", "update_check", "mcp_tools", "theme", "colors", "intro", "focus_minutes", "timer_cap_hours", "end_of_day", "workdays", "definition_of_done", "db"];
-
-/// The values a setting cycles through with enter, when it has a fixed few.
-fn choices(key: &str) -> Option<&'static [&'static str]> {
-    match key {
-        "theme" => Some(&crate::config::THEMES),
-        "colors" => Some(&crate::config::COLORS),
-        "mcp_tools" => Some(&crate::config::MCP_TOOLS),
-        "intro" | "github" | "update_check" => Some(&["true", "false"]),
-        _ => None,
-    }
+/// Where the settings screen is: the row, the switch picked on a row that has several, and the line picked while
+/// a list is open for editing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub row: usize,
+    pub at: usize,
+    pub item: Option<usize>,
 }
 
 /// A setting's value as the settings screen shows it and its prompt starts from: lists joined the way they're typed.
@@ -112,17 +126,79 @@ pub fn setting_text(key: &str) -> String {
     }
 }
 
-/// Saves a setting and says when it takes effect: the board's own focus length at once, its look at the next start,
-/// and what other processes (the MCP server, the hooks) read when they next start.
-fn save_setting(s: &mut State, key: &'static str, typed: &str) -> Result<()> {
-    let c = crate::config::set(key, &crate::config::toml_value(key, typed))?;
-    s.focus_length = Duration::from_secs(c.focus_minutes * 60);
-    let when = match key {
-        "focus_minutes" | "timer_cap_hours" | "end_of_day" | "workdays" | "definition_of_done" | "github" | "update_check" => "now",
-        "mcp_tools" => "when Claude Code restarts",
-        _ => "the next time the board opens",
+/// The lines of a list setting.
+pub fn setting_items(key: &str) -> Vec<String> {
+    let v = &crate::config::get().view(board::db_source())["settings"][key]["value"];
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+}
+
+/// Saves a setting, written as TOML (or resets it, with none), and says when it takes effect: the board's own focus
+/// length at once, its look at the next start, and what other processes (the MCP server, the hooks) read when they
+/// next start.
+fn save_setting(s: &mut State, spec: &Spec, value: Option<&str>) -> Result<()> {
+    let c = match value {
+        Some(v) => crate::config::set(spec.key, v)?,
+        None => crate::config::reset(spec.key)?,
     };
-    s.msg = format!("{key} = {}, saved; it applies {when}", setting_text(key));
+    s.focus_length = Duration::from_secs(c.focus_minutes * 60);
+    let when = match spec.key {
+        "mcp_tools" => "when Claude Code restarts",
+        "db" | "theme" | "background" | "colors" | "intro" => "the next time the board opens",
+        _ => "now",
+    };
+    let shown = setting_text(spec.key);
+    s.msg = format!("{}: {}{}, applies {when}", spec.name, if shown.is_empty() { "none" } else { &shown }, if value.is_none() { " (the default)" } else { "" });
+    Ok(())
+}
+
+/// The next multiple of `size` up or down from `v`, inside the range.
+fn step(v: i64, up: bool, size: i64, min: i64, max: i64) -> i64 {
+    let next = if up { v.div_euclid(size) + 1 } else { (v - 1).div_euclid(size) };
+    (next * size).clamp(min, max)
+}
+
+/// The value one step along from the one in force, as it would be typed; None for a setting without steps.
+fn stepped(spec: &Spec, up: bool, big: bool) -> Option<String> {
+    let v = setting_text(spec.key);
+    match spec.kind {
+        Kind::Switch => Some((v != "true").to_string()),
+        Kind::Choice(all) => {
+            let i = all.iter().position(|x| *x == v).unwrap_or(0) + if up { 1 } else { all.len() - 1 };
+            Some(all[i % all.len()].into())
+        }
+        Kind::Number { min, max, step: small, big: large, .. } => Some(step(v.parse().unwrap_or(min), up, if big { large } else { small }, min, max).to_string()),
+        Kind::Time => {
+            let (h, m) = crate::config::hh_mm(&v).unwrap_or_default();
+            let t = step((h * 60 + m) as i64, up, if big { 60 } else { 15 }, 0, 23 * 60 + 59);
+            Some(format!("{:02}:{:02}", t / 60, t % 60))
+        }
+        Kind::Many(_) | Kind::List | Kind::Sections | Kind::Text | Kind::Path => None,
+    }
+}
+
+/// Flips one of the switches on a row that has several, keeping them in their own order.
+fn flip(s: &mut State, spec: &Spec, all: &[&'static str], i: usize) -> Result<()> {
+    let on = setting_items(spec.key);
+    let new = all.iter().enumerate().filter(|(n, x)| on.iter().any(|o| o == *x) != (*n == i)).map(|(_, x)| *x);
+    save_setting(s, spec, Some(&crate::config::toml_list(new)))
+}
+
+/// A board file worth saving: not a folder, and not a file that is something else.
+fn check_board_file(typed: &str) -> Result<()> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let path = crate::config::board_path(typed, home.as_deref().map(std::path::Path::new), cfg!(windows), "the board file")?;
+    let p = std::path::Path::new(&path);
+    if p.is_dir() {
+        return board::err(format!("{path} is a folder; name a file in it, like scrum.db"));
+    }
+    let mut head = [0; 15];
+    if p.metadata().is_ok_and(|m| m.len() > 0) {
+        use std::io::Read;
+        std::fs::File::open(p)?.read_exact(&mut head).ok();
+        if &head != b"SQLite format 3" {
+            return board::err(format!("{path} is there already and isn't a huddle board"));
+        }
+    }
     Ok(())
 }
 
@@ -149,6 +225,8 @@ fn touched(p: &Patch) -> Vec<&'static str> {
         ("parent", p.parent.is_some()),
         ("recur", p.recur.is_some()),
         ("tags", p.tags.is_some()),
+        ("blocked_by", p.blocked_by.is_some()),
+        ("criteria", p.criteria.is_some()),
     ];
     set.iter().filter(|(_, on)| *on).map(|(f, _)| *f).collect()
 }
@@ -169,9 +247,86 @@ pub struct Prompt {
     pub confirm: bool,
     pub opened: Instant,
     pub action: Action,
+    /// what there is to pick from, and which row of it is picked
+    pub offer: Option<Offer>,
+    pub row: usize,
 }
 
 impl Prompt {
+    /// The rows on offer for what's typed so far.
+    pub fn rows(&self, now: i64) -> Vec<Pick> {
+        self.offer.as_ref().map(|o| o.rows(&self.value, self.byte(self.cursor), now)).unwrap_or_default()
+    }
+
+    /// Keys that work on the offer: moving in it, switching a row on or off, and finishing the word being typed.
+    fn choose(&mut self, k: &str, now: i64) -> bool {
+        let rows = self.rows(now);
+        let words = matches!(self.offer, Some(Offer::Words { .. }));
+        let picked = rows.get(self.row.min(rows.len().saturating_sub(1)));
+        match k {
+            "up" | "wheelup" if !rows.is_empty() => self.row = self.row.min(rows.len() - 1).saturating_sub(1),
+            "down" | "wheeldown" if !rows.is_empty() => self.row = (self.row + 1).min(rows.len() - 1),
+            "tab" | "return" if words => match picked {
+                Some(p) if k == "tab" || self.row > 0 || pick::begun(&self.value, self.byte(self.cursor)) => {
+                    let (text, to) = pick::complete(&self.value, self.byte(self.cursor), &p.value);
+                    self.cursor = text[..to].graphemes(true).count();
+                    self.value = text;
+                    self.row = 0;
+                }
+                None if k == "tab" => {
+                    // straight to the projects
+                    let gap = self.value[..self.byte(self.cursor)].ends_with(|c: char| !c.is_whitespace());
+                    self.insert(if gap { " @" } else { "@" });
+                    self.row = 0;
+                }
+                _ => return false,
+            },
+            // a comma means a list typed out, spaces and all
+            // and in a list of tasks a space is part of the title being looked for
+            " " | "tab"
+                if self.offer.as_ref().is_some_and(Offer::many)
+                    && !self.value.contains(',')
+                    && (k == "tab" || self.value.is_empty() || matches!(self.offer, Some(Offer::List { typed: Typed::New(_), .. }))) =>
+            {
+                if let Some(value) = picked.map(|p| p.value.clone()) {
+                    self.flip(&value, None);
+                    if !self.value.is_empty() {
+                        (self.value, self.cursor, self.row) = (String::new(), 0, 0);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Switches one row of a list that takes several on or off, adding it when it's new.
+    fn flip(&mut self, value: &str, to: Option<bool>) {
+        let Some(Offer::List { all, .. }) = &mut self.offer else { return };
+        match all.iter_mut().find(|p| p.value.eq_ignore_ascii_case(value)) {
+            Some(p) => p.on = to.unwrap_or(!p.on),
+            None => all.insert(0, Pick { on: true, ..Pick::new(value, value, "new") }),
+        }
+    }
+
+    /// What enter saves: the picked row, every row that's on, or the text as it is.
+    fn answer(&mut self, now: i64) -> String {
+        let rows = self.rows(now);
+        let picked = rows.get(self.row.min(rows.len().saturating_sub(1))).map(|p| p.value.clone());
+        let typed = self.value.trim().to_string();
+        match &self.offer {
+            Some(Offer::List { many: true, .. }) => {
+                if let Some(v) = picked.filter(|_| !typed.is_empty()) {
+                    self.flip(&v, Some(true));
+                }
+                let Some(Offer::List { all, .. }) = &self.offer else { return typed };
+                all.iter().filter(|p| p.on).map(|p| p.value.as_str()).collect::<Vec<_>>().join(", ")
+            }
+            Some(Offer::List { .. }) => picked.unwrap_or(typed),
+            _ => typed,
+        }
+    }
+
     fn byte(&self, at: usize) -> usize {
         self.value.grapheme_indices(true).nth(at).map_or(self.value.len(), |(b, _)| b)
     }
@@ -257,6 +412,14 @@ pub struct Scroll {
 pub enum Hit {
     Task(i64),
     Column(usize),
+    /// what a key does, for the footer and the header's project filter
+    Key(&'static str),
+    /// a settings row, one of the choices, switches or arrows on it, or a line of an open list
+    Setting(usize),
+    Part(usize, usize),
+    Item(usize),
+    /// a row a prompt offers
+    Offer(usize),
 }
 
 pub struct State {
@@ -269,12 +432,17 @@ pub struct State {
     pub standup: Option<(Value, Value)>,
     /// the stand-up while git reads the commits on another thread (T-9): the answer comes on this channel
     pub standup_wait: Option<Receiver<CommitLog>>,
+    /// your stand-up as it is now, for the preview on the settings screen; its commits follow when git has read them
+    pub preview: Option<(Value, Value)>,
+    preview_wait: Option<Receiver<CommitLog>>,
+    /// text to put on the clipboard, which the event loop writes to the terminal
+    pub copy: Option<String>,
     pub report: Option<(Value, Instant)>,
     pub sprint_view: Option<(Value, Instant)>,
     pub task_page: Option<TaskPage>,
     pub help: bool,
-    /// the settings screen, and the row picked on it
-    pub settings: Option<usize>,
+    /// the settings screen, and what's picked on it
+    pub settings: Option<Settings>,
     /// a newer huddle on GitHub, as the last daily check found
     pub update: Option<String>,
     /// install it once the board closes and the terminal is back
@@ -320,6 +488,9 @@ impl State {
             prompt: None,
             standup: None,
             standup_wait: None,
+            preview: None,
+            preview_wait: None,
+            copy: None,
             report: None,
             sprint_view: None,
             task_page: None,
@@ -361,16 +532,13 @@ pub fn pick<'b>(s: &mut State, cols: &'b [Vec<Task>]) -> Option<&'b Task> {
     cols[s.col].get(s.rows[s.col] as usize)
 }
 
-/// The board's columns after the text and project filters; while searching, the text being typed filters live.
-pub fn shown(b: &Board, s: &State) -> Vec<Vec<Task>> {
-    let text = match &s.prompt {
-        Some(p) if matches!(p.action, Action::Search) => p.value.to_lowercase(),
-        _ => s.filter.to_lowercase(),
+/// The board's columns after the search and the project filter; while searching, what's being typed filters live.
+pub fn shown(b: &Board, s: &State, now: i64) -> Vec<Vec<Task>> {
+    let q = match &s.prompt {
+        Some(p) if matches!(p.action, Action::Search) => pick::query(&p.value, now),
+        _ => pick::query(&s.filter, now),
     };
-    let keep = |t: &Task| {
-        s.project.as_ref().is_none_or(|p| t.project.as_ref() == Some(p))
-            && (text.is_empty() || fmt_id(t.id) == text || t.title.to_lowercase().contains(&text) || t.description.to_lowercase().contains(&text))
-    };
+    let keep = |t: &Task| s.project.as_ref().is_none_or(|p| t.project.as_deref().unwrap_or(pick::NONE) == p) && q.matches(t);
     b.cols.iter().map(|c| c.iter().filter(|t| keep(t)).cloned().collect()).collect()
 }
 
@@ -418,36 +586,58 @@ fn place(s: &mut State, cols: &[Vec<Task>], id: i64) -> bool {
 
 fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
     s.sel = Some(id);
-    place(s, &shown(&load(db, now, s.done_week)?, s), id);
+    place(s, &shown(&load(db, now, s.done_week)?, s, now), id);
     Ok(())
 }
 
-/// Opens the stand-up. Reading commits runs git in every registered repo, which can be slow (up to
-/// `GIT_TIMEOUT` a repo), so it runs on another thread while the screen says it's loading; with no repos
-/// registered there is nothing to wait for.
-fn open_standup(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+/// Reads the commits a stand-up needs. That runs git in every registered repo, which can be slow (up to
+/// `GIT_TIMEOUT` a repo), so it runs on another thread; with no repos registered there is nothing to wait for.
+fn read_commits(db: &Connection, now: i64) -> Result<Option<Receiver<CommitLog>>> {
     let repos = board::list_projects(db)?;
     if repos.is_empty() {
-        s.standup = Some(board::standup(db, &CommitLog::default(), now)?);
-        return Ok(());
+        return Ok(None);
     }
     let (tx, rx) = channel();
     let from = board::commit_span("last_workday", now);
     std::thread::spawn(move || {
         let _ = tx.send(board::git_commits(&repos, from, now, board::GIT_TIMEOUT));
     });
-    s.standup_wait = Some(rx);
+    Ok(Some(rx))
+}
+
+/// Opens the stand-up, or says it's loading while git reads the commits.
+fn open_standup(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+    s.standup_wait = read_commits(db, now)?;
+    if s.standup_wait.is_none() {
+        s.standup = Some(board::standup(db, &CommitLog::default(), now)?);
+    }
     Ok(())
 }
 
-/// Shows the stand-up once its commits have arrived.
+/// Opens the settings, with today's stand-up to preview its format on: without commits at first.
+fn open_settings(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+    s.settings = Some(Settings::default());
+    s.preview = Some(board::standup(db, &CommitLog::default(), now)?);
+    s.preview_wait = read_commits(db, now)?;
+    Ok(())
+}
+
+/// What a commit reader has sent; None while it is still reading.
+fn arrived(rx: &Option<Receiver<CommitLog>>) -> Option<CommitLog> {
+    match rx.as_ref()?.try_recv() {
+        Ok(log) => Some(log),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(CommitLog { warnings: vec!["reading commits failed, so they are left out".into()], ..Default::default() }),
+    }
+}
+
+/// Shows the stand-up, and the one the settings preview, once their commits have arrived.
 fn take_standup(s: &mut State, db: &Connection, now: i64) {
-    let Some(rx) = &s.standup_wait else { return };
-    let log = match rx.try_recv() {
-        Ok(log) => log,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => CommitLog { warnings: vec!["reading commits failed, so they are left out".into()], ..Default::default() },
-    };
+    if let Some(log) = arrived(&s.preview_wait) {
+        s.preview_wait = None;
+        s.preview = board::standup(db, &log, now).ok().or(s.preview.take());
+    }
+    let Some(log) = arrived(&s.standup_wait) else { return };
     s.standup_wait = None;
     match board::standup(db, &log, now) {
         Ok(sd) => s.standup = Some(sd),
@@ -502,6 +692,13 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
             let (priority, due, project) = (back("priority", &priority), back("due", &due), back("project", &project));
             let (sprint, points, parent, recur, tags) =
                 (back("sprint", &sprint), back("points", &points), back("parent", &parent), back("recur", &recur), back("tags", &tags));
+            let ids = p.blocked_by.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            let blocked_by = back("blocked_by", if ids.is_empty() { "none" } else { &ids });
+            let texts = p.criteria.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join("\n");
+            let criteria = back("criteria", if texts.is_empty() { "none" } else { &texts });
+            // a criterion that comes back is met again if it was
+            let met: Vec<String> = p.criteria.iter().enumerate().filter(|(_, c)| c.1).map(|(i, _)| (i + 1).to_string()).collect();
+            let check = back("criteria", &met.join(",")).filter(|m| !m.is_empty());
             let t = board::update_task(
                 db,
                 &p.id.to_string(),
@@ -520,9 +717,9 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
                     parent: parent.as_deref(),
                     recur: recur.as_deref(),
                     tags: tags.as_deref(),
-                    blocked_by: None,
-                    criteria: None,
-                    check: None,
+                    blocked_by: blocked_by.as_deref(),
+                    criteria: criteria.as_deref(),
+                    check: check.as_deref(),
                     uncheck: None,
                 },
                 now,
@@ -536,7 +733,43 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
 }
 
 fn ask(s: &mut State, label: &str, value: &str, action: Action) {
-    s.prompt = Some(Prompt { label: label.into(), value: value.into(), cursor: value.graphemes(true).count(), confirm: false, opened: Instant::now(), action });
+    s.prompt = Some(Prompt {
+        label: label.into(),
+        value: value.into(),
+        cursor: value.graphemes(true).count(),
+        confirm: false,
+        opened: Instant::now(),
+        action,
+        offer: None,
+        row: 0,
+    });
+}
+
+/// Asks with a list to pick from, on the row whose value is `now_is`.
+fn offer(s: &mut State, label: &str, all: Vec<Pick>, now_is: &str, typed: Typed, action: Action) {
+    ask(s, label, "", action);
+    if let Some(p) = &mut s.prompt {
+        p.row = all.iter().position(|x| x.value == now_is).unwrap_or(0);
+        p.offer = Some(Offer::List { all, many: false, typed });
+    }
+}
+
+/// Asks for text that understands the short forms !high @web #bug due:fri.
+fn ask_words(s: &mut State, db: &Connection, b: &Board, label: &str, value: &str, action: Action) -> Result<()> {
+    ask(s, label, value, action);
+    let projects = b.projects.iter().map(|p| p.slug.clone()).chain([pick::NONE.to_string()]).collect();
+    let tags = board::tags_in_use(db)?.into_iter().map(|t| t.0).collect();
+    if let Some(p) = &mut s.prompt {
+        p.offer = Some(Offer::Words { projects, tags });
+    }
+    Ok(())
+}
+
+/// The registered projects to pick from, with how much is open in each, and `none` for no project.
+fn project_picks(b: &Board) -> Vec<Pick> {
+    let mut all: Vec<Pick> = b.projects.iter().map(|p| Pick::new(&p.slug, &p.slug, format!("{} open", p.open))).collect();
+    all.push(Pick::new(pick::NONE, "no project", if all.is_empty() { "none registered yet: huddle project add <slug> <folder>" } else { "" }));
+    all
 }
 
 /// True while a screen (help, stand-up, report, sprint or a task page) covers the board.
@@ -544,22 +777,115 @@ pub fn screen_open(s: &State) -> bool {
     s.help || s.settings.is_some() || s.standup.is_some() || s.standup_wait.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
 }
 
-/// Keys on the settings screen: pick a row, enter changes it (a choice turns to the next, anything else opens a
-/// prompt), U installs a newer release after the board closes, c checks GitHub now.
-fn settings_key(s: &mut State, row: usize, k: &str, db: &Connection, now: i64) -> Result<()> {
-    let key = SETTINGS[row];
-    match k {
-        "q" | "escape" => s.settings = None,
-        "up" | "k" | "wheelup" => s.settings = Some(row.saturating_sub(1)),
-        "down" | "j" | "wheeldown" => s.settings = Some((row + 1).min(SETTINGS.len() - 1)),
-        "return" | " " => match choices(key) {
-            Some(all) => {
-                let now_ = setting_text(key);
-                let next = all[(all.iter().position(|x| *x == now_).unwrap_or(all.len() - 1) + 1) % all.len()];
-                save_setting(s, key, next)?;
+/// Keys on the settings screen: ↑↓ picks a row, and the rest acts by the setting's kind: ←→ steps a value (with
+/// shift, further) or picks one of several switches, space or its number flips it, enter turns, types or opens it, r
+/// goes back to the default. U installs a newer release after the board closes, c checks GitHub now.
+fn settings_key(s: &mut State, at: Settings, k: &str, db: &Connection, now: i64) -> Result<()> {
+    let spec = &SPECS[at.row];
+    if let Some(i) = at.item {
+        return if spec.kind == Kind::Sections { sections_key(s, spec, at, i, k) } else { list_key(s, spec, at, i, k) };
+    }
+    let (up, big) = (matches!(k, "right" | "l" | "shift-right" | "L"), matches!(k, "shift-left" | "shift-right" | "H" | "L"));
+    match (k, spec.kind) {
+        ("q" | "escape", _) => s.settings = None,
+        ("up" | "k" | "wheelup", _) => s.settings = Some(Settings { row: at.row.saturating_sub(1), ..Default::default() }),
+        ("down" | "j" | "wheeldown", _) => s.settings = Some(Settings { row: (at.row + 1).min(SPECS.len() - 1), ..Default::default() }),
+        ("left" | "h" | "right" | "l", Kind::Many(all)) => {
+            s.settings = Some(Settings { at: if up { (at.at + 1).min(all.len() - 1) } else { at.at.saturating_sub(1) }, ..at });
+        }
+        ("return" | " ", Kind::Many(all)) => flip(s, spec, all, at.at)?,
+        (_, Kind::Many(all)) if k.parse().is_ok_and(|n: usize| (1..=all.len()).contains(&n)) => {
+            let i = k.parse::<usize>().unwrap_or(1) - 1;
+            s.settings = Some(Settings { at: i, ..at });
+            flip(s, spec, all, i)?;
+        }
+        ("return" | " ", Kind::Switch | Kind::Choice(_)) | ("left" | "h" | "right" | "l" | "shift-left" | "shift-right" | "H" | "L", _) => {
+            if let Some(v) = stepped(spec, up || matches!(k, "return" | " "), big) {
+                save_setting(s, spec, Some(&crate::config::toml_value(spec.key, &v)))?;
             }
-            None => ask(s, key, &setting_text(key), Action::Setting(key)),
-        },
+        }
+        ("return" | " ", Kind::List | Kind::Sections) => s.settings = Some(Settings { item: Some(0), ..at }),
+        ("return" | " ", _) => ask(s, spec.name, &setting_text(spec.key), Action::Setting(spec.key)),
+        ("r", _) => save_setting(s, spec, None)?,
+        _ => settings_update_key(s, k, db, now)?,
+    }
+    Ok(())
+}
+
+/// Keys while a list setting is open: a adds a line, e or enter edits the picked one, x removes it, J and K move it.
+fn list_key(s: &mut State, spec: &Spec, at: Settings, i: usize, k: &str) -> Result<()> {
+    let mut items = setting_items(spec.key);
+    let last = items.len().saturating_sub(1);
+    let mut go = |i: usize| s.settings = Some(Settings { item: Some(i), ..at });
+    match k {
+        "q" | "escape" => s.settings = Some(Settings { item: None, ..at }),
+        "up" | "k" | "wheelup" => go(i.saturating_sub(1)),
+        "down" | "j" | "wheeldown" => go((i + 1).min(last)),
+        "a" => ask(s, &format!("Add to {}", spec.name), "", Action::Item(spec.key, None)),
+        "e" | "return" if i < items.len() => ask(s, spec.name, &items[i], Action::Item(spec.key, Some(i))),
+        "x" | "delete" if i < items.len() => {
+            items.remove(i);
+            go(i.min(items.len().saturating_sub(1)));
+            save_items(s, spec, &items)?;
+        }
+        "J" | "K" | "shift-down" | "shift-up" if i < items.len() => {
+            let to = if matches!(k, "J" | "shift-down") { (i + 1).min(last) } else { i.saturating_sub(1) };
+            items.swap(i, to);
+            go(to);
+            save_items(s, spec, &items)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The stand-up's parts as the settings screen lists them: those shown, in order, then the rest. Each is its part,
+/// its heading, and whether it shows.
+pub fn section_rows() -> Vec<(&'static str, String, bool)> {
+    let on = &crate::config::get().standup_sections;
+    let off = crate::config::PARTS.iter().filter(|(p, _)| on.iter().all(|(o, _)| o != p));
+    on.iter().map(|(p, h)| (*p, h.clone(), true)).chain(off.map(|(p, h)| (*p, h.to_string(), false))).collect()
+}
+
+/// Keys while the stand-up's sections are open: space shows or hides one, e or enter writes its heading, J and K move it.
+fn sections_key(s: &mut State, spec: &Spec, at: Settings, i: usize, k: &str) -> Result<()> {
+    let mut rows = section_rows();
+    let i = i.min(rows.len() - 1);
+    let part = rows[i].0;
+    match k {
+        " " | "x" => rows[i].2 = !rows[i].2,
+        "e" | "return" if rows[i].2 => {
+            ask(s, &format!("Heading for {part}"), &rows[i].1, Action::Item(spec.key, Some(i)));
+            return Ok(());
+        }
+        "J" | "shift-down" if rows.get(i + 1).is_some_and(|r| r.2) && rows[i].2 => rows.swap(i, i + 1),
+        "K" | "shift-up" if i > 0 && rows[i].2 => rows.swap(i, i - 1),
+        "q" | "escape" | "up" | "k" | "wheelup" | "down" | "j" | "wheeldown" => {
+            let item = match k {
+                "q" | "escape" => None,
+                "up" | "k" | "wheelup" => Some(i.saturating_sub(1)),
+                _ => Some((i + 1).min(rows.len() - 1)),
+            };
+            s.settings = Some(Settings { item, ..at });
+            return Ok(());
+        }
+        _ => return Ok(()),
+    }
+    let shown: Vec<String> = rows.iter().filter(|r| r.2).map(|(p, h, _)| format!("{p}: {h}")).collect();
+    save_items(s, spec, &shown)?;
+    // the cursor stays on the part it was on, wherever that went
+    s.settings = Some(Settings { item: section_rows().iter().position(|r| r.0 == part), ..at });
+    Ok(())
+}
+
+/// Saves a list setting's lines; none at all is the default.
+fn save_items(s: &mut State, spec: &Spec, items: &[String]) -> Result<()> {
+    save_setting(s, spec, Some(&crate::config::toml_list(items.iter().map(String::as_str))))
+}
+
+/// c and U on the settings screen: check GitHub for a newer huddle, and install it.
+fn settings_update_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
+    match k {
         "c" => {
             let v = crate::update::check(db, now)?;
             s.update = crate::update::available(db);
@@ -585,8 +911,8 @@ fn settings_key(s: &mut State, row: usize, k: &str, db: &Connection, now: i64) -
 /// can't close a long report you're reading. A task page also takes E (write the description), f (focus on the
 /// task, or stop) and 1-9 (check or uncheck that acceptance criterion), the keys its hints name (TB-11).
 fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
-    if let Some(row) = s.settings {
-        return settings_key(s, row, k, db, now);
+    if let Some(at) = s.settings {
+        return settings_key(s, at, k, db, now);
     }
     if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone())
         && let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=t.criteria.len().min(9)).contains(n))
@@ -599,13 +925,25 @@ fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         s.msg = format!("{} criterion {n} {}", fmt_id(t.id), if met { "unchecked" } else { "met" });
         return Ok(());
     }
-    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "E" | "f")) {
-        return if k == "E" {
-            ask(s, "Description", &t.description, Action::Description(t.id));
-            Ok(())
-        } else {
-            toggle_focus(s, db, Some(&t), now)
-        };
+    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "e" | "return" | "E" | "c" | "f")) {
+        match k {
+            "E" => edit_field(s, db, &t, "description", now)?,
+            "c" => edit_field(s, db, &t, "criteria", now)?,
+            "f" => toggle_focus(s, db, Some(&t), now)?,
+            _ => edit_task(s, &t),
+        }
+        return Ok(());
+    }
+    if let (Some((y, t)), "y") = (&s.standup, k) {
+        s.copy = Some(board::standup_text(y, t));
+        s.msg = "stand-up copied; if your terminal blocks that, huddle standup prints it".into();
+        return Ok(());
+    }
+    if s.standup.is_some() && k == "," {
+        s.standup = None;
+        open_settings(s, db, now)?;
+        s.settings = SPECS.iter().position(|x| x.group == "Stand-up").map(|row| Settings { row, ..Default::default() });
+        return Ok(());
     }
     let sc = &mut s.scroll;
     let page = sc.height.saturating_sub(1).max(1);
@@ -629,6 +967,19 @@ fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// Text as base64, for the terminal's clipboard escape code.
+fn base64(text: &str) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in text.as_bytes().chunks(3) {
+        let n = c.iter().fold(0, |n, b| n << 8 | *b as usize) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[n >> (18 - 6 * i) & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// f: stops the focus session if one runs, or starts one on the task.
@@ -666,14 +1017,57 @@ pub fn paste(s: &mut State, text: &str) {
 
 /// A left click: selects the card or list row under it, or the column. Ignored while a prompt or screen is up.
 pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
-    if s.prompt.is_some() || screen_open(s) {
-        return;
-    }
     let spot = ratatui::layout::Position { x, y };
     // cards are recorded after their column, so the last match is the most specific
     let Some(&(_, hit)) = s.hits.iter().rev().find(|(r, _)| r.contains(spot)) else { return };
+    let settings = |row, at| Some(Settings { row, at, item: None });
+    match hit {
+        Hit::Key(k) => return press(s, k, db, now),
+        Hit::Offer(i) => {
+            let Some(p) = &mut s.prompt else { return };
+            p.row = i;
+            // a list that takes several stays open for the next one; so does text with a word finished in it
+            let stays = p.offer.as_ref().is_some_and(|o| o.many() || matches!(o, Offer::Words { .. }));
+            return press(s, if stays { "tab" } else { "return" }, db, now);
+        }
+        // the first click picks a row, the next acts on it like enter
+        Hit::Setting(row) if s.settings.is_some_and(|at| at.row == row && at.item.is_none()) => return press(s, "return", db, now),
+        Hit::Setting(row) => {
+            s.settings = settings(row, 0);
+            return;
+        }
+        Hit::Item(i) => {
+            let Some(at) = s.settings else { return };
+            s.settings = Some(Settings { item: Some(i), ..at });
+            if at.item == Some(i) {
+                press(s, if SPECS[at.row].kind == Kind::Sections { " " } else { "return" }, db, now);
+            }
+            return;
+        }
+        Hit::Part(row, i) => {
+            s.settings = settings(row, 0);
+            let k = match SPECS[row].kind {
+                Kind::Many(_) => (i + 1).to_string(),
+                Kind::Number { .. } | Kind::Time => if i == 0 { "left" } else { "right" }.into(),
+                Kind::Switch | Kind::Choice(_) => {
+                    // the choice clicked, not the next one along
+                    let v = if let Kind::Choice(all) = SPECS[row].kind { all[i] } else { ["true", "false"][i] };
+                    if setting_text(SPECS[row].key) != v
+                        && let Err(e) = save_setting(s, &SPECS[row], Some(&crate::config::toml_value(SPECS[row].key, v)))
+                    {
+                        return fail(s, e.0, now);
+                    }
+                    (s.err, s.toast) = (false, Instant::now());
+                    return;
+                }
+                _ => "return".into(),
+            };
+            return press(s, &k, db, now);
+        }
+        Hit::Task(_) | Hit::Column(_) => {}
+    }
     let Ok(b) = load(db, now, s.done_week) else { return };
-    let cols = shown(&b, s);
+    let cols = shown(&b, s, now);
     match hit {
         Hit::Task(id) => {
             s.sel = Some(id);
@@ -683,6 +1077,7 @@ pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
             s.col = c;
             s.sel = at_cursor(s, &cols).map(|t| t.id);
         }
+        _ => {}
     }
 }
 
@@ -698,12 +1093,187 @@ fn change(s: &mut State, db: &Connection, id: i64, p: &Patch, what: &str, go: bo
     Ok(())
 }
 
+/// Everything about a task that can be edited, in the order the task page lists it.
+const FIELDS: [&str; 13] = ["title", "description", "status", "priority", "due", "project", "tags", "points", "sprint", "repeats", "waits for", "parent", "criteria"];
+
+/// Everything the board can do, for the command palette: what to press (or `edit:` and a field that has no key of its
+/// own), how that key reads, and what it does.
+const COMMANDS: [(&str, &str, &str); 34] = [
+    ("a", "a", "add a task"),
+    ("return", "enter", "open the task"),
+    ("d", "d", "mark it done"),
+    (">", ">", "move it forward"),
+    ("<", "<", "move it back"),
+    ("b", "b", "block it, or unblock it"),
+    ("e", "e", "edit the title"),
+    ("E", "E", "edit the description"),
+    ("t", "t", "set the due date"),
+    ("o", "o", "set the project"),
+    ("g", "g", "set tags"),
+    ("n", "n", "set story points"),
+    ("p", "p +", "raise the priority"),
+    ("-", "-", "lower the priority"),
+    ("edit:status", "", "set the status"),
+    ("edit:sprint", "", "set the sprint"),
+    ("edit:repeats", "", "repeat the task"),
+    ("edit:waits for", "", "wait for other tasks"),
+    ("edit:parent", "", "make it a subtask"),
+    ("edit:criteria", "", "edit acceptance criteria"),
+    ("f", "f", "start or stop a focus session"),
+    ("x", "x", "delete the task"),
+    ("u", "u", "undo the last change"),
+    ("/", "/", "search and filter"),
+    ("P", "P", "filter by project"),
+    ("escape", "esc", "clear the filters"),
+    ("tab", "tab", "switch between columns and a list"),
+    ("D", "D", "show done: today, or the last 7 days"),
+    ("s", "s", "stand-up"),
+    ("r", "r", "report on the week"),
+    ("S", "S", "sprint progress"),
+    (",", ",", "settings"),
+    ("?", "?", "help and recent errors"),
+    ("q", "q", "quit"),
+];
+
+/// Lists a task's fields with what each holds now; picking one opens its own editor.
+fn edit_task(s: &mut State, t: &Task) {
+    let none = || "none".to_string();
+    let ids = |v: &[i64]| if v.is_empty() { none() } else { v.iter().map(|i| fmt_id(*i)).collect::<Vec<_>>().join(", ") };
+    let holds = |f: &str| match f {
+        "title" => t.title.clone(),
+        "description" => t.description.lines().next().map_or_else(none, String::from),
+        "status" => t.status.clone(),
+        "priority" => PRIORITY[t.priority as usize].into(),
+        "due" => t.due_at.map_or_else(none, crate::time::fmt_when),
+        "project" => t.project.clone().unwrap_or_else(none),
+        "tags" if !t.tags.is_empty() => t.tags.join(", "),
+        "points" => t.points.map_or_else(none, |p| p.to_string()),
+        "sprint" => t.sprint.clone().unwrap_or_else(none),
+        "repeats" => t.recur.clone().unwrap_or_else(none),
+        "waits for" => ids(&t.blocked_by),
+        "parent" => t.parent_id.map_or_else(none, fmt_id),
+        "criteria" if !t.criteria.is_empty() => format!("{}/{} met", t.met(), t.criteria.len()),
+        _ => none(),
+    };
+    let all = FIELDS.iter().map(|f| Pick::new(*f, *f, holds(f))).collect();
+    offer(s, &format!("Edit {}", fmt_id(t.id)), all, "", Typed::No, Action::Field(t.id));
+}
+
+/// Open tasks to pick from, by id and title, without the task itself.
+fn task_picks(b: &Board, but: i64) -> Vec<Pick> {
+    let mut open: Vec<&Task> = b.cols.iter().flatten().filter(|t| t.status != "done" && t.id != but).collect();
+    open.sort_by_key(|t| t.id);
+    open.into_iter().map(|t| Pick::new(fmt_id(t.id), format!("{} {}", fmt_id(t.id), t.title), t.project.clone().unwrap_or_default())).collect()
+}
+
+/// Opens the editor that fits one field: a list where there is something to pick, a line of text otherwise.
+fn edit_field(s: &mut State, db: &Connection, t: &Task, field: &str, now: i64) -> Result<()> {
+    let none = |what: &str| Pick::new("none", "none", what);
+    let several = |s: &mut State, label: &str, mut all: Vec<Pick>, typed: Typed, action: Action| {
+        all.sort_by_key(|p| !p.on);
+        ask(s, label, "", action);
+        if let Some(p) = &mut s.prompt {
+            p.offer = Some(Offer::List { all, many: true, typed });
+        }
+    };
+    match field {
+        "title" => ask(s, "Title", &t.title, Action::Title(t.id)),
+        "description" => ask(s, "Description", &t.description, Action::Description(t.id)),
+        "status" => {
+            let all = STATUSES.map(|x| Pick::new(x, x, "")).to_vec();
+            offer(s, "Status", all, &t.status, Typed::No, Action::Status(t.id));
+        }
+        "priority" => {
+            let all = PRIORITY.map(|x| Pick::new(x, x, "")).to_vec();
+            offer(s, "Priority", all, PRIORITY[t.priority as usize], Typed::No, Action::Priority(t.id));
+        }
+        "project" => {
+            let all = project_picks(&load(db, now, false)?);
+            offer(s, "Project", all, t.project.as_deref().unwrap_or(pick::NONE), Typed::No, Action::Project(t.id));
+        }
+        "points" => {
+            let on = t.points.map_or("none".into(), |p| p.to_string());
+            let mut all: Vec<Pick> = ["1", "2", "3", "5", "8", "13"].map(|p| Pick::new(p, p, "")).to_vec();
+            if t.points.is_some() && all.iter().all(|p| p.value != on) {
+                all.insert(0, Pick::new(&on, &on, "as it is"));
+            }
+            all.push(none("no points"));
+            offer(s, "Points", all, &on, Typed::Number, Action::Points(t.id));
+        }
+        "tags" => {
+            let count = |n: i64| if n == 1 { "1 task".into() } else { format!("{n} tasks") };
+            let all = board::tags_in_use(db)?.into_iter().map(|(g, n)| Pick { on: t.tags.contains(&g), ..Pick::new(&g, &g, count(n)) }).collect();
+            several(s, "Tags", all, Typed::New("new tag"), Action::Tags(t.id));
+        }
+        "due" => {
+            let mut all = pick::dates(now);
+            if let Some(d) = t.due_at {
+                // first, so enter alone changes nothing
+                all.insert(0, Pick::new("", crate::time::fmt_when(d), "as it is"));
+                all.push(none("no due date"));
+            }
+            offer(s, "Due", all, "", Typed::Date, Action::Due(t.id));
+        }
+        "sprint" => {
+            let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+            let mut all: Vec<Pick> = board::list_sprints(db, false, now)?
+                .iter()
+                .map(|x| Pick::new(text(x, "id"), text(x, "name"), format!("{} · ends {}", text(x, "state"), text(x, "ends"))))
+                .collect();
+            all.push(none(if all.is_empty() { "no open sprint: huddle sprint add <name>" } else { "no sprint" }));
+            offer(s, "Sprint", all, &t.sprint_id.map_or("none".into(), fmt_id), Typed::No, Action::Sprint(t.id));
+        }
+        "repeats" => {
+            let mut all = board::RECUR.map(|r| Pick::new(r, r, "")).to_vec();
+            all.push(none("doesn't repeat"));
+            offer(s, "Repeats", all, t.recur.as_deref().unwrap_or("none"), Typed::No, Action::Repeat(t.id));
+        }
+        "waits for" => {
+            let mut all = task_picks(&load(db, now, false)?, t.id);
+            for id in &t.blocked_by {
+                match all.iter_mut().find(|p| p.value == fmt_id(*id)) {
+                    Some(p) => p.on = true,
+                    // one it waited for that is done now
+                    None => {
+                        let b = board::get_task(db, *id)?;
+                        all.push(Pick { on: b.deleted_at.is_none(), ..Pick::new(fmt_id(b.id), format!("{} {}", fmt_id(b.id), b.title), b.status) });
+                    }
+                }
+            }
+            several(s, "Waits for", all, Typed::No, Action::Waits(t.id));
+        }
+        "parent" => {
+            let mut all = task_picks(&load(db, now, false)?, t.id);
+            if let Some(id) = t.parent_id.filter(|id| all.iter().all(|p| p.value != fmt_id(*id))) {
+                let b = board::get_task(db, id)?;
+                all.push(Pick::new(fmt_id(id), format!("{} {}", fmt_id(id), b.title), b.status));
+            }
+            all.insert(0, none("not a subtask"));
+            offer(s, "Parent", all, &t.parent_id.map_or("none".into(), fmt_id), Typed::No, Action::Parent(t.id));
+        }
+        _ => {
+            let all = t.criteria.iter().map(|(text, met)| Pick::new(text, text, if *met { "met" } else { "" })).collect();
+            offer(s, "Acceptance criteria", all, "", Typed::New("new criterion"), Action::Criteria(t.id));
+        }
+    }
+    Ok(())
+}
+
+/// Saves a task's criteria and goes back to their list, for the next one.
+fn save_criteria(s: &mut State, db: &Connection, id: i64, texts: &[String], what: &str, now: i64) -> Result<()> {
+    let list = if texts.is_empty() { "none".into() } else { texts.join("\n") };
+    change(s, db, id, &Patch { criteria: Some(&list), ..Default::default() }, what, false, now)?;
+    edit_field(s, db, &board::get_task(db, id)?, "criteria", now)
+}
+
 /// Applies one key ("left", "return", "a", "\x03", …) to the state and the board. Errors become the toast.
 pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
     if k == "\x03" {
         s.quit = true;
         return;
     }
+    let k = if s.settings.is_none() { k.strip_prefix("shift-").unwrap_or(k) } else { k }; // elsewhere shift changes nothing
+    s.hits.clear(); // what was drawn may have moved: nothing to click until the next frame
     // the message is taken out, so any message this key gives, even the same text again, restarts the toast (TB-5)
     let before = std::mem::take(&mut s.msg);
     let r = if s.prompt.is_some() {
@@ -778,16 +1348,21 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             }
             s.prompt = None;
         }
+        _ if p.choose(k, now) => {}
         "return" => {
-            let p = s.prompt.take().unwrap();
-            if let Err(e) = submit(s, p.action, p.value.trim(), db, now) {
+            let mut p = s.prompt.take().unwrap();
+            let v = p.answer(now);
+            if let Err(e) = submit(s, p.action, &v, db, now) {
                 // the prompt stays open with what was typed, so a bad date can be fixed rather than typed again (TB-14)
                 s.prompt = Some(p);
                 return Err(e);
             }
         }
-        _ if p.edit(k) => {}
-        _ if k.chars().count() == 1 && k >= " " => p.insert(k),
+        _ if p.edit(k) => p.row = 0,
+        _ if k.chars().count() == 1 && k >= " " => {
+            p.insert(k);
+            p.row = 0; // the best match of what's typed now
+        }
         _ => {}
     }
     Ok(())
@@ -796,15 +1371,32 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
 fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Result<()> {
     match a {
         Action::Add(status) => {
-            // a project filter gives the new task that project, so it stays on screen
-            let t = board::add_task(db, &NewTask { title: v, status: Some(status), project: s.project.as_deref(), ..Default::default() }, now)?;
-            let shown_now = shown(&load(db, now, s.done_week)?, s).iter().flatten().any(|x| x.id == t.id);
-            let cleared = !shown_now && !s.filter.is_empty();
-            if cleared {
-                s.filter.clear(); // the search would hide it
+            let slugs: Vec<String> = board::list_projects(db)?.into_iter().map(|p| p.0).chain([pick::NONE.to_string()]).collect();
+            let q = pick::quick(v, &slugs, now);
+            let new = NewTask {
+                title: &q.title,
+                status: Some(status),
+                // a project filter gives the new task that project, unless it names its own
+                project: q.project.as_deref().or(s.project.as_deref()),
+                priority: q.priority,
+                due: q.due.as_ref().map(|d| d.0.as_str()),
+                tags: Some(&q.tags.join(",")),
+                ..Default::default()
+            };
+            let t = board::add_task(db, &new, now)?;
+            // a filter that would hide it goes: the search first, then the project
+            let b = load(db, now, s.done_week)?;
+            let hidden = |s: &State| !shown(&b, s, now).iter().flatten().any(|x| x.id == t.id);
+            let mut note = "";
+            if hidden(s) && !s.filter.is_empty() {
+                s.filter.clear();
+                note = "; search cleared to show it";
+            }
+            if hidden(s) && s.project.take().is_some() {
+                note = "; showing all projects, to show it";
             }
             follow(s, db, t.id, now)?;
-            s.msg = format!("{} {}: added{}", fmt_id(t.id), t.title, if cleared { "; search cleared to show it" } else { "" });
+            s.msg = format!("{} {}: added{}{note}", fmt_id(t.id), t.title, t.project.as_ref().map(|p| format!(" to {p}")).unwrap_or_default());
             s.flash = Some((t.id, Instant::now()));
             s.undo = Some(Undo::Added(t.id));
             Ok(())
@@ -813,19 +1405,103 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.filter = v.to_string();
             Ok(())
         }
-        Action::Setting(key) => save_setting(s, key, v),
+        Action::Show => {
+            s.project = (!v.is_empty()).then(|| v.to_string());
+            s.msg = match v {
+                "" => "showing all projects".into(),
+                pick::NONE => "showing tasks with no project".into(),
+                p => format!("showing project {p}"),
+            };
+            Ok(())
+        }
+        Action::Setting(key) => {
+            let Some(spec) = SPECS.iter().find(|x| x.key == key) else { return Ok(()) };
+            if v.is_empty() && spec.kind != Kind::Text {
+                return Ok(()); // like an empty due date: keeps what's there; r goes back to the default
+            }
+            if spec.kind == Kind::Path {
+                check_board_file(v)?;
+            }
+            save_setting(s, spec, Some(&crate::config::toml_value(key, v)))
+        }
+        Action::Item(key, place) => {
+            let Some(spec) = SPECS.iter().find(|x| x.key == key) else { return Ok(()) };
+            let mut items = setting_items(key);
+            match place {
+                _ if v.is_empty() => return Ok(()),
+                Some(i) if i < items.len() && spec.kind == Kind::Sections => items[i] = format!("{}: {v}", section_rows()[i].0),
+                Some(i) if i < items.len() => items[i] = v.into(),
+                _ => items.push(v.into()),
+            }
+            let i = place.unwrap_or(items.len() - 1);
+            s.settings = s.settings.map(|at| Settings { item: Some(i), ..at });
+            save_items(s, spec, &items)
+        }
         // like the due prompt, an empty answer keeps what's there; "none" clears (T-6)
         Action::Points(_) if v.is_empty() => Ok(()),
         Action::Points(id) => change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v == "none" { "points cleared" } else { "points set" }, false, now),
         Action::Tags(id) => change(s, db, id, &Patch { tags: Some(v), ..Default::default() }, if v.is_empty() { "tags cleared" } else { "tags set" }, false, now),
         Action::Description(id) => change(s, db, id, &Patch { description: Some(v), ..Default::default() }, "description saved", false, now),
         Action::Project(id) => {
-            change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v.is_empty() { "project cleared" } else { "project set" }, false, now)
+            change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v == pick::NONE { "project cleared" } else { "project set" }, false, now)
         }
         Action::Block(id) => {
             change(s, db, id, &Patch { status: Some("blocked"), blocked_reason: Some(v), ..Default::default() }, "→ blocked", false, now)?;
             s.sel = None; // like done: keep the cursor in this column
             Ok(())
+        }
+        Action::Run if !COMMANDS.iter().any(|c| c.0 == v) => board::err(format!("no command matches \"{v}\"")),
+        Action::Run => match v.strip_prefix("edit:") {
+            None => board_key(s, v, db, now),
+            Some(field) => {
+                let cols = shown(&load(db, now, s.done_week)?, s, now);
+                let t = selected(s, &cols).ok_or_else(|| board::Error::invalid("pick a task first"))?;
+                edit_field(s, db, &t, field, now)
+            }
+        },
+        Action::Field(id) => match FIELDS.iter().find(|f| **f == v) {
+            Some(f) => edit_field(s, db, &board::get_task(db, id)?, f, now),
+            None => board::err(format!("no field called \"{v}\"")),
+        },
+        Action::Status(id) if v == "blocked" => {
+            ask(s, "Blocked on", "", Action::Block(id));
+            Ok(())
+        }
+        Action::Status(id) => change(s, db, id, &Patch { status: Some(v), ..Default::default() }, &format!("→ {v}"), true, now),
+        Action::Priority(id) => change(s, db, id, &Patch { priority: Some(v), ..Default::default() }, &format!("priority {v}"), false, now),
+        Action::Sprint(id) => change(s, db, id, &Patch { sprint: Some(v), ..Default::default() }, if v == "none" { "sprint cleared" } else { "sprint set" }, false, now),
+        Action::Repeat(id) => {
+            change(s, db, id, &Patch { recur: Some(v), ..Default::default() }, &if v == "none" { "doesn't repeat".into() } else { format!("repeats {v}") }, false, now)
+        }
+        Action::Waits(id) => {
+            let (list, what) = if v.is_empty() { ("none", "waits for nothing".into()) } else { (v, format!("waits for {v}")) };
+            change(s, db, id, &Patch { blocked_by: Some(list), ..Default::default() }, &what, false, now)
+        }
+        Action::Parent(id) => {
+            change(s, db, id, &Patch { parent: Some(v), ..Default::default() }, &if v == "none" { "not a subtask".into() } else { format!("subtask of {v}") }, false, now)
+        }
+        Action::Criteria(_) if v.is_empty() => Ok(()),
+        Action::Criteria(id) => {
+            let mut texts: Vec<String> = board::get_task(db, id)?.criteria.into_iter().map(|c| c.0).collect();
+            if let Some(i) = texts.iter().position(|c| c.eq_ignore_ascii_case(v)) {
+                ask(s, "Criterion (empty removes it)", &texts[i], Action::Criterion(id, i));
+                return Ok(());
+            }
+            texts.push(v.into());
+            save_criteria(s, db, id, &texts, "criterion added", now)
+        }
+        Action::Criterion(id, i) => {
+            let mut texts: Vec<String> = board::get_task(db, id)?.criteria.into_iter().map(|c| c.0).collect();
+            // Claude may have taken it out meanwhile
+            if i >= texts.len() {
+                return board::err("that criterion is gone; open the list again");
+            }
+            if v.is_empty() {
+                texts.remove(i);
+            } else {
+                texts[i] = v.into();
+            }
+            save_criteria(s, db, id, &texts, if v.is_empty() { "criterion removed" } else { "criterion saved" }, now)
         }
         Action::Title(id) => change(s, db, id, &Patch { title: Some(v), ..Default::default() }, "renamed", false, now),
         Action::Due(_) if v.is_empty() => Ok(()),
@@ -836,7 +1512,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
 
 fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     let b = load(db, now, s.done_week)?;
-    let cols = shown(&b, s);
+    let cols = shown(&b, s, now);
     let t = selected(s, &cols);
     s.scroll.top = 0; // no screen is open, so the next one starts at its top
     match k {
@@ -858,7 +1534,11 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "q" => s.quit = true,
         "?" => s.help = true,
-        "," => s.settings = Some(0),
+        ":" => {
+            let all = COMMANDS.iter().map(|(run, key, what)| Pick::new(*run, *what, *key)).collect();
+            offer(s, "Commands", all, "", Typed::No, Action::Run);
+        }
+        "," => open_settings(s, db, now)?,
         "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
         "S" => s.sprint_view = Some((board::sprint_detail(db, "current", now)?, Instant::now())),
@@ -867,24 +1547,18 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             // in the list view the column cursor is hidden, so a new task goes to todo there (T-8)
             let here = if s.list { "todo" } else { STATUSES[s.col] };
             let status = if here == "blocked" || here == "done" { "todo" } else { here };
-            ask(s, &format!("New task in {status}"), "", Action::Add(status));
+            ask_words(s, db, &b, &format!("New task in {status}"), "", Action::Add(status))?;
         }
         "u" => undo(s, db, now)?,
         "/" => {
             let current = s.filter.clone();
-            ask(s, "Search", &current, Action::Search);
+            ask_words(s, db, &b, "Search", &current, Action::Search)?;
         }
         "P" => {
-            let slugs: Vec<&String> = b.projects.iter().map(|p| &p.slug).collect();
-            let next = match &s.project {
-                None => slugs.first().copied(),
-                Some(p) => slugs.iter().skip_while(|x| **x != p).nth(1).copied(),
-            };
-            s.project = next.cloned();
-            s.msg = match &s.project {
-                Some(p) => format!("showing project {p}"),
-                None => "showing all projects".into(),
-            };
+            let open = b.cols.iter().flatten().filter(|t| t.status != "done").count();
+            let all = [vec![Pick::new("", "all projects", format!("{open} open"))], project_picks(&b)].concat();
+            let on = s.project.clone().unwrap_or_default();
+            offer(s, "Show project", all, &on, Typed::No, Action::Show);
         }
         "escape" if !s.filter.is_empty() || s.project.is_some() => {
             s.filter.clear();
@@ -909,19 +1583,12 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                     stay = true;
                 }
                 "b" => ask(s, "Blocked on", "", Action::Block(t.id)),
-                "e" => ask(s, "Title", &t.title, Action::Title(t.id)),
-                "E" => ask(s, "Description", &t.description, Action::Description(t.id)),
-                "o" => {
-                    let known: Vec<&str> = b.projects.iter().map(|p| p.slug.as_str()).collect();
-                    let label = format!("Project ({}; empty clears)", if known.is_empty() { "none registered".into() } else { known.join(", ") });
-                    ask(s, &label, t.project.as_deref().unwrap_or(""), Action::Project(t.id));
-                }
-                "n" => {
-                    let now_pts = t.points.map_or("none".into(), |p| p.to_string());
-                    ask(s, &format!("Points (now {now_pts}; a number; enter keeps it, none clears)"), "", Action::Points(t.id));
-                }
-                "g" => ask(s, "Tags (comma-separated; empty clears)", &t.tags.join(", "), Action::Tags(t.id)),
-                "t" => ask(s, "Due (fri, tomorrow 9:30, none)", "", Action::Due(t.id)),
+                "e" => edit_field(s, db, &t, "title", now)?,
+                "E" => edit_field(s, db, &t, "description", now)?,
+                "o" => edit_field(s, db, &t, "project", now)?,
+                "n" => edit_field(s, db, &t, "points", now)?,
+                "g" => edit_field(s, db, &t, "tags", now)?,
+                "t" => edit_field(s, db, &t, "due", now)?,
                 // p and + raise, - lowers; they stop at urgent and low instead of wrapping round
                 "p" | "+" | "-" => {
                     let p = if k == "-" { (t.priority + 1).min(3) } else { (t.priority - 1).max(0) };
@@ -939,6 +1606,8 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                         confirm: true,
                         opened: Instant::now(),
                         action: Action::Delete(t.id),
+                        offer: None,
+                        row: 0,
                     })
                 }
                 _ => {}
@@ -954,9 +1623,10 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// The name press() understands for a key. Ctrl-w and ctrl-u only mean something in a prompt (delete a word,
+/// The name press() understands for a key. Shift with an arrow is a bigger step on the settings screen. Ctrl-w and ctrl-u only mean something in a prompt (delete a word,
 /// clear it), so they're passed through only while one is open.
 fn key_name(e: &KeyEvent, prompt: bool) -> String {
+    let shift = e.modifiers.contains(KeyModifiers::SHIFT) && !prompt;
     let (ctrl, alt) = (e.modifiers.contains(KeyModifiers::CONTROL), e.modifiers.contains(KeyModifiers::ALT));
     match e.code {
         // caps lock on Windows sends ctrl-c as 'C'
@@ -968,6 +1638,10 @@ fn key_name(e: &KeyEvent, prompt: bool) -> String {
         // any other ctrl or alt letter would otherwise act as the plain key: ctrl-d marking a task done
         KeyCode::Char(_) if ctrl || alt => String::new(),
         KeyCode::Char(c) => c.into(),
+        KeyCode::Left if shift => "shift-left".into(),
+        KeyCode::Right if shift => "shift-right".into(),
+        KeyCode::Up if shift => "shift-up".into(),
+        KeyCode::Down if shift => "shift-down".into(),
         KeyCode::Left => "left".into(),
         KeyCode::Right => "right".into(),
         KeyCode::Up => "up".into(),
@@ -1121,6 +1795,13 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
         let t = Instant::now();
         tick(s, db, t, now());
         term.draw(|f| ui::draw(f, s, &b, &ui::View { now: now(), t, file }))?;
+        if let Some(text) = s.copy.take() {
+            // OSC 52: the terminal puts it on the clipboard of the machine it runs on, over SSH too
+            use std::io::Write;
+            let mut out = stdout();
+            write!(out, "\x1b]52;c;{}\x07", base64(&text))?;
+            out.flush()?;
+        }
         // ~30 fps while something moves, otherwise sleep until the next refresh or key
         if !event::poll(ui::next_frame(s, t).min(REFRESH.saturating_sub(loaded.elapsed())))? {
             continue;
@@ -1271,8 +1952,8 @@ mod tests {
                     let color = cell.map_or(String::new(), |c| hex(c.fg, "#cdd6f4"));
                     let bold = cell.is_some_and(|c| c.modifier.contains(Modifier::BOLD));
                     if let Some(c) = cell {
-                        let back = hex(c.bg, "#1e1e2e");
-                        if back != "#1e1e2e" {
+                        let back = hex(c.bg, "#0b0b10");
+                        if back != "#0b0b10" {
                             bg += &format!("<rect x=\"{left}\" y=\"{top}\" width=\"{cw}\" height=\"{ch}\" fill=\"{back}\"/>");
                         }
                     }
@@ -1323,7 +2004,7 @@ mod tests {
                 }
             }
             let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" font-family=\"JetBrains Mono, Cascadia Code, SF Mono, Consolas, Menlo, monospace\" font-size=\"14.5\"><rect width=\"100%\" height=\"100%\" fill=\"#1e1e2e\"/><g shape-rendering=\"crispEdges\">{bg}</g><g stroke-width=\"1.2\">{fg}</g></svg>",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" font-family=\"JetBrains Mono, Cascadia Code, SF Mono, Consolas, Menlo, monospace\" font-size=\"14.5\"><rect width=\"100%\" height=\"100%\" fill=\"#0b0b10\"/><g shape-rendering=\"crispEdges\">{bg}</g><g stroke-width=\"1.2\">{fg}</g></svg>",
                 w as f64 * cw,
                 h as f64 * ch
             );
@@ -1392,7 +2073,7 @@ mod tests {
         add("Fix login", "doing", Some("api"));
         add("Deploy", "doing", None);
         let mut s = State::new();
-        let count = |s: &State| shown(&load_board(&db, now()).unwrap(), s).iter().flatten().count();
+        let count = |s: &State| shown(&load_board(&db, now()).unwrap(), s, now()).iter().flatten().count();
         let status = |id| board::get_task(&db, id).unwrap();
 
         keys(&mut s, &db, &["/"]);
@@ -1403,9 +2084,9 @@ mod tests {
         keys(&mut s, &db, &["escape"]);
         assert_eq!(count(&s), 3);
 
-        keys(&mut s, &db, &["P"]);
+        keys(&mut s, &db, &["P", "a", "p", "i", "return"]);
         assert_eq!((s.project.as_deref(), count(&s)), (Some("api"), 1));
-        keys(&mut s, &db, &["P", "P"]);
+        keys(&mut s, &db, &["P", "up", "return"]);
         assert_eq!(s.project, None);
 
         keys(&mut s, &db, &["tab", "down", "d"]); // list: Fix login, Deploy, Write docs
@@ -1461,7 +2142,7 @@ mod tests {
         assert_eq!((t.points, t.tags.len(), t.sprint_id), (Some(5), 0, Some(1)));
         keys(&mut s, &db, &["g", "b", "u", "g", ",", "u", "i", "return"]);
         let lines = screen(&mut s, &load_board(&db, now()).unwrap(), now());
-        assert!(has(&lines, "5p") && has(&lines, "•bug") && has(&lines, "◆ Sprint 1 0/5 points"), "{}", lines.join("\n"));
+        assert!(has(&lines, "5p") && has(&lines, "#bug") && has(&lines, "◆ Sprint 1 0/5 points"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["S"]);
         let lines = screen(&mut s, &load_board(&db, now()).unwrap(), now());
         assert!(has(&lines, "burndown") && has(&lines, "Ship checkout") && has(&lines, "#1 Card form"));
@@ -1587,34 +2268,115 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_screen_lists_every_setting_and_opens_a_prompt() {
+    fn the_settings_screen_has_an_editor_for_every_kind_of_setting() {
         let db = board::open_db(":memory:").unwrap();
         let mut s = State::new();
+        let row = |key: &str| Some(Settings { row: SPECS.iter().position(|x| x.key == key).unwrap(), ..Default::default() });
+        let c = crate::config::get;
         keys(&mut s, &db, &[","]);
-        assert_eq!(s.settings, Some(0));
+        assert_eq!(s.settings, row("github"));
         assert!(screen_open(&s));
-        assert!(SETTINGS.iter().all(|k| crate::config::KEYS.contains(k)) && SETTINGS.len() == crate::config::KEYS.len());
-        keys(&mut s, &db, &["down", "down", "down", "down", "down", "down"]);
-        assert_eq!(SETTINGS[s.settings.unwrap()], "focus_minutes");
+        // a switch, by enter, space or the arrows; r puts back the default
         keys(&mut s, &db, &["return"]);
-        assert_eq!(s.prompt.as_ref().map(|p| p.value.as_str()), Some("25"));
+        assert!(c().github && s.msg == "Pull requests: true, applies now", "{}", s.msg);
+        keys(&mut s, &db, &["right"]);
+        assert!(!c().github && c().set == ["github"]);
+        keys(&mut s, &db, &["r"]);
+        assert!(c().set.is_empty() && s.msg.contains("(the default)"));
+        // a choice, both ways round
+        s.settings = row("theme");
+        keys(&mut s, &db, &["right"]);
+        assert_eq!(c().theme, "light");
+        keys(&mut s, &db, &["left", "left"]);
+        assert_eq!(c().theme, "mono");
+        // a number: small steps, big ones with shift, and it stops at the ends
+        s.settings = row("focus_minutes");
+        keys(&mut s, &db, &["right"]);
+        assert_eq!((c().focus_minutes, s.focus_length), (30, Duration::from_secs(1800)));
+        keys(&mut s, &db, &["shift-right", "left"]);
+        assert_eq!(c().focus_minutes, 40);
+        keys(&mut s, &db, &["shift-left", "H", "H", "left", "left"]);
+        assert_eq!(c().focus_minutes, 1);
+        keys(&mut s, &db, &["right"]);
+        assert_eq!(c().focus_minutes, 5);
+        // and typed, for one between the steps
+        keys(&mut s, &db, &["return", "ctrl-u", "5", "2", "return"]);
+        assert_eq!(c().focus_minutes, 52);
+        // a time
+        s.settings = row("end_of_day");
+        keys(&mut s, &db, &["left", "shift-left"]);
+        assert_eq!(c().end_of_day, (17, 0));
+        // seven days: numbers, or the arrows and space; the last one can't go
+        s.settings = row("workdays");
+        keys(&mut s, &db, &["6", "right", " ", "1"]);
+        assert_eq!(c().workday_names(), ["tue", "wed", "thu", "fri", "sat", "sun"]);
+        keys(&mut s, &db, &["2", "3", "4", "5", "6", "7"]);
+        assert!(s.err && s.msg.contains("at least one day"), "{}", s.msg);
+        assert_eq!(c().workday_names(), ["sun"]);
+        // a list: add, edit, reorder, remove, one line at a time
+        s.settings = row("definition_of_done");
+        keys(&mut s, &db, &["return", "a", "A", ";", "b", "return", "a", "C", "return"]);
+        assert_eq!(c().definition_of_done, ["A;b", "C"]);
+        keys(&mut s, &db, &["K", "e", "!", "return"]);
+        assert_eq!(c().definition_of_done, ["C!", "A;b"]);
+        keys(&mut s, &db, &["x", "escape"]);
+        assert_eq!((c().definition_of_done.as_slice(), s.settings), (&["A;b".to_string()][..], row("definition_of_done")));
+        // a path that can't be a board is refused with the prompt still open
+        s.settings = row("db");
+        keys(&mut s, &db, &["return", "ctrl-u"]);
+        paste(&mut s, &std::env::temp_dir().to_string_lossy());
+        keys(&mut s, &db, &["return"]);
+        assert!(s.err && s.prompt.is_some() && s.msg.contains("is a folder"), "{}", s.msg);
+        // the stand-up's sections: order, headings, and which show, with the preview following
         keys(&mut s, &db, &["escape"]);
+        s.settings = row("standup_sections");
+        keys(&mut s, &db, &["return", "down", "down", "K", "K", "e", "ctrl-u", "S", "t", "u", "c", "k", "return", "down", " "]);
+        assert_eq!(c().standup_sections, [("blockers", "Stuck".to_string()), ("today", "Today".to_string())]);
+        assert_eq!(s.settings.unwrap().item, Some(2)); // yesterday, now last and off
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "☐ yesterday") && has(&lines, "**Stuck**") && !has(&lines, "**Yesterday**"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["U"]); // means nothing while the list is open
+        assert!(!s.upgrade);
+        s.settings = row("standup_empty");
+        keys(&mut s, &db, &["return", "ctrl-u", "-", "return"]);
+        assert_eq!(c().standup_empty, "-");
         keys(&mut s, &db, &["U"]); // nothing known to install
         assert!(!s.upgrade && s.msg.contains("press c"));
         s.update = Some("99.0.0".into());
         keys(&mut s, &db, &["U"]);
         assert!(s.upgrade && s.quit);
-        assert_eq!(setting_text("workdays"), "mon, tue, wed, thu, fri");
-        // drawn: the newer release on top and in the footer, every setting below with its value
-        s.quit = false;
-        s.settings = Some(0);
+    }
+
+    #[test]
+    fn the_settings_screen_fits_80_columns_and_keeps_the_picked_row_in_view() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        s.update = Some("99.0.0".into());
         let b = load(&db, now(), false).unwrap();
-        let lines = sized(&mut s, &b, now(), 120, 32);
+        keys(&mut s, &db, &[","]);
+        let lines = sized(&mut s, &b, now(), 120, 50);
+        assert!(has(&lines, "⬆ 99.0.0 is out: press U to install it") && has(&lines, "⬆ 99.0.0 is out: , then U"), "{}", lines.join("\n"));
+        assert!(has(&lines, "▶ Pull requests") && has(&lines, "Read your pull requests") && has(&lines, "○ on  ● off"));
+        for spec in &SPECS {
+            assert!(has(&lines, spec.name) && has(&lines, spec.group), "{}", spec.name);
+        }
+        for _ in &SPECS {
+            let lines = sized(&mut s, &b, now(), 80, 24);
+            let spec = &SPECS[s.settings.unwrap().row];
+            let n = lines.iter().filter(|l| l.contains("▶")).count();
+            assert!(n == 1 && has(&lines, &format!("▶ {}", spec.name)), "{}", lines.join("\n"));
+            // one line a setting: nothing wraps, so each row starts with a name, a group or nothing
+            keys(&mut s, &db, &["down"]);
+        }
+        // the stand-up's rows show it as they make it, reached with , from the stand-up itself
+        board::add_task(&db, &NewTask { title: "Ship it", status: Some("doing"), ..Default::default() }, now()).unwrap();
+        keys(&mut s, &db, &["q", "s", ","]);
+        let lines = sized(&mut s, &b, now(), 80, 24);
+        assert!(has(&lines, "▶ Sections") && has(&lines, "Your stand-up now:") && has(&lines, "**Yesterday**"), "{}", lines.join("\n"));
         if std::env::var_os("SHOW_SCREEN").is_some() {
             println!("{}", lines.join("\n"));
+            println!("{}", sized(&mut s, &b, now(), 120, 40).join("\n"));
         }
-        assert!(has(&lines, "⬆ 99.0.0 is out: press U to install it") && has(&lines, "⬆ 99.0.0 is out: , then U"));
-        assert!(has(&lines, "▶ github") && has(&lines, "false  (default)") && has(&lines, "definition_of_done"));
     }
 
     #[test]
@@ -1694,7 +2456,11 @@ mod tests {
             tick(&mut s, &db, Instant::now(), now());
         }
         assert!(s.standup.is_some() && s.standup_wait.is_none());
-        assert!(has(&screen(&mut s, &board_now(&db), now()), "Ship it"));
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "- Ship it"));
+        // shown as it will be pasted, and y copies exactly that
+        keys(&mut s, &db, &["y"]);
+        assert!(s.copy.take().unwrap().starts_with("**Yesterday**\n- ") && s.standup.is_some());
+        assert_eq!(["", "M", "Ma", "Man", "• é"].map(base64), ["", "TQ==", "TWE=", "TWFu", "4oCiIMOp"]);
         keys(&mut s, &db, &["escape", "s", "q"]); // closing while it loads drops the answer
         assert!(!screen_open(&s) && !s.quit);
         tick(&mut s, &db, Instant::now(), now());
@@ -1735,10 +2501,10 @@ mod tests {
         let mut s = State::new();
         keys(&mut s, &db, &["?"]);
         let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
-        assert!(has(&lines, "pick a task") && has(&lines, "more") && !has(&lines, "the wheel scrolls"), "{}", lines.join("\n"));
+        assert!(has(&lines, "pick a task") && has(&lines, "more") && !has(&lines, "click a task, a key below"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["end"]);
         let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
-        assert!(has(&lines, "the wheel scrolls"), "{}", lines.join("\n"));
+        assert!(has(&lines, "click a task, a key below"), "{}", lines.join("\n"));
     }
 
     /// Every title from 0 to n-1 shows on some screenful between the top and the end.
@@ -1948,13 +2714,258 @@ then the receipt",
     }
 
     #[test]
+    fn a_project_is_picked_while_adding_searching_and_for_the_board() {
+        let db = board::open_db(":memory:").unwrap();
+        for p in ["api", "web"] {
+            board::add_project(&db, p, &format!("/tmp/{p}"), false).unwrap();
+        }
+        add_in(&db, "Loose end", "doing");
+        let mut s = State::new();
+        let look = |s: &mut State| screen(s, &board_now(&db), now());
+        // adding: tab offers the projects, the short forms are read, and what they mean shows before enter
+        keys(&mut s, &db, &["a"]);
+        type_text(&mut s, &db, "Fix login !high #bug");
+        assert!(has(&look(&mut s), "→ doing · no project · high · #bug"), "{}", look(&mut s).join("\n"));
+        keys(&mut s, &db, &["tab"]);
+        assert!(has(&look(&mut s), "▶ @api") && has(&look(&mut s), "  @web"), "{}", look(&mut s).join("\n"));
+        if std::env::var_os("SHOW_SCREEN").is_some() {
+            println!("{}", look(&mut s).join("\n"));
+        }
+        keys(&mut s, &db, &["down", "return"]);
+        assert_eq!(s.prompt.as_ref().unwrap().value, "Fix login !high #bug @web ");
+        keys(&mut s, &db, &["return"]);
+        let t = board::get_task(&db, 2).unwrap();
+        assert_eq!((t.title.as_str(), t.project.as_deref(), t.priority, t.tags), ("Fix login", Some("web"), 1, vec!["bug".to_string()]));
+        assert!(s.msg.contains("added to web"), "{}", s.msg);
+        // a title ending in a mark is just a title
+        keys(&mut s, &db, &["a"]);
+        type_text(&mut s, &db, "Ship it !");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(board::get_task(&db, 3).unwrap().title, "Ship it !");
+        // searching narrows by project and tag as it is typed
+        let count = |s: &State| shown(&board_now(&db), s, now()).iter().flatten().count();
+        keys(&mut s, &db, &["/", "@", "w"]);
+        assert_eq!(count(&s), 1);
+        keys(&mut s, &db, &["return", "#", "b", "u", "g", "return"]);
+        assert_eq!((s.filter.as_str(), count(&s)), ("@web #bug", 1));
+        assert!(has(&look(&mut s), "/ @web #bug"));
+        keys(&mut s, &db, &["escape"]);
+        // the board: a list of projects, and tasks with none
+        keys(&mut s, &db, &["P"]);
+        assert!(has(&look(&mut s), "▶ all projects") && has(&look(&mut s), "1 open"), "{}", look(&mut s).join("\n"));
+        keys(&mut s, &db, &["down", "down", "return"]);
+        assert_eq!((s.project.as_deref(), count(&s)), (Some("web"), 1));
+        assert!(has(&look(&mut s), "@web"));
+        // a task added for another project shows, whatever the filter was
+        keys(&mut s, &db, &["a"]);
+        type_text(&mut s, &db, "Route @api");
+        keys(&mut s, &db, &["return", "return"]); // the first enter goes nowhere: the name is complete
+        assert_eq!((board::get_task(&db, 4).unwrap().project.as_deref(), s.project.as_deref()), (Some("api"), None));
+        keys(&mut s, &db, &["escape", "P", "n", "o", " ", "return"]);
+        assert_eq!((s.project.as_deref(), count(&s)), (Some("none"), 2));
+    }
+
+    #[test]
+    fn the_palette_finds_every_command_by_name() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Card", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &[":"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "▶ add a task") && has(&lines, "↓ 26 more"), "{}", lines.join("\n"));
+        type_text(&mut s, &db, "done");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "done", "{}", s.msg);
+        keys(&mut s, &db, &["u", ":"]);
+        type_text(&mut s, &db, "sprint");
+        keys(&mut s, &db, &["down", "return"]); // sprint progress starts with it, set the sprint only holds it
+        assert!(s.prompt.as_ref().is_some_and(|p| p.label == "Sprint"), "{}", s.msg);
+        keys(&mut s, &db, &["escape", ":", "z", "z", "return"]);
+        assert!(s.err && s.msg.contains("no command matches"), "{}", s.msg);
+        // each one does something: a message, a prompt, a screen, a filter, or it quits
+        for (run, _, what) in COMMANDS {
+            let db = board::open_db(":memory:").unwrap();
+            add_in(&db, "Card", "doing");
+            board::add_sprint(&db, "Now", None, None, None, None, now()).unwrap();
+            let mut s = State::new();
+            keys(&mut s, &db, &[":"]);
+            type_text(&mut s, &db, what);
+            keys(&mut s, &db, &["return"]);
+            assert!(!s.err, "{what}: {}", s.msg);
+            assert!(!s.msg.is_empty() || s.prompt.is_some() || screen_open(&s) || s.list || s.quit || run == "escape", "{what}");
+        }
+    }
+
+    #[test]
+    fn a_click_does_what_the_key_does() {
+        let db = board::open_db(":memory:").unwrap();
+        for p in ["api", "web"] {
+            board::add_project(&db, p, &format!("/tmp/{p}"), false).unwrap();
+        }
+        add_in(&db, "Card", "doing");
+        let mut s = State::new();
+        // draws, then clicks the middle of the last text like this on the screen
+        let tap = |s: &mut State, text: &str| {
+            let lines = sized(s, &board_now(&db), now(), 160, 50);
+            let (y, x) = lines
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(y, l)| Some((y, l[..l.find(text)?].chars().count())))
+                .unwrap_or_else(|| panic!("no {text}\n{}", lines.join("\n")));
+            click(s, (x + text.chars().count() / 2) as u16, y as u16, &db, now());
+            assert!(!s.err, "{text}: {}", s.msg);
+        };
+        let c = crate::config::get;
+        tap(&mut s, "P all projects");
+        tap(&mut s, "web  ");
+        assert_eq!(s.project.as_deref(), Some("web"));
+        tap(&mut s, "@web");
+        tap(&mut s, "all projects");
+        assert_eq!(s.project, None);
+        tap(&mut s, "a add");
+        tap(&mut s, "❯"); // the text itself: nothing to pick
+        keys(&mut s, &db, &["X", "tab"]);
+        tap(&mut s, "@api");
+        assert_eq!(s.prompt.as_ref().unwrap().value, "X @api ");
+        keys(&mut s, &db, &["escape"]);
+        // under a screen the board takes no clicks
+        tap(&mut s, ", settings");
+        assert!(s.settings.is_some());
+        let sel = s.sel;
+        click(&mut s, 2, 5, &db, now());
+        assert_eq!((s.sel, s.settings.is_some()), (sel, true));
+        tap(&mut s, "○ slack");
+        assert_eq!(c().standup_style, "slack");
+        tap(&mut s, "☐ids");
+        assert!(c().standup_include.contains(&"ids"));
+        tap(&mut s, "Focus length");
+        tap(&mut s, " ›");
+        assert_eq!(c().focus_minutes, 30);
+        tap(&mut s, "Sections");
+        tap(&mut s, "Sections"); // picked already: opens it
+        tap(&mut s, "☑ today");
+        tap(&mut s, "☑ today");
+        assert_eq!(c().standup_sections.len(), 2);
+        keys(&mut s, &db, &["escape", "escape"]);
+        tap(&mut s, "> move");
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "review");
+    }
+
+    #[test]
+    fn the_footer_drops_whole_keys_and_keeps_the_way_to_the_rest() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        let foot = |s: &mut State, w: u16| sized(s, &board_now(&db), now(), w, 30).pop().unwrap().trim().to_string();
+        assert!(foot(&mut s, 200).contains("S sprint") && foot(&mut s, 200).ends_with("q quit"));
+        for w in 20..200 {
+            let line = foot(&mut s, w);
+            assert!(line.starts_with("? help") && line.contains(": commands"), "{w}: {line}");
+            let last = line.split_whitespace().last().unwrap();
+            let whole = ["help", "commands", "add", "search", "quit", "open", "done", "project", "move", "block", "undo", "stand-up", "settings"];
+            assert!(whole.contains(&last), "{w}: {line}");
+        }
+    }
+
+    #[test]
+    fn every_field_is_edited_from_the_task_page() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Card", "doing");
+        add_in(&db, "Set up login", "todo");
+        add_in(&db, "Epic", "todo");
+        board::add_sprint(&db, "Payments", None, None, None, None, now()).unwrap();
+        let mut s = State::new();
+        let get = || board::get_task(&db, 1).unwrap();
+        let edit = |s: &mut State, field: &str, ks: &[&str]| {
+            keys(s, &db, &["e"]);
+            type_text(s, &db, field);
+            keys(s, &db, &["return"]);
+            assert!(s.prompt.as_ref().is_some_and(|p| !matches!(p.action, Action::Field(_))), "{field}: {}", s.msg);
+            keys(s, &db, ks);
+            assert!(!s.err, "{field}: {}", s.msg);
+        };
+        keys(&mut s, &db, &["return", "return"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "Edit #1") && has(&lines, "▶ title") && has(&lines, "priority     normal"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["escape"]);
+        edit(&mut s, "sprint", &["up", "return"]);
+        assert_eq!(get().sprint.as_deref(), Some("Payments"));
+        edit(&mut s, "repeats", &["w", "e", "e", "k", "l", "y", "return"]);
+        assert_eq!(get().recur.as_deref(), Some("weekly"));
+        // a space is part of the title looked for; tab switches it on
+        edit(&mut s, "waits", &["s", "e", "t", " ", "u", "p", "tab", "return"]);
+        assert_eq!(get().blocked_by, [2]);
+        edit(&mut s, "parent", &["e", "p", "i", "return"]);
+        assert_eq!(get().parent_id, Some(3));
+        edit(&mut s, "priority", &["up", "return"]);
+        assert_eq!(get().priority, 1);
+        edit(&mut s, "status", &["r", "e", "v", "return"]);
+        assert_eq!(get().status, "review");
+        assert!(s.task_page.is_some() && s.prompt.is_none());
+        // criteria: add two in a row, reword one, remove one, and undo brings it back, met as it was
+        keys(&mut s, &db, &["c"]);
+        for text in ["Tested, twice", "Documented"] {
+            type_text(&mut s, &db, text);
+            keys(&mut s, &db, &["return"]);
+        }
+        keys(&mut s, &db, &["down", "return", "!", "return", "escape", "1"]);
+        assert_eq!(get().criteria, [("Tested, twice".to_string(), true), ("Documented!".to_string(), false)]);
+        keys(&mut s, &db, &["c", "return", "ctrl-u", "return", "escape"]);
+        assert_eq!(get().criteria.len(), 1);
+        keys(&mut s, &db, &["q", "u"]);
+        assert_eq!(get().criteria, [("Tested, twice".to_string(), true), ("Documented!".to_string(), false)]);
+        // undo covers what it waits for too
+        keys(&mut s, &db, &["return"]);
+        edit(&mut s, "waits", &[" ", "return"]);
+        assert!(get().blocked_by.is_empty());
+        keys(&mut s, &db, &["q", "u"]);
+        assert_eq!(get().blocked_by, [2]);
+    }
+
+    #[test]
+    fn task_prompts_offer_what_there_is() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_project(&db, "web", "/tmp/web", false).unwrap();
+        board::add_task(&db, &NewTask { title: "Other", status: Some("todo"), tags: Some("ui"), ..Default::default() }, now()).unwrap();
+        board::add_task(&db, &NewTask { title: "Card", status: Some("doing"), tags: Some("bug"), due: Some("2027-03-01"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        let get = || board::get_task(&db, 2).unwrap();
+        // tags: on ones first, space switches, a new one is typed
+        keys(&mut s, &db, &["g", "down", " ", "n", "e", "w", " ", "return"]);
+        assert_eq!(get().tags, ["bug", "new", "ui"]);
+        keys(&mut s, &db, &["g", " ", "b", "u", "g", " ", "return"]); // ui, on two tasks, comes first
+        assert_eq!(get().tags, ["new"]);
+        // project: picked, then cleared
+        keys(&mut s, &db, &["o", "up", "return"]);
+        assert_eq!(get().project.as_deref(), Some("web"));
+        keys(&mut s, &db, &["o", "down", "return"]);
+        assert_eq!(get().project, None);
+        // due: enter alone keeps it, a typed date shows what it means
+        let due = get().due_at;
+        keys(&mut s, &db, &["t", "return"]);
+        assert_eq!(get().due_at, due);
+        keys(&mut s, &db, &["t"]);
+        type_text(&mut s, &db, "2027-05-04");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "→ Tue 4 May"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["return", "t", "up", "n", "o", "n", "e", "return"]);
+        assert_eq!(get().due_at, None);
+        keys(&mut s, &db, &["n", "8", "return"]);
+        assert_eq!(get().points, Some(8));
+        // a small terminal still shows the text and the picked row
+        keys(&mut s, &db, &["n"]);
+        let lines = sized(&mut s, &board_now(&db), now(), 60, 14);
+        assert!(has(&lines, "❯") && has(&lines, "▶ 8"), "{}", lines.join("\n"));
+    }
+
+    #[test]
     fn a_new_task_stays_in_sight_under_filters_and_in_the_list() {
         let db = board::open_db(":memory:").unwrap();
         board::add_project(&db, "web", "/tmp/web", false).unwrap();
         add_in(&db, "Login page", "doing");
         let mut s = State::new();
         let run = |s: &mut State, ks: Vec<String>| keys(s, &db, &ks.iter().map(String::as_str).collect::<Vec<_>>());
-        keys(&mut s, &db, &["P"]); // web
+        keys(&mut s, &db, &["P", "down", "return"]); // web
         run(&mut s, [vec!["a".into()], typed("Header"), vec!["return".into()]].concat());
         assert_eq!(board::get_task(&db, 2).unwrap().project.as_deref(), Some("web"));
         keys(&mut s, &db, &["escape", "/", "L", "o", "g", "return"]);
@@ -2338,7 +3349,7 @@ then the receipt",
         let mut s = State::new();
         keys(&mut s, &db, &["left", "return"]);
         let lines = screen(&mut s, &board_now(&db), now());
-        assert!(has(&lines, "E writes one") && has(&lines, "f starts a focus") && has(&lines, "E description · f focus"), "{}", lines.join("\n"));
+        assert!(has(&lines, "E writes one") && has(&lines, "f starts a focus") && has(&lines, "e edit · c criteria · f focus"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["E"]);
         type_text(&mut s, &db, "Card first");
         keys(&mut s, &db, &["return"]);

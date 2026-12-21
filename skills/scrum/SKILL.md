@@ -19,6 +19,7 @@ The board lives in one SQLite file, managed by `huddle`. Use the huddle MCP tool
 | `list_notes` | `notes [--task id] [--project p] [--kind k] [--limit n] [--offset n] [--with-total]` | Notes, newest first |
 | `add_project` / `list_projects` | `project add <slug> [path] [--no-hook] [--replace]` / `project list` | Register a repo (path defaults to the current folder); your git commits there feed the stand-up. A slug already used for another folder needs `replace` |
 | `facts` | `facts last_workday\|today\|week` | Everything a stand-up or review needs: done, moved, doing, review, blocked, due today, overdue, decisions, your commits, pull requests opened, merged and reviewed (with `github = true`), the last report, time tracked, sprints running or `over` (ended but not closed: say it needs closing), and `warnings` when commits may be missing (say so) |
+| — | `standup` | The stand-up as text, in the user's format: the same as `formatted` in `facts last_workday` |
 | `report` | `report [today\|week\|month\|2026-11-01..2026-11-30]` | The numbers for a report, with `previous` (the same totals for the period before, and the change): done per day, streak, cycle time, hours blocked, per project, sitting still, carry-overs, time tracked |
 | `add_sprint` / `list_sprints` / `sprint` / `update_sprint` / `close_sprint` | `sprint add "<name>" [--project p] [--start d] [--end d] [--goal text]`, `sprint list [--all]`, `sprint show <id\|current>`, `sprint edit <id> [--name n] [--goal text] [--start d] [--end d]`, `sprint reopen <id>`, `sprint close <id\|current> [--into id\|current\|new]` | Time-boxed sprints with a goal; `sprint` gives progress, scope `planned` and `added`, `capacity` from past sprints and a burndown; closing with `into` moves unfinished work on (`new` starts the next sprint) |
 | `start_timer` / `stop_timer` | `start <id>` / `stop` | Track time on a task; one timer runs at a time, and counts at most `timer_cap_hours` (8) at a stretch |
@@ -61,21 +62,11 @@ Use the matching one when the user asks for it. Anything the user adds after the
 
 ### Stand-up ("scrum", "standup", "daily update")
 
-1. Get `facts` for `last_workday`, then for `today`.
-2. Reply with exactly one code block and nothing else, ready to paste into Teams or Slack:
+1. Get `facts` for `last_workday`. Its `formatted` is the whole stand-up (what was done, today, blockers), already written in the user's own format: their headings, order and style.
+2. Reply with exactly one code block holding `formatted`, word for word, and nothing else, ready to paste. Don't rewrite, reorder or shorten it. If the user asked for something more in it, add that as a line in the section it belongs to, written like the others.
+3. If `facts` has `warnings`, add one line under the block saying what may be missing.
 
-   ```
-   **Yesterday**
-   - …
-   **Today**
-   - …
-   **Blockers**
-   - … (or "None")
-   ```
-
-   - **Yesterday:** done tasks, commits, pull requests (opened, merged, reviewed) and status moves from `last_workday`, merged into plain sentences (no hashes, no ids, no duplicates).
-   - **Today:** what's in doing, due today and overdue.
-   - **Blockers:** blocked tasks with their reasons.
+If the user wants other headings, another order, Slack or Teams formatting, ids, projects or time in it, change the format rather than the text: `huddle config set standup_sections "yesterday: Done, today: Doing, blockers: Stuck"`, `standup_style` (`markdown`, `slack`, `teams`, `plain`), `standup_include` (any of `ids`, `projects`, `time`, `commits`, `pull_requests`; the last two are summed up when left out), `standup_empty`, `standup_intro`. The board's settings screen (`,`) shows a preview. The MCP server reads a change when it next starts, so after changing one print the new stand-up with `huddle standup`.
 
 ### Plan today
 

@@ -1,6 +1,6 @@
 # Functional requirements
 
-huddle meets 59 of the functional requirements below in full; 7 more are planned for 1.1, from the [terminal board UX review](../reviews/2026-12-tui-ux-review.md). Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets all 66 of the functional requirements below in full; the last 7 came with 1.1, from the [terminal board UX review](../reviews/2026-12-tui-ux-review.md). Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
@@ -12,12 +12,12 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Notes](#notes) | 3 | 0 | 0 |
 | [Sprints](#sprints) | 5 | 0 | 0 |
 | [Time](#time) | 4 | 0 | 0 |
-| [Facts and reports](#facts-and-reports) | 3 | 0 | 1 |
+| [Facts and reports](#facts-and-reports) | 4 | 0 | 0 |
 | [MCP server](#mcp-server) | 5 | 0 | 0 |
 | [CLI](#cli) | 6 | 0 | 0 |
-| [Terminal board](#terminal-board) | 9 | 0 | 6 |
+| [Terminal board](#terminal-board) | 15 | 0 | 0 |
 | [Hooks](#hooks) | 2 | 0 | 0 |
-| **Total** | **59** | **0** | **7** |
+| **Total** | **66** | **0** | **0** |
 
 ## Tasks
 
@@ -90,7 +90,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-FACT-1 | Return facts for `last_workday` (the latest day in 14 with board activity or commits), `today` or `week`: done, added, moved, doing, review, blocked, due today, overdue, todo count, the inbox, decisions, commits, pull requests opened, merged and reviewed (from `huddle sync`), last report, time, and sprints running or over. Every open task counts; the window is local ISO with offset | Done | `board.rs:1337` |
 | FR-FACT-2 | Return a report for `today` or `week`: done per day for 14 days, totals, workday streak (weekdays only, no cap), cycle time (median and average, for tasks seen in doing), hours blocked, per-project counts, the 8 tasks sitting still longest, carry-overs, time and sprints | Done | `board.rs:1191` |
 | FR-FACT-3 | Report on today, the last 7 days (`week`), the last 30 (`month`) or a range of whole days (`2026-11-01..2026-11-30`), and compare with the period before of the same length (`previous`: done, added and minutes tracked, with the change) | Done | `board.rs` `report` |
-| FR-FACT-4 | Let the user set the stand-up's format once, in settings or the config file: the section headings (default Yesterday, Today, Blockers), their order and which appear; the style (Markdown, Slack, Teams or plain text); what a line may include (task ids, project names, time spent, commits and pull requests listed or summed up); the text for an empty section (default "None"); and an optional first line. The board, `huddle standup` and Claude all write the stand-up in this format, and the settings screen shows a live preview from your own board | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
+| FR-FACT-4 | Let the user set the stand-up's format once, in settings or the config file: the section headings (default Yesterday, Today, Blockers), their order and which appear; the style (Markdown, Slack, Teams or plain text); what a line may include (task ids, project names, time spent, commits and pull requests listed or summed up); the text for an empty section (default "None"); and an optional first line. The board, `huddle standup` and Claude all write the stand-up in this format, and the settings screen shows a live preview from your own board | Done | `board.rs` `standup_lines`, `config.rs` `sections` |
 
 ## MCP server
 
@@ -119,19 +119,19 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-TUI-1 | Show one column per status with a card per task (priority, id, title, due date coloured by urgency, blocker, points, subtasks, time, repeat, project, tags); done shows today's, or the last 7 days (`D`). Priority shows as a letter (U, H) and overdue dates as "!", so neither needs colour | Done | `ui.rs:360` |
 | FR-TUI-2 | Edit from the keyboard: move, done, block and unblock, add, title, description, project, due, points, tags, priority, delete with confirmation, priority up (`p`, `+`) and down (`-`), one-step undo that puts back only the fields it changed. `a` adds to the column it was pressed in; only `y` deletes, and `n`, `esc` or `enter` keep the task; an answer that fails (a date huddle can't read) keeps the prompt open with what was typed | Done | `tui.rs:621` |
-| FR-TUI-3 | Filter by text as you type and by project; switch to a single list view | Done | `tui.rs:140` |
+| FR-TUI-3 | Search as you type by text and by `@project`, `#tag`, `!priority` and `due:date` (due by then); show one project, or tasks with none, picked from a list (`P`); switch to a single list view | Done | `pick.rs` `query`, `tui.rs` `shown` |
 | FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24; a panel that can't fit everything says how much more there is ("↓ 3 more") | Done | `ui.rs:479` |
 | FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:440`, `ui.rs:603` |
 | FR-TUI-6 | Run a focus timer (25 minutes, or `focus_minutes` in the config file) on the selected task that records its time. The header shows any running timer, wherever it was started; focus ends when its timer is stopped or replaced elsewhere; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
 | FR-TUI-7 | Reload the board every 2 seconds so changes made by Claude appear; a reload that fails keeps the last board on screen and says why | Done | `tui.rs:437` |
 | FR-TUI-8 | Open a full task page on `enter` (description, subtasks, tracked time, notes, history), where `E` writes the description and `f` focuses; fold columns on screens under 90 columns, and drop the list's project and due columns under about 80 so titles stay readable; edit prompts at a cursor that steps by whole characters, accents and emoji sequences included (←/→, Home/End, Delete, ctrl-w, ctrl-u); paste safely (a pasted newline never submits; descriptions keep line breaks); click to pick and scroll with the wheel. **Note:** the legacy Windows console has no bracketed paste, so there a paste arrives as typed keys | Done | `tui.rs:185`, `tui.rs:464`, `ui.rs:305` |
-| FR-TUI-9 | A settings screen (`,`) lists every config setting with its value and whether it is the default: `enter` turns a choice (GitHub, update check, theme, colours, MCP tools, intro) to the next value, or opens a prompt for the rest, and saves it to the config file as `config set` does; it also shows the version, with `U` to install a newer one and `c` to check now | Done | `tui.rs` `settings_key`, `ui.rs` `settings` |
-| FR-TUI-10 | Give every setting an editor that fits its type, so nothing needs typing that could be picked: on/off switches; every choice shown with the current one marked; steppers for numbers and times with their range shown (`←` `→`, shift for bigger steps); seven day toggles for the work week; a list editor (add, edit, remove, reorder) for the Definition of Done; a checked path for the board file. Rows use plain names in groups, the selected row shows a one-line description and its full value, `r` resets it to the default, and long values are cut in the middle, not wrapped | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
-| FR-TUI-11 | Show the stand-up on `s` exactly as it will be pasted, in the user's format (FR-FACT-4), and copy it with `y` (OSC 52, so it works over SSH) | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
-| FR-TUI-12 | Paint a darker background by default, near-black like the README art and the website, with panels and the selected card lifted a step above it; offer `background = terminal` to keep the terminal's own background. Every text colour keeps 4.5:1 contrast (NFR-A11Y-4) | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
-| FR-TUI-13 | Pick, don't type, in task prompts: project and tags from a list filtered as you type (new ones still allowed); due dates from quick choices (today, tomorrow, Friday, next week, none) with the parsed date shown as you type; and quick syntax when adding a task (`Fix login !high @web due:fri #bug`), with what was understood shown before `enter` | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
-| FR-TUI-14 | Edit every task field from the task page, each with a fitting picker: sprint, repeat rule, dependencies, parent, and acceptance criteria (add, edit, remove, not only tick) | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
-| FR-TUI-15 | Make every action findable and clickable: a command palette on `:` that finds any action by name and shows its key; a footer that drops the least-used keys first on a narrow terminal instead of cutting a word; and clickable footer actions, settings rows, switches and choices | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
+| FR-TUI-9 | A settings screen (`,`) lists every config setting with its value and whether it is the default: each with an editor that fits it (FR-TUI-10), saved to the config file as `config set` does; it also shows the version, with `U` to install a newer one and `c` to check now | Done | `tui.rs` `settings_key`, `ui.rs` `settings` |
+| FR-TUI-10 | Give every setting an editor that fits its type, so nothing needs typing that could be picked: on/off switches; every choice shown with the current one marked; steppers for numbers and times with their range shown (`←` `→`, shift for bigger steps); seven day toggles for the work week; a list editor (add, edit, remove, reorder) for the Definition of Done; a checked path for the board file. Rows use plain names in groups, the selected row shows a one-line description and its full value, `r` resets it to the default, and long values are cut in the middle, not wrapped | Done | `config.rs` `SPECS`, `tui.rs` `settings_key`, `ui.rs` `settings` |
+| FR-TUI-11 | Show the stand-up on `s` exactly as it will be pasted, in the user's format (FR-FACT-4), and copy it with `y` (OSC 52, so it works over SSH); `,` there opens its format. Warnings and the last report show under a line, and aren't copied | Done | `tui.rs` `screen_key`, `ui.rs` `standup` |
+| FR-TUI-12 | Paint a darker background by default, near-black (`#0B0B10`) like the README art and the website, with panels and the selected card each lifted a step above it; `background = "terminal"` keeps the terminal's own background. Every text colour keeps 4.5:1 contrast on the background and on panels (NFR-A11Y-4) | Done | `ui.rs` `ground`, `BASE`, `PANEL` |
+| FR-TUI-13 | Pick, don't type, in task prompts: project and tags from a list filtered as you type (new tags still allowed); due dates from quick choices (today, tomorrow, Friday, next week, none) with the date a typed one means; and quick syntax when adding a task (`Fix login !high @web due:fri #bug`), where `tab` lists the projects and what was understood shows before `enter`. A word that isn't a known project, priority or date stays in the title, and the prompt says so | Done | `pick.rs`, `tui.rs` `Prompt::choose` |
+| FR-TUI-14 | Edit every task field from the task page: `e` lists the fields with what each holds, and opens the editor that fits: a list for status, priority, project, tags, due, points, sprint, repeat rule, dependencies and parent, a line of text otherwise. `c` goes straight to the acceptance criteria: add, reword, remove (`1`-`9` still tick them). `u` undoes any of these | Done | `tui.rs` `edit_task`, `edit_field` |
+| FR-TUI-15 | Make every action findable and clickable: a command palette on `:` that finds any action by name and shows its key; a footer that drops the least-used keys first on a narrow terminal instead of cutting a word; and clickable footer actions, project filter, settings rows, switches, choices, and rows of a pick list | Done | `tui.rs` `COMMANDS`, `click`, `ui.rs` `footer` |
 
 ### Terminal board keys
 
@@ -139,17 +139,21 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | ← → ↑ ↓, h j k l | pick a task | `<` `>` | move back or forward along backlog → done |
 | `d` | done | `b` | block (asks the reason) or unblock |
-| `a` | add to this column | `e` / `E` | edit title / description |
+| `a` | add to this column; `tab` picks the project | `e` / `E` | edit title / description |
 | `o` | set project | `t` | set due date |
 | `p` / `+`, `-` | raise, lower priority | `n` / `g` | story points / tags |
 | `x` | delete (asks) | `u` | undo the last change |
-| `/` | search as you type | `P` | cycle one project at a time |
+| `/` | search as you type, with `@project`, `#tag`, `!priority`, `due:date` | `P` | pick the project shown |
 | `tab` | columns ↔ list | `esc` | clear filters |
 | `f` | focus (25 min or `focus_minutes`), or stop it | `s` / `r` / `S` | stand-up / report / sprint |
 | `D` | done: today or the last 7 days | `?` | help and recent errors |
+| `:` | find any command by name | `,` | settings |
 | `q`, ctrl-c | quit (stops a focus timer) | | |
-| `enter` | open the task page | click, wheel | pick a task, scroll |
+| `enter` | open the task page | click, wheel | pick a task, a footer key, a setting or a list row; scroll |
+| On the task page: `e` | edit any field | `E`, `c`, `1`-`9`, `f` | description, criteria, tick one, focus |
+| On the stand-up: `y` | copy it | `,` | change its format |
 | On a screen: j k, ↑ ↓, PgUp PgDn | scroll | g G, Home End | top or end; `q` or `esc` closes |
+| In a prompt: ↑ ↓, `tab` | pick from the list, finish a word | space | switch one of several on or off |
 | In a prompt: ← →, Home End | move the cursor | Delete, ctrl-w, ctrl-u | delete a character, a word, everything |
 
 ## Hooks

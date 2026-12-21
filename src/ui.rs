@@ -1,9 +1,13 @@
 // Drawing the board: a btop-style dashboard with a little motion.
-// Colours are Catppuccin Mocha (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR or the mono theme
-// turns them off. The theme and colour depth come from the config file.
+// Colours are Catppuccin Mocha on a near-black ground (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR
+// or the mono theme turns them off. The theme, background and colour depth come from the config file.
 use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
+use crate::config::{Kind, SPECS, Spec};
+use crate::pick::{self, Offer, Pick};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
-use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, State, TaskPage, listed, selected, shown};
+use crate::tui::{
+    Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, screen_open, section_rows, selected, setting_items, setting_text, shown,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -13,7 +17,6 @@ use ratatui::widgets::{
     Axis, Bar, BarChart, BarGroup, Block, BorderType, Chart, Clear, Dataset, Gauge, GraphType, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 use serde_json::Value;
-use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
@@ -21,11 +24,15 @@ use unicode_width::UnicodeWidthStr;
 
 type Rgb = (u8, u8, u8);
 const TEXT: Rgb = (205, 214, 244);
-/// a touch lighter than Mocha's overlay1 (127, 132, 156), which is 4.4:1 on the base: under the 4.5:1 text minimum (TB-4)
+/// a touch lighter than Mocha's overlay1 (127, 132, 156), so it stays readable on the selected card too (TB-4)
 const DIM: Rgb = (130, 135, 160);
 const SUBTLE: Rgb = (69, 71, 90);
-const SURFACE: Rgb = (49, 50, 68);
-const BASE: Rgb = (30, 30, 46);
+/// the selected card or row, and the track of a gauge
+const SURFACE: Rgb = (40, 40, 58);
+/// panels and overlays, a step above the background
+const PANEL: Rgb = (20, 20, 30);
+/// the background: the near-black of the README art and the website, #0B0B10
+const BASE: Rgb = (11, 11, 16);
 const RED: Rgb = (243, 139, 168);
 const PEACH: Rgb = (250, 179, 135);
 const YELLOW: Rgb = (249, 226, 175);
@@ -56,11 +63,12 @@ pub struct View<'a> {
 /// The light theme: each Mocha colour above and its Catppuccin Latte counterpart. Latte's own yellow, peach, green,
 /// teal, pink, blue, subtext0 and overlay are too light for text on its base (yellow is 2.3:1), so those are
 /// darkened, keeping their hue, until text reaches 4.5:1 on the base and 3:1 on the selection (TB-4, NFR-A11Y-4).
-const LATTE: [(Rgb, Rgb); 14] = [
+const LATTE: [(Rgb, Rgb); 15] = [
     (TEXT, (76, 79, 105)),
     (DIM, (104, 107, 128)),
     (SUBTLE, (188, 192, 204)),
     (SURFACE, (204, 208, 218)),
+    (PANEL, (246, 247, 250)),
     (BASE, (239, 241, 245)),
     (RED, (210, 15, 57)),
     (PEACH, (185, 73, 8)),
@@ -86,6 +94,8 @@ enum Depth {
 struct Look {
     theme: &'static str,
     depth: Depth,
+    /// `background = "terminal"`: the board paints no background of its own
+    bare: bool,
 }
 
 /// "auto" is truecolor when COLORTERM says so or in Windows Terminal, else 256 colours (Terminal.app and older
@@ -106,7 +116,7 @@ fn look() -> Look {
     static LOOK: OnceLock<Look> = OnceLock::new();
     *LOOK.get_or_init(|| {
         let c = crate::config::get();
-        Look { theme: c.theme, depth: depth(c.colors, |k| std::env::var_os(k)) }
+        Look { theme: c.theme, depth: depth(c.colors, |k| std::env::var_os(k)), bare: c.background == "terminal" }
     })
 }
 
@@ -205,13 +215,18 @@ fn light16(rgb: Rgb) -> Option<Color> {
         TEXT => Some(Color::Black),
         DIM | OVERLAY => Some(Color::DarkGray),
         SUBTLE | SURFACE => Some(Color::Gray),
-        BASE => Some(Color::White),
+        PANEL | BASE => Some(Color::White),
         _ => None,
     }
 }
 
 fn c(rgb: Rgb) -> Color {
     if no_color() { Color::Reset } else { paint(rgb, look()) }
+}
+
+/// The background or a panel's, unless the terminal's own is to stay.
+fn ground(rgb: Rgb) -> Style {
+    if look().bare { Style::new() } else { Style::new().bg(c(rgb)) }
 }
 
 fn fg(rgb: Rgb) -> Style {
@@ -283,8 +298,12 @@ fn prio_mark(p: i64) -> &'static str {
     ["U ", "H ", "● ", "○ "][p.clamp(0, 3) as usize]
 }
 
+fn boxed(border: Style) -> Block<'static> {
+    Block::bordered().border_type(BorderType::Rounded).border_style(border).style(ground(PANEL))
+}
+
 fn panel(title: String, color: Rgb) -> Block<'static> {
-    Block::bordered().border_type(BorderType::Rounded).border_style(fg(SUBTLE)).title_top(Span::styled(title, bold(color)))
+    boxed(fg(SUBTLE)).title_top(Span::styled(title, bold(color)))
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -316,6 +335,7 @@ pub fn next_frame(s: &State, t: Instant) -> Duration {
 
 pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     let area = f.area();
+    f.render_widget(Block::new().style(ground(BASE)), area);
     if let Some(start) = s.intro {
         if v.t.saturating_duration_since(start) < INTRO {
             return intro(f, area, v.t.saturating_duration_since(start), v.now);
@@ -330,29 +350,32 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     let roomy = area.height >= 24 && area.width >= 90;
     let [head, body, info, foot] =
         Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(if roomy { 9 } else { 0 }), Constraint::Length(1)]).areas(area);
-    let cols = shown(b, s);
+    let cols = shown(b, s, v.now);
     let sel = selected(s, &cols);
-    header(f, head, s, b, v);
     let mut hits = vec![];
+    header(f, head, s, b, v, &mut hits);
     if s.list {
         list_view(f, body, s, &cols, v, sel.as_ref().map(|t| t.id), &mut hits);
     } else {
         columns(f, body, s, &cols, v, sel.as_ref().map(|t| t.id), &mut hits);
     }
-    s.hits = hits;
     if roomy {
         let [detail, chart, projects] = Layout::horizontal([Constraint::Fill(3), Constraint::Fill(3), Constraint::Fill(2)]).areas(info);
         task_panel(f, detail, sel.as_ref(), v.now);
         chart_panel(f, chart, s.grow, b, v.now);
         project_panel(f, projects, b);
     }
-    footer(f, foot, s, v.t);
+    footer(f, foot, s, v.t, &mut hits);
+    // only what is on top can be clicked
+    if screen_open(s) || s.prompt.is_some() {
+        hits.clear();
+    }
     let sc = &mut s.scroll;
     if s.help {
         help(f, area, &s.errors, s.focus_length, sc);
     }
-    if let Some(row) = s.settings {
-        settings(f, area, row, s.update.as_deref(), sc);
+    if let Some(at) = s.settings {
+        settings(f, area, at, s.update.as_deref(), s.preview.as_ref(), sc, if s.prompt.is_none() { Some(&mut hits) } else { None });
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -371,11 +394,12 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         task_page(f, area, p, v.now, sc);
     }
     if let Some(p) = &s.prompt {
-        prompt(f, area, p, v.t);
+        prompt(f, area, p, s.project.as_deref(), v, &mut hits);
     }
+    s.hits = hits;
 }
 
-fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
+fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View, hits: &mut Vec<(Rect, Hit)>) {
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let open: Vec<&Task> = b.cols.iter().flatten().filter(|t| t.status != "done").collect();
@@ -384,9 +408,7 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let (done, doing) = (b.done_today(), b.cols[board::col("doing")].len());
     let live = if next_frame(s, v.t) == FRAME { SPIN[(v.t.saturating_duration_since(s.started).as_millis() / 80 % 10) as usize] } else { "●" };
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(fg(SUBTLE))
+    let block = boxed(fg(SUBTLE))
         .title_top(Line::from([vec![Span::raw(" ")], gradient("◆ huddle", PINK, BLUE), vec![Span::raw(" ")]].concat()))
         .title_top(Line::from(vec![Span::styled(format!(" {live} live "), fg(GREEN)), Span::styled(format!("· {} ", fmt_when(v.now)), fg(DIM))]).right_aligned());
     let mut filters = vec![];
@@ -395,17 +417,31 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
         filters.push(Span::styled(format!(" / {text} "), bold(PINK)));
     }
     if let Some(p) = &s.project {
-        filters.push(Span::styled(format!(" #{p} "), bold(TEAL)));
+        let text = if p == pick::NONE { " no project ".into() } else { format!(" @{p} ") };
+        filters.push(Span::styled(text, bold(TEAL)));
     }
     if s.list {
         filters.push(Span::styled(" list view ", bold(BLUE)));
     }
-    let block = if filters.is_empty() {
-        block
-    } else {
+    // with none on, it says there is a project filter and which key opens it
+    let idle = filters.is_empty();
+    if idle && !b.projects.is_empty() {
+        filters.push(Span::styled(" P all projects ", fg(DIM)));
+    } else if !idle {
         filters.push(Span::styled("esc clears ", fg(DIM)));
-        block.title_bottom(Line::from(filters).right_aligned())
-    };
+    }
+    let mut x = (area.right() as usize).saturating_sub(1 + filters.iter().map(Span::width).sum::<usize>());
+    for (i, sp) in filters.iter().enumerate() {
+        let key = match () {
+            _ if idle || (s.project.is_some() && i == usize::from(typing.is_some() || !s.filter.is_empty())) => "P",
+            _ if i + 1 == filters.len() => "escape",
+            _ if s.list && i + 2 == filters.len() => "tab",
+            _ => "/",
+        };
+        hits.push((Rect { x: x as u16, y: area.bottom().saturating_sub(1), width: sp.width() as u16, height: 1 }, Hit::Key(key)));
+        x += sp.width();
+    }
+    let block = if filters.is_empty() { block } else { block.title_bottom(Line::from(filters).right_aligned()) };
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -494,7 +530,7 @@ fn hidden(cols: &[Vec<Task>], col: usize, i: usize) -> bool {
 /// A folded column: its name written downwards and its count, in a strip three cells wide.
 fn folded_column(f: &mut Frame, area: Rect, i: usize, n: usize) {
     let color = COLUMN[i];
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(fg(SUBTLE));
+    let block = boxed(fg(SUBTLE));
     let mut lines: Vec<Line> = STATUSES[i].chars().map(|ch| Line::styled(ch.to_string(), fg(color))).collect();
     lines.extend([Line::raw(""), Line::styled(n.to_string(), bold(TEXT))]);
     f.render_widget(Paragraph::new(lines).centered().block(block), area);
@@ -520,7 +556,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
             continue;
         }
         let (on, color) = (i == s.col, COLUMN[i]);
-        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
+        let mut block = boxed(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
             Span::styled(" ● ", fg(color)),
             Span::styled(if i == board::col("done") && s.done_week { "done · 7 days" } else { STATUSES[i] }, if on { bold(color) } else { fg(TEXT) }),
             Span::styled(format!(" {} ", col.len()), fg(DIM)),
@@ -551,9 +587,9 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
     reason = "a card needs the task, its colour, selection, flash state and clock, and the width; a struct for one call site adds noise"
 )]
 fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now: Instant, today: i64, tomorrow: i64, w: usize) -> Paragraph<'static> {
-    let rest = if selected { SURFACE } else { BASE };
+    let rest = if selected { SURFACE } else { PANEL };
     let bg = match flash {
-        Some((id, at)) if id == t.id && progress(now, at, FLASH) < 1.0 => Some(mix(mix(color, BASE, 0.35), rest, progress(now, at, FLASH))),
+        Some((id, at)) if id == t.id && progress(now, at, FLASH) < 1.0 => Some(mix(mix(color, PANEL, 0.35), rest, progress(now, at, FLASH))),
         _ => selected.then_some(SURFACE),
     };
     let bar = Span::styled(if selected { "▌" } else { " " }, fg(color));
@@ -599,10 +635,10 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
         meta.push(Span::styled("↻ ", fg(GREEN)));
     }
     if let Some(p) = &t.project {
-        meta.push(Span::styled(format!("#{p} "), fg(TEAL)));
+        meta.push(Span::styled(format!("@{p} "), fg(TEAL)));
     }
     for tag in &t.tags {
-        meta.push(Span::styled(format!("•{tag} "), fg(PINK)));
+        meta.push(Span::styled(format!("#{tag} "), fg(PINK)));
     }
     let p = Paragraph::new(vec![first, Line::from(meta)]);
     match bg {
@@ -617,10 +653,7 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let all = listed(cols);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(bold(BLUE))
-        .title_top(Line::from(vec![Span::styled(" ≡ all tasks ", bold(BLUE)), Span::styled(format!("{} ", all.len()), fg(DIM))]));
+    let block = boxed(bold(BLUE)).title_top(Line::from(vec![Span::styled(" ≡ all tasks ", bold(BLUE)), Span::styled(format!("{} ", all.len()), fg(DIM))]));
     let inner = block.inner(area);
     let fits = inner.height.saturating_sub(1) as usize;
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
@@ -699,7 +732,7 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
         meta.push(Span::styled(format!("◷ due {}   ", fmt_when(d)), fg(if d < start_of_day(now) && t.status != "done" { RED } else { TEXT })));
     }
     if let Some(pr) = &t.project {
-        meta.push(Span::styled(format!("#{pr}"), fg(TEAL)));
+        meta.push(Span::styled(format!("@{pr}"), fg(TEAL)));
     }
     if !meta.is_empty() {
         lines.push(Line::from(meta));
@@ -734,7 +767,7 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
         more.push(Span::styled(format!("↻ {r}   "), fg(GREEN)));
     }
     if !t.tags.is_empty() {
-        more.push(Span::styled(t.tags.iter().map(|g| format!("•{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
+        more.push(Span::styled(t.tags.iter().map(|g| format!("#{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
     }
     if !more.is_empty() {
         lines.push(Line::from(more));
@@ -830,34 +863,66 @@ fn scrolling(f: &mut Frame, area: Rect, block: Block<'static>, lines: Vec<Line<'
     }
 }
 
-fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
-    let keys = [
-        ("?", "help"),
-        ("←→↑↓", "pick"),
-        ("< >", "move"),
-        ("d", "done"),
-        ("b", "block"),
-        ("a", "add"),
-        ("/", "search"),
-        ("tab", "list"),
-        ("f", "focus"),
-        ("p -", "priority"),
-        ("u", "undo"),
-        ("s", "stand-up"),
-        ("r", "report"),
-        ("S", "sprint"),
-        (",", "settings"),
-        ("q", "quit"),
-    ];
-    let mut hints: Vec<Span> = vec![];
-    if let Some(v) = &s.update {
-        hints.extend([Span::styled(format!(" ⬆ {v} "), bold(GREEN)), Span::styled("is out: , then U ", fg(DIM))]);
-    }
-    hints.extend(keys.iter().flat_map(|(k, d)| [Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]));
+/// The keys shown at the bottom, and how early each goes when there isn't room: help and the command palette, which
+/// lead to all the others, stay longest.
+const FOOT: [(&str, &str, u8); 18] = [
+    ("?", "help", 0),
+    (":", "commands", 1),
+    ("enter", "open", 5),
+    ("a", "add", 2),
+    ("/", "search", 3),
+    ("P", "project", 7),
+    ("d", "done", 6),
+    ("< >", "move", 8),
+    ("b", "block", 9),
+    ("p -", "priority", 16),
+    ("f", "focus", 13),
+    ("u", "undo", 10),
+    ("tab", "list", 14),
+    ("s", "stand-up", 11),
+    ("r", "report", 15),
+    ("S", "sprint", 17),
+    (",", "settings", 12),
+    ("q", "quit", 4),
+];
+
+fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant, hits: &mut Vec<(Rect, Hit)>) {
     let age = progress(t, s.toast, TOAST);
     let toast = if s.msg.is_empty() || age >= 1.0 { String::new() } else { format!(" {} {} ", if s.err { "✖" } else { "✔" }, s.msg) };
     let width = (toast.width() as u16).min(area.width / 2);
     let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area);
+    let mut hints: Vec<Span> = vec![];
+    if let Some(v) = &s.update {
+        hints.extend([Span::styled(format!(" ⬆ {v} "), bold(GREEN)), Span::styled("is out: , then U ", fg(DIM))]);
+    }
+    let mut room = (left.width as usize).saturating_sub(hints.iter().map(Span::width).sum());
+    let mut keys = FOOT.to_vec();
+    keys.sort_by_key(|k| k.2);
+    let fits = keys.iter().take_while(|(k, d, _)| {
+        let w = k.width() + d.width() + 3;
+        let ok = w <= room;
+        room = room.saturating_sub(w);
+        ok
+    });
+    let last = fits.count() as u8; // the ranks count up from 0
+    let mut x = left.x + hints.iter().map(Span::width).sum::<usize>() as u16;
+    for (k, d, _) in FOOT.iter().filter(|k| k.2 < last) {
+        // two keys share a word: the first is its left half, the word goes with the more usual one
+        let (first, second) = match *k {
+            "< >" => ("<", ">"),
+            "p -" => ("p", "-"),
+            "enter" => ("return", "return"),
+            k => (k, k),
+        };
+        let (key, word) = (k.width() as u16, d.width() as u16);
+        hits.push((Rect { x, width: key + word + 3, ..left }, Hit::Key(if first == "p" { first } else { second })));
+        if first != second {
+            hits.push((Rect { x, width: 2, ..left }, Hit::Key(first)));
+            hits.push((Rect { x: x + 3, width: 1, ..left }, Hit::Key(second)));
+        }
+        x += key + word + 3;
+        hints.extend([Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]);
+    }
     f.render_widget(Paragraph::new(Line::from(hints)), left);
     if !toast.is_empty() {
         // slides in from the right edge, then fades out over its last second
@@ -870,12 +935,9 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
 
 fn overlay(f: &mut Frame, area: Rect, title: &str, hint: &str, color: Rgb) -> (Rect, Block<'static>) {
     f.render_widget(Clear, area);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(bold(color))
+    let block = boxed(bold(color))
         .title_top(Span::styled(format!(" {title} "), bold(color)))
         .title_bottom(Line::from(Span::styled(format!(" {hint} "), fg(DIM))).right_aligned())
-        .style(Style::new().bg(c(BASE)))
         .padding(Padding::new(2, 2, 1, 0));
     (area, block)
 }
@@ -915,13 +977,65 @@ fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec
     (lines.into_iter().map(Line::from).collect(), upto)
 }
 
-fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
-    let ease = 1.0 - (1.0 - progress(t, p.opened, POP)).powi(3); // pops open from 60% width
+/// What a new task's text means so far: where it goes, and each short form understood, or not.
+fn understood(text: &str, status: &str, projects: &[String], filter: Option<&str>, now: i64) -> Vec<Line<'static>> {
+    let q = pick::quick(text, projects, now);
+    let project = q.project.as_deref().or(filter).filter(|p| *p != pick::NONE);
+    let mut parts =
+        vec![Span::styled(format!("→ {status}"), fg(DIM)), project.map_or(Span::styled("no project", fg(DIM)), |p| Span::styled(format!("@{p}"), bold(TEAL)))];
+    parts.extend(q.priority.map(|p| Span::styled(p, bold(PEACH))));
+    parts.extend(q.due.map(|d| Span::styled(format!("due {}", fmt_when(d.1)), bold(YELLOW))));
+    parts.extend(q.tags.iter().map(|t| Span::styled(format!("#{t}"), bold(BLUE))));
+    let mut line = vec![];
+    for p in parts {
+        if !line.is_empty() {
+            line.push(Span::styled(" · ", fg(DIM)));
+        }
+        line.push(p);
+    }
+    let mut out = vec![Line::from(line)];
+    out.extend(q.notes.into_iter().map(|n| Line::styled(format!("{n}, so it stays in the title"), fg(YELLOW))));
+    out
+}
+
+/// The rows a prompt offers, as many as fit in `room`, with the picked one in view.
+fn offered(p: &Prompt, now: i64, w: usize, room: usize) -> Vec<Line<'static>> {
+    let rows = p.rows(now);
+    let at = p.row.min(rows.len().saturating_sub(1));
+    let top = (at + 1).saturating_sub(room);
+    let many = p.offer.as_ref().is_some_and(Offer::many);
+    let widest = |of: fn(&Pick) -> &str| rows.iter().map(|r| of(r).width()).max().unwrap_or(0);
+    // notes give way to long names, down to a third of the row
+    let name = widest(|r| &r.label).min(w.saturating_sub(widest(|r| &r.note).min(w / 3) + 6));
+    let line = |(i, r): (usize, &Pick)| {
+        let mark = match (many, r.on) {
+            (false, _) => "",
+            (_, true) => "☑ ",
+            _ => "☐ ",
+        };
+        let label = clip(&board::printable(&r.label, false), name);
+        let label = format!("{mark}{label}{}", " ".repeat(name.saturating_sub(label.width())));
+        let note = clip(&board::printable(&r.note, false), w.saturating_sub(name + mark.width() + 4));
+        let style = if i == at { bold(PINK) } else { fg(TEXT) };
+        Line::from(vec![Span::styled(if i == at { "▶ " } else { "  " }, bold(PINK)), Span::styled(label, style), Span::styled(format!("  {note}"), fg(DIM))])
+    };
+    let mut out: Vec<Line> = rows.iter().enumerate().skip(top).take(room).map(line).collect();
+    if rows.len() > top + room {
+        out.push(Line::styled(format!("  ↓ {} more", rows.len() - top - room), fg(DIM)));
+    }
+    out
+}
+
+fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View, hits: &mut Vec<(Rect, Hit)>) {
+    let ease = 1.0 - (1.0 - progress(v.t, p.opened, POP)).powi(3); // pops open from 60% width
     let w = (72.0 * (0.6 + 0.4 * ease)) as u16;
-    let (color, hint) = match p.action {
+    let (color, hint) = match (&p.action, &p.offer) {
         _ if p.confirm => (RED, "y delete · n or esc keeps it"),
-        Action::Search => (PINK, "type to filter · enter keeps it · esc clears"),
-        Action::Description(_) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
+        (Action::Search, _) => (PINK, "tab project · enter keeps it · esc clears"),
+        (Action::Add(_), _) => (PINK, "tab project · enter add · esc cancel"),
+        (Action::Description(_), _) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
+        (_, Some(o)) if o.many() => (PINK, "type to find or add · space on or off · enter save · esc cancel"),
+        (_, Some(_)) => (PINK, "↑ ↓ or type · enter picks · esc cancel"),
         _ => (PINK, "enter save · esc cancel · ctrl-u clears"),
     };
     if p.confirm {
@@ -929,18 +1043,48 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
         let lines = vec![Line::styled("It leaves the board; huddle update <id> --restore brings it back.", fg(TEXT))];
         return f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), r);
     }
-    let blink = (t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
+    let blink = (v.t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
     let (lines, upto) = prompt_lines(p, color, blink);
     let inner_w = w.min(area.width).saturating_sub(6);
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let rows = text.line_count(inner_w);
-    let h = (rows as u16 + 5).max(6).min(area.height);
+    // under the text: what it means so far, then what there is to pick
+    let mut under = match (&p.action, &p.offer) {
+        (Action::Add(status), Some(Offer::Words { projects, .. })) => understood(&p.value, status, projects, filter, v.now),
+        _ => vec![],
+    };
+    let room = area.height.saturating_sub(12).clamp(1, 8) as usize;
+    let list = offered(p, v.now, inner_w as usize, room);
+    let count = p.rows(v.now).len();
+    let top_row = (p.row.min(count.saturating_sub(1)) + 1).saturating_sub(room);
+    if list.is_empty() && p.offer.as_ref().is_some_and(|o| matches!(o, Offer::Words { .. })) {
+        under.push(Line::styled("@project  #tag  !high  due:fri", fg(DIM)));
+    }
+    if !list.is_empty() {
+        under.truncate(1); // a name half typed isn't wrong yet
+    }
+    let above = under.len() + 1; // and the empty line that goes in first
+    under.extend(list);
+    if !under.is_empty() {
+        under.insert(0, Line::raw(""));
+    }
+    let h = (rows as u16 + under.len() as u16 + if under.is_empty() { 5 } else { 3 }).max(6).min(area.height);
     let (r, block) = overlay(f, centered(area, w, h), &p.label, hint, color);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    // the text always keeps a row, however little room there is
+    let [top, below] = Layout::vertical([Constraint::Min(1), Constraint::Length((under.len() as u16).min(inner.height.saturating_sub(1)))]).areas(inner);
     // keep the cursor's row in view when the text is taller than the box
-    let fits = h.saturating_sub(3).max(1) as usize;
     let at = Paragraph::new(upto).wrap(Wrap { trim: false }).line_count(inner_w).max(1) - 1;
-    let top = (at + 1).saturating_sub(fits);
-    f.render_widget(text.scroll((top as u16, 0)).block(block), r);
+    let skip = (at + 1).saturating_sub(top.height.max(1) as usize);
+    f.render_widget(text.scroll((skip as u16, 0)), top);
+    f.render_widget(Paragraph::new(under), below);
+    for i in top_row..count.min(top_row + room) {
+        let y = below.y + (above + i - top_row) as u16;
+        if y < below.bottom() {
+            hits.push((Rect { y, height: 1, ..below }, Hit::Offer(i)));
+        }
+    }
 }
 
 fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc: &mut Scroll) {
@@ -952,7 +1096,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("<  >", "move it back or forward"),
         ("d", "mark it done"),
         ("b", "block it, or unblock it"),
-        ("a", "add a task to this column"),
+        ("a", "add a task here: tab picks its project"),
         ("e  E", "edit the title, or the description"),
         ("o", "set the project"),
         ("n  g", "set story points, or tags"),
@@ -961,14 +1105,15 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("x", "delete it"),
         ("u", "undo the last change"),
         ("f", focus.as_str()),
-        ("/", "search titles and descriptions"),
-        ("P", "show one project at a time"),
+        ("/", "search: words, @project #tag !high due:fri"),
+        ("P", "pick the project the board shows"),
         ("tab", "switch between columns and a list"),
         ("esc", "clear search and project filter"),
         ("s", "stand-up for today"),
         ("r", "report: this week in numbers"),
         ("S", "sprint: progress and burndown"),
         (",", "settings: GitHub, updates, theme, focus and the rest"),
+        (":", "find any command by name"),
         ("?", "this help"),
         ("q   ctrl-c", "quit"),
         ("", ""),
@@ -977,13 +1122,16 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("PgUp PgDn", "scroll a page"),
         ("g G  Home End", "go to the top or the end"),
         ("q  esc", "close it"),
-        ("E  f", "on a task page: write the description, focus"),
+        ("e  E", "on a task page: edit any field, the description"),
+        ("c  1-9  f", "its criteria, tick one, focus"),
         ("", ""),
         ("in a prompt", ""),
+        ("↑ ↓", "pick from the list; typing filters it"),
+        ("tab", "finish a word, or pick a project"),
         ("← →  Home End", "move the cursor"),
         ("ctrl-w  ctrl-u", "delete a word, or everything"),
         ("", ""),
-        ("mouse", "click picks, the wheel scrolls"),
+        ("mouse", "click a task, a key below, a setting or a choice"),
     ];
     // errors first, newest on top: the toast fades in seconds, this keeps them (T-10)
     let mut lines: Vec<Line> = vec![];
@@ -1000,83 +1148,201 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
     scrolling(f, r, block, lines, sc);
 }
 
-/// The settings screen: each config key with its value and where it came from, the picked row marked, and the
-/// version with any newer release above them.
-fn settings(f: &mut Frame, area: Rect, row: usize, update: Option<&str>, sc: &mut Scroll) {
-    let c = crate::config::get();
-    let current = crate::update::CURRENT;
-    let mut lines = vec![match update {
-        Some(v) => Line::from(vec![Span::styled(format!("  huddle {current}  "), fg(TEXT)), Span::styled(format!("⬆ {v} is out: press U to install it"), bold(GREEN))]),
-        None => Line::from(vec![Span::styled(format!("  huddle {current}  "), fg(TEXT)), Span::styled("c checks GitHub for a newer release", fg(DIM))]),
-    }];
-    lines.push(Line::styled(format!("  {}", c.file.display()), fg(DIM)));
-    lines.push(Line::raw(""));
-    for (i, key) in crate::tui::SETTINGS.iter().enumerate() {
-        let picked = i == row;
-        let from = if c.set.contains(key) { "" } else { "  (default)" };
-        let mut value = crate::tui::setting_text(key);
-        if value.is_empty() {
-            value = "—".into();
-        }
-        lines.push(Line::from(vec![
-            Span::styled(if picked { " ▶ " } else { "   " }, bold(PINK)),
-            Span::styled(format!("{key:<20}"), if picked { bold(PINK) } else { fg(TEXT) }),
-            Span::styled(value, bold(if picked { YELLOW } else { BLUE })),
-            Span::styled(from, fg(DIM)),
-        ]));
+/// Cuts the middle out of a long path, so both its start and its file name show.
+fn clip_middle(s: &str, w: usize) -> String {
+    if s.width() <= w {
+        return s.into();
     }
-    let hint = "↑↓ pick · enter change · c check · U update · q closes";
-    let (r, block) = overlay(f, centered(area, 76, lines.len() as u16 + 4), "settings", hint, MAUVE);
-    scrolling(f, r, block, lines, sc);
+    let head = clip(s, w / 3);
+    let mut tail = String::new();
+    for g in s.graphemes(true).rev() {
+        if head.width() + tail.width() + g.width() > w {
+            break;
+        }
+        tail.insert_str(0, g);
+    }
+    head + &tail
 }
 
-fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value), sc: &mut Scroll) {
-    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let items = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    let item = |icon: &str, color: Rgb, text: String| Line::from(vec![Span::styled(format!("  {icon} "), fg(color)), Span::styled(text, fg(TEXT))]);
-    let mut lines = vec![Line::from(vec![Span::styled("Yesterday", bold(GREEN)), Span::styled(format!("  {}", s(&y["window"]["label"])), fg(DIM))])];
-    let before = lines.len();
-    lines.extend(items(&y["done"]).iter().map(|x| item("✔", GREEN, s(&x["title"]))));
-    lines.extend(items(&y["moved"]).iter().map(|x| item("→", BLUE, format!("{} ({} → {})", s(&x["title"]), s(&x["from"]), s(&x["to"])))));
-    lines.extend(items(&y["commits"]).iter().map(|x| item("◇", MAUVE, format!("{}: {}", s(&x["project"]), s(&x["subject"])))));
-    if lines.len() == before {
-        lines.push(item("·", DIM, "nothing recorded".into()));
-    }
+/// The one of several switches or lines the arrows are on, shown without relying on colour.
+fn cursor_style(on: bool, style: Style) -> Style {
+    if on { style.add_modifier(Modifier::REVERSED) } else { style }
+}
 
-    lines.extend([Line::raw(""), Line::styled("Today", bold(BLUE))]);
-    let before = lines.len();
-    let mut seen = HashSet::new();
-    for (key, icon, color) in [("doing", "▶", YELLOW), ("due_today", "◷", YELLOW), ("overdue", "◷", RED)] {
-        for x in items(&t[key]) {
-            if seen.insert(s(&x["id"])) {
-                let late = if key == "overdue" { " (overdue)" } else { "" };
-                lines.push(item(icon, color, format!("{}{late}", s(&x["title"]))));
+/// A setting's value as its editor: every choice with the current one marked, a switch per day, a stepper with its range.
+fn setting_value(spec: &Spec, picked: bool, at: usize, room: usize) -> Vec<Span<'static>> {
+    let v = setting_text(spec.key);
+    let strong = |on: bool| if on { bold(if picked { YELLOW } else { BLUE }) } else { fg(DIM) };
+    let choice = |all: &[(&str, bool)]| -> Vec<Span<'static>> {
+        let gap = |i| if i > 0 { "  " } else { "" };
+        all.iter().enumerate().map(|(i, (x, on))| Span::styled(format!("{}{} {x}", gap(i), if *on { "●" } else { "○" }), strong(*on))).collect()
+    };
+    let arrows = |text: String, range: String| {
+        let side = |a: &str| Span::styled(if picked { a.to_string() } else { String::new() }, fg(PINK));
+        vec![side("‹ "), Span::styled(text, strong(true)), side(" ›"), Span::styled(if picked { format!("   {range}") } else { String::new() }, fg(DIM))]
+    };
+    match spec.kind {
+        Kind::Switch => choice(&[("on", v == "true"), ("off", v != "true")]),
+        Kind::Choice(all) => choice(&all.iter().map(|x| (*x, *x == v)).collect::<Vec<_>>()),
+        Kind::Number { min, max, unit, .. } => arrows(format!("{v} {unit}"), format!("{min} to {max}")),
+        Kind::Time => arrows(v, "00:00 to 23:59".into()),
+        Kind::Many(all) => {
+            let on = setting_items(spec.key);
+            let mark = |x: &str| if on.iter().any(|o| o == x) { "☑" } else { "☐" };
+            let one = |(i, x): (usize, &&str)| [Span::styled(format!("{}{x}", mark(x)), cursor_style(picked && i == at, strong(mark(x) == "☑"))), Span::raw(" ")];
+            all.iter().enumerate().flat_map(one).collect()
+        }
+        Kind::List => {
+            let items = setting_items(spec.key);
+            let text = if items.is_empty() { "none".into() } else { format!("{}: {}", items.len(), items.join("; ")) };
+            vec![Span::styled(clip(&text, room), strong(!items.is_empty()))]
+        }
+        Kind::Sections => {
+            let shown: Vec<String> = section_rows().into_iter().filter(|r| r.2).map(|r| r.1).collect();
+            vec![Span::styled(clip(&shown.join(" · "), room), strong(true))]
+        }
+        Kind::Text if v.is_empty() => vec![Span::styled("none", fg(DIM))],
+        Kind::Text => vec![Span::styled(clip(&v, room), strong(true))],
+        Kind::Path => vec![Span::styled(clip_middle(&v, room), strong(true))],
+    }
+}
+
+/// The settings screen: the version, the settings in their groups with an editor each, and under them what the picked
+/// one is for, its full value when that was cut, and the keys that change it.
+fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, preview: Option<&(Value, Value)>, sc: &mut Scroll, hits: Option<&mut Vec<(Rect, Hit)>>) {
+    const NAME: usize = 22;
+    let conf = crate::config::get();
+    let version = Span::styled(format!("huddle {}  ", crate::update::CURRENT), fg(TEXT));
+    let news = match update {
+        Some(v) => Span::styled(format!("⬆ {v} is out: press U to install it"), bold(GREEN)),
+        None => Span::styled("c checks GitHub for a newer release", fg(DIM)),
+    };
+    let w = 78.min(area.width);
+    let room = (w as usize).saturating_sub(6 + 3 + NAME);
+    let mut lines: Vec<Line> = vec![];
+    let mut here = 0; // the line to keep in view
+    // what can be clicked: its line, where on it, how wide
+    let mut spots: Vec<(usize, usize, usize, Hit)> = vec![];
+    for (i, spec) in SPECS.iter().enumerate() {
+        if i == 0 || SPECS[i - 1].group != spec.group {
+            if i > 0 {
+                lines.push(Line::raw(""));
+            }
+            lines.push(Line::styled(spec.group, bold(MAUVE)));
+        }
+        let picked = i == at.row;
+        if picked {
+            here = lines.len();
+        }
+        let mut row =
+            vec![Span::styled(if picked { " ▶ " } else { "   " }, bold(PINK)), Span::styled(format!("{:<NAME$}", spec.name), if picked { bold(PINK) } else { fg(TEXT) })];
+        let value = setting_value(spec, picked, at.at, room);
+        spots.push((lines.len(), 0, w as usize, Hit::Setting(i)));
+        let mut x = 3 + NAME;
+        for (j, sp) in value.iter().enumerate() {
+            let part = match spec.kind {
+                Kind::Switch | Kind::Choice(_) => Some(j),
+                Kind::Many(_) if j % 2 == 0 => Some(j / 2), // a space after each
+                Kind::Number { .. } | Kind::Time if picked && (j == 0 || j == 2) => Some(j),
+                _ => None,
+            };
+            spots.extend(part.map(|p| (lines.len(), x, sp.width(), Hit::Part(i, p))));
+            x += sp.width();
+        }
+        let used: usize = value.iter().map(Span::width).sum();
+        row.extend(value);
+        if !conf.set.contains(&spec.key) && used + 9 <= room {
+            row.push(Span::styled("  default", fg(DIM)));
+        }
+        lines.push(Line::from(row));
+        if let Some(n) = at.item.filter(|_| picked) {
+            let items: Vec<String> = match spec.kind {
+                Kind::Sections => section_rows().into_iter().map(|(p, h, on)| format!("{} {p:<10} {h}", if on { "☑" } else { "☐" })).collect(),
+                _ => setting_items(spec.key).iter().enumerate().map(|(j, x)| format!("{}. {x}", j + 1)).collect(),
+            };
+            here += n + 1;
+            for (j, x) in items.iter().enumerate() {
+                let text = clip(x, (w as usize).saturating_sub(12));
+                spots.push((lines.len(), 0, w as usize, Hit::Item(j)));
+                lines.push(Line::from(vec![Span::raw("     "), Span::styled(text, cursor_style(j == n, fg(TEXT)))]));
+            }
+            if items.is_empty() {
+                lines.push(Line::styled("     nothing yet: a adds the first", fg(DIM)));
             }
         }
     }
-    if lines.len() == before {
-        lines.push(item("·", DIM, "nothing in progress or due".into()));
+    let spec = &SPECS[at.row];
+    let hint = match spec.kind {
+        Kind::List if at.item.is_some() => "a add · e edit · x remove · J K move · esc back",
+        Kind::Sections if at.item.is_some() => "space show or hide · e heading · J K move · esc back",
+        Kind::Switch | Kind::Choice(_) => "← → change · r default · q closes",
+        Kind::Number { .. } | Kind::Time => "← → change · shift: more · enter types it · r default · q closes",
+        Kind::Many(_) => "← → pick · space flips · or its number · r default · q closes",
+        Kind::List | Kind::Sections => "enter opens it · r default · q closes",
+        Kind::Text | Kind::Path => "enter types it · r default · q closes",
+    };
+    let mut about = vec![Line::styled(spec.about, fg(TEXT))];
+    if spec.kind == Kind::Path {
+        about.push(Line::styled(setting_text(spec.key), fg(DIM)));
     }
+    // the stand-up as these settings make it, in up to half of the screen
+    if let Some(p) = preview.filter(|_| spec.group == "Stand-up") {
+        about.extend([Line::raw(""), Line::styled("Your stand-up now:", bold(MAUVE))]);
+        let room = (area.height / 2).saturating_sub(5) as usize;
+        let text = standup_text(p);
+        let cut = text.len().saturating_sub(room);
+        about.extend(
+            text.into_iter()
+                .take(room)
+                .map(|l| Line::from(l.spans.iter().map(|s| Span::styled(clip(&s.content, w.saturating_sub(6) as usize), l.style)).collect::<Vec<_>>())),
+        );
+        if cut > 0 {
+            about.push(Line::styled(format!("↓ {cut} more"), fg(DIM)));
+        }
+    }
+    let foot_h = Paragraph::new(about.clone()).wrap(Wrap { trim: true }).line_count(w.saturating_sub(6)) as u16;
+    let (r, block) = overlay(f, centered(area, w, lines.len() as u16 + foot_h + 7), "settings", hint, MAUVE);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let [head, _, list, _, foot] =
+        Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(foot_h)]).areas(inner);
+    let file = clip_middle(&conf.file.to_string_lossy(), head.width as usize);
+    f.render_widget(Paragraph::new(vec![Line::from(vec![version, news]), Line::styled(file, fg(DIM))]), head);
+    let h = list.height as usize;
+    sc.top = sc.top.min(here.saturating_sub(1)).max((here + 1).saturating_sub(h)).min(lines.len().saturating_sub(h));
+    f.render_widget(Paragraph::new(lines).scroll((sc.top as u16, 0)), list);
+    if let Some(hits) = hits {
+        for (line, x, width, hit) in spots.into_iter().filter(|s| (sc.top..sc.top + h).contains(&s.0)) {
+            hits.push((Rect { x: list.x + x as u16, y: list.y + (line - sc.top) as u16, width: width as u16, height: 1 }.intersection(list), hit));
+        }
+    }
+    f.render_widget(Paragraph::new(about).wrap(Wrap { trim: true }), foot);
+}
 
-    lines.extend([Line::raw(""), Line::styled("Blockers", bold(RED))]);
-    let blocked = items(&t["blocked"]);
-    if blocked.is_empty() {
-        lines.push(item("✔", GREEN, "None".into()));
-    }
-    lines.extend(blocked.iter().map(|x| item("⊘", RED, format!("{}: {}", s(&x["title"]), s(&x["blocked_reason"])))));
+/// A stand-up's lines as they will be pasted, with the headings picked out in colour.
+fn standup_text((y, t): &(Value, Value)) -> Vec<Line<'static>> {
+    board::standup_lines(y, t).into_iter().map(|(head, l)| Line::styled(l, if head { bold(BLUE) } else { fg(TEXT) })).collect()
+}
+
+/// The stand-up, exactly as y copies it; what isn't part of it (warnings, the last report) follows under a line.
+fn standup(f: &mut Frame, area: Rect, sd: &(Value, Value), sc: &mut Scroll) {
+    let mut lines = standup_text(sd);
+    let t = &sd.1;
     // both halves come from one read of the commits, so their warnings are the same
-    let warnings: Vec<String> = items(&t["warnings"]).iter().map(s).collect();
-    if !warnings.is_empty() {
-        lines.extend([Line::raw(""), Line::styled("Note", bold(YELLOW))]);
-        lines.extend(warnings.into_iter().map(|w| item("!", YELLOW, w)));
-    }
-    if let Some(r) = t["last_report"]["text"].as_str() {
-        lines.extend([Line::raw(""), Line::styled("Last report", bold(MAUVE)), Line::styled(format!("  {r}"), fg(DIM))]);
-    }
-
+    let warnings: Vec<&str> = t["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let report = t["last_report"]["text"].as_str();
     let w = 76.min(area.width);
+    if !warnings.is_empty() || report.is_some() {
+        lines.extend([Line::raw(""), Line::styled("─".repeat(w.saturating_sub(6) as usize), fg(SUBTLE)), Line::styled("not copied", fg(DIM))]);
+    }
+    lines.extend(warnings.iter().map(|w| Line::styled(format!("! {w}"), fg(YELLOW))));
+    if let Some(r) = report {
+        lines.push(Line::styled("Last report", bold(MAUVE)));
+        lines.extend(r.lines().map(|l| Line::styled(l.to_string(), fg(DIM))));
+    }
     let rows = Paragraph::new(lines.clone()).wrap(Wrap { trim: false }).line_count(w.saturating_sub(6));
-    let (r, block) = overlay(f, centered(area, w, rows as u16 + 3), "stand-up", "j k scroll · q closes", BLUE);
+    let title = format!("stand-up · since {}", sd.0["window"]["label"].as_str().unwrap_or("yesterday"));
+    let (r, block) = overlay(f, centered(area, w, rows as u16 + 3), &title, "y copy · , format · j k scroll · q closes", BLUE);
     scrolling(f, r, block, lines, sc);
 }
 
@@ -1093,7 +1359,7 @@ fn hours_text(h: Option<f64>) -> String {
 }
 
 fn tile(f: &mut Frame, area: Rect, label: &str, value: String, sub: String, color: Rgb) {
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(fg(color));
+    let block = boxed(fg(color));
     let lines = vec![Line::styled(label.to_string(), fg(DIM)), Line::styled(value, bold(color)), Line::styled(sub, fg(DIM))];
     f.render_widget(Paragraph::new(lines).centered().block(block), area);
 }
@@ -1299,7 +1565,7 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         meta.push(Span::styled(format!("◷ due {}   ", fmt_when(d)), fg(if d < start_of_day(now) && t.status != "done" { RED } else { TEXT })));
     }
     if let Some(pr) = &t.project {
-        meta.push(Span::styled(format!("#{pr}   "), fg(TEAL)));
+        meta.push(Span::styled(format!("@{pr}   "), fg(TEAL)));
     }
     if let Some(sp) = &t.sprint {
         meta.push(Span::styled(format!("◆ {sp}   "), fg(MAUVE)));
@@ -1317,7 +1583,7 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         meta.push(Span::styled(format!("↻ {r}   "), fg(GREEN)));
     }
     if !t.tags.is_empty() {
-        meta.push(Span::styled(t.tags.iter().map(|g| format!("•{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
+        meta.push(Span::styled(t.tags.iter().map(|g| format!("#{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
     }
     if !meta.is_empty() {
         lines.push(Line::from(meta));
@@ -1391,7 +1657,11 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         f,
         area,
         &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)),
-        if t.criteria.is_empty() { "E description · f focus · j k scroll · esc closes" } else { "1-9 check · E description · f focus · j k scroll · esc closes" },
+        if t.criteria.is_empty() {
+            "e edit · c criteria · f focus · j k scroll · esc closes"
+        } else {
+            "e edit · c criteria · 1-9 check · f focus · j k scroll · esc closes"
+        },
         COLUMN[i],
     );
     scrolling(f, r, block, lines, sc);
@@ -1449,12 +1719,12 @@ mod tests {
 
     #[test]
     fn the_light_theme_swaps_every_palette_colour_for_latte() {
-        let dark = Look { theme: "dark", depth: Depth::True };
-        let light = Look { theme: "light", depth: Depth::True };
+        let dark = Look { theme: "dark", depth: Depth::True, bare: false };
+        let light = Look { theme: "light", depth: Depth::True, bare: false };
         assert_eq!(paint(MAUVE, dark), Color::Rgb(203, 166, 247));
         assert_eq!(paint(MAUVE, light), Color::Rgb(136, 57, 239)); // brand Violet, #8839EF
         assert_eq!(paint(BASE, light), Color::Rgb(239, 241, 245));
-        for c in [TEXT, DIM, SUBTLE, SURFACE, BASE, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY] {
+        for c in [TEXT, DIM, SUBTLE, SURFACE, PANEL, BASE, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY] {
             assert!(LATTE.iter().any(|(d, _)| *d == c), "{c:?} has no Latte colour");
         }
         // a Latte colour is never also a Mocha one, so a blend already in Latte isn't swapped twice
@@ -1468,9 +1738,9 @@ mod tests {
         assert_eq!(xterm256((255, 255, 255)), 231);
         assert_eq!(xterm256((255, 0, 0)), 196);
         assert_eq!(xterm256((128, 128, 128)), 244); // grey ramp: 8 + 10 × 12 = 128
-        assert_eq!(xterm256(BASE), 235); // Mocha's background is a near-black grey
+        assert_eq!([BASE, PANEL, SURFACE].map(xterm256), [232, 234, 236]); // three greys, so the steps still show
         assert_eq!(xterm256(BLUE), 111); // (135, 175, 255)
-        assert_eq!(paint(RED, Look { theme: "dark", depth: Depth::X256 }), Indexed(xterm256(RED)));
+        assert_eq!(paint(RED, Look { theme: "dark", depth: Depth::X256, bare: false }), Indexed(xterm256(RED)));
         let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(ansi16);
         assert_eq!(hues, [LightRed, LightYellow, LightYellow, LightGreen, LightCyan, LightBlue, LightMagenta, LightMagenta]);
         assert_eq!([TEXT, DIM, SURFACE, BASE].map(ansi16), [White, Gray, DarkGray, Black]);
@@ -1510,10 +1780,11 @@ mod tests {
     fn text_colours_reach_wcag_contrast_in_both_themes() {
         let text = [TEXT, DIM, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY];
         for theme in ["dark", "light"] {
-            let (base, surface) = (tone(BASE, theme), tone(SURFACE, theme));
+            let (base, panel, surface) = (tone(BASE, theme), tone(PANEL, theme), tone(SURFACE, theme));
             for c in text {
                 let fg = tone(c, theme);
                 assert!(contrast(fg, base) >= 4.5, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the base", contrast(fg, base));
+                assert!(contrast(fg, panel) >= 4.5, "{theme}: {c:?} as {fg:?} is {:.2}:1 on a panel", contrast(fg, panel));
                 assert!(contrast(fg, surface) >= 3.0, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the selection", contrast(fg, surface));
             }
             assert!(contrast(tone(TEXT, theme), surface) >= 4.5, "{theme}: text on the selection");
@@ -1526,7 +1797,7 @@ mod tests {
     #[test]
     fn the_light_theme_in_16_colours_keeps_text_readable_and_the_selection_visible() {
         use Color::*;
-        let l = Look { theme: "light", depth: Depth::X16 };
+        let l = Look { theme: "light", depth: Depth::X16, bare: false };
         // xterm's default palette, a stand-in for whatever the terminal's own is
         let xterm = |c: Color| match c {
             Black => (0, 0, 0),
@@ -1541,12 +1812,12 @@ mod tests {
         assert_ne!(paint(DIM, l), Gray);
         assert_ne!(paint(SURFACE, l), paint(BASE, l));
         assert!(reversed(l)); // and the selection is reverse video, which every palette shows
-        assert!(!reversed(Look { theme: "dark", depth: Depth::X16 }) && !reversed(Look { theme: "light", depth: Depth::True }));
+        assert!(!reversed(Look { theme: "dark", depth: Depth::X16, bare: false }) && !reversed(Look { theme: "light", depth: Depth::True, bare: false }));
         // the hues are the dark ANSI ones, which a light terminal draws dark enough to read
         let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(|c| paint(c, l));
         assert_eq!(hues, [Red, Yellow, Yellow, Green, Cyan, Blue, Magenta, Magenta]);
         // dark in 16 colours is as before
-        let dark = Look { theme: "dark", depth: Depth::X16 };
+        let dark = Look { theme: "dark", depth: Depth::X16, bare: false };
         assert_eq!([TEXT, DIM, SURFACE, BASE].map(|c| paint(c, dark)), [White, Gray, DarkGray, Black]);
     }
 }

@@ -6,6 +6,7 @@ mod config;
 mod github;
 mod hooks;
 mod mcp;
+mod pick;
 mod time;
 mod tui;
 mod ui;

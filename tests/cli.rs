@@ -93,7 +93,7 @@ fn mcp_speaks_json_rpc_over_stdio() {
     // the version agreed in initialize holds for the session: 2025-06-18 has structured content
     assert_eq!(replies[2]["result"]["structuredContent"], listed);
     assert_eq!((replies[3]["id"].is_null(), replies[3]["error"]["code"].as_i64()), (true, Some(-32600))); // no batches
-    assert!(replies[4]["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("**Blockers**"));
+    assert!(replies[4]["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("`formatted`"));
 }
 
 #[test]

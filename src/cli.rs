@@ -54,6 +54,7 @@ pub fn usage() -> String {
                                stand-up, and a post-commit hook moves this project's tasks named in commits: "#12" starts it,
                                "fixes #12" finishes it; tasks with no project never move. --replace moves a slug to a new folder)
   project list
+  standup                      your stand-up as text to paste, in your own format (standup_* in the config, or , on the board)
   facts last_workday|today|week
   report [today|week|month|a..b]  numbers for a report (done per day, streak, cycle time, time blocked, what sits
                                still, carry-overs), compared with the period before; a..b is 2026-11-01..2026-11-30
@@ -65,7 +66,8 @@ pub fn usage() -> String {
   config                       the settings in force (board file, workdays, end of day, focus length, theme, colours, intro)
                                and where each came from; `config path` prints the config file, `config init` writes a
                                commented one if there is none; `config set <key> <value>` changes one (github true,
-                               focus_minutes 50, workdays "mon, tue", definition_of_done "Tests pass; Docs updated")
+                               focus_minutes 50, workdays "mon, tue", definition_of_done "Tests pass; Docs updated",
+                               standup_sections "yesterday: Done, today: Doing, blockers")
   upgrade [check]              install the latest release from GitHub (check: only say whether there is one)
 Titles, names, note text and paths with spaces go in quotes ("Fix the login") or after -- (add --due fri -- Fix the login).
 dates: 2026-10-31, 2026-10-31T09:30, today, tomorrow 9:30, fri, next fri, eow, eom, +2h, +3d, +2w, +1mo (no time means end_of_day, 18:00)"##,
@@ -217,6 +219,7 @@ fn spec(cmd: Option<&str>, sub: Option<&str>) -> Option<Spec> {
         ("dismiss", _) => s(1, (1, 1), false, &[]),
         ("entry", _) => s(1, (1, 1), false, &["spent", "at", "discard"]),
         ("facts", _) => s(1, (1, 1), false, &[]),
+        ("standup", _) => s(1, (0, 0), false, &[]),
         ("report", _) => s(1, (0, 1), false, &[]),
         ("hook", _) => s(1, (0, 2), false, &[]),
         ("export", _) => s(1, (0, 0), false, &["format", "out"]),
@@ -463,6 +466,13 @@ pub fn run(args: &[String], db: &Connection) -> Result<Out> {
         }
         "stop" => json(board::stop_timer(db, now())?),
         "facts" => json(board::facts(db, need(arg(0), "period")?, now())?),
+        "standup" => {
+            let f = board::facts(db, "last_workday", now())?;
+            for w in f["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                eprintln!("huddle: {}", board::printable(w, false));
+            }
+            Ok(Out::Text(f["formatted"].as_str().unwrap_or("").into()))
+        }
         "report" => json(board::report(db, arg(0).unwrap_or("today"), now())?),
         "hook" => Ok(Out::Text(crate::hooks::run(db, arg(0), arg(1), now())?)),
         "export" => {

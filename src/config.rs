@@ -6,15 +6,39 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-pub const KEYS: [&str; 12] =
-    ["db", "workdays", "end_of_day", "focus_minutes", "timer_cap_hours", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github", "update_check"];
+pub const KEYS: [&str; 18] = [
+    "db",
+    "workdays",
+    "end_of_day",
+    "focus_minutes",
+    "timer_cap_hours",
+    "theme",
+    "background",
+    "colors",
+    "intro",
+    "definition_of_done",
+    "mcp_tools",
+    "github",
+    "update_check",
+    "standup_sections",
+    "standup_style",
+    "standup_include",
+    "standup_empty",
+    "standup_intro",
+];
+/// The parts of a stand-up, and the headings they have unless the user gives them others.
+pub const PARTS: [(&str, &str); 3] = [("yesterday", "Yesterday"), ("today", "Today"), ("blockers", "Blockers")];
+pub const STYLES: [&str; 4] = ["markdown", "slack", "teams", "plain"];
+pub const INCLUDE: [&str; 5] = ["ids", "projects", "time", "commits", "pull_requests"];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
-const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
+/// The theme's own background, or whatever the terminal already shows.
+pub const BACKGROUNDS: [&str; 2] = ["theme", "terminal"];
 pub const COLORS: [&str; 4] = ["auto", "truecolor", "256", "16"];
 /// The settings only the terminal board reads. A mistake in one of them doesn't stop the CLI, the MCP server or the
 /// hooks: it is a warning on stderr there, and only the board refuses to open until it is fixed.
-pub const TUI_KEYS: [&str; 4] = ["focus_minutes", "theme", "colors", "intro"];
+pub const TUI_KEYS: [&str; 5] = ["focus_minutes", "theme", "background", "colors", "intro"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -31,6 +55,7 @@ pub struct Config {
     /// the longest one stretch of a timer counts; a timer left running longer stops counting there
     pub timer_cap_hours: i64,
     pub theme: &'static str,
+    pub background: &'static str,
     pub colors: &'static str,
     pub intro: bool,
     /// lets huddle run `gh` (the only network call it makes) to read pull requests; off unless set
@@ -41,6 +66,15 @@ pub struct Config {
     pub definition_of_done: Vec<String>,
     /// "all" tools over MCP, or the "lean" set for daily work.
     pub mcp_tools: &'static str,
+    /// The stand-up's parts in order, each with its heading; one left out isn't shown.
+    pub standup_sections: Vec<(&'static str, String)>,
+    pub standup_style: &'static str,
+    /// What a stand-up's lines carry; commits and pull requests left out are summed up in one line.
+    pub standup_include: Vec<&'static str>,
+    /// What an empty part says.
+    pub standup_empty: String,
+    /// A first line above the parts, if any.
+    pub standup_intro: String,
     /// The keys the file set, for `huddle config`.
     pub set: Vec<&'static str>,
     /// Mistakes in settings only the terminal board reads (TUI_KEYS), as "line N: …"; those settings keep their defaults.
@@ -59,12 +93,18 @@ impl Default for Config {
             focus_minutes: 25,
             timer_cap_hours: 8,
             theme: "dark",
+            background: "theme",
             colors: "auto",
             intro: true,
             github: false,
             update_check: true,
             definition_of_done: vec![],
             mcp_tools: "all",
+            standup_sections: PARTS.map(|(p, h)| (p, h.to_string())).to_vec(),
+            standup_style: "markdown",
+            standup_include: vec!["commits", "pull_requests"],
+            standup_empty: "None".into(),
+            standup_intro: String::new(),
             set: vec![],
             warnings: vec![],
         }
@@ -89,49 +129,132 @@ pub fn init() -> Result<&'static Config> {
     Ok(keep(load(|k| std::env::var_os(k), cfg!(windows))?))
 }
 
-/// The settings in force. Unit tests always get the defaults, whatever is on the machine.
+/// The settings in force. Unit tests get the defaults, whatever is on the machine, and what they `set` themselves.
 pub fn get() -> &'static Config {
+    #[cfg(test)]
+    if let Some(c) = TEST.with_borrow(|t| t.as_ref().map(|(_, c)| *c)) {
+        return c;
+    }
     if let Some(c) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
         return c;
     }
     keep(if cfg!(test) { Config::default() } else { load(|k| std::env::var_os(k), cfg!(windows)).unwrap_or_default() })
 }
 
-/// The kind of value each setting takes, for the settings screen and `huddle config set`.
-pub fn kind(key: &str) -> &'static str {
-    match key {
-        "intro" | "github" | "update_check" => "bool",
-        "focus_minutes" | "timer_cap_hours" => "number",
-        "workdays" | "definition_of_done" => "list",
-        _ => "text",
-    }
+/// The kind of value a setting takes, which decides its editor on the settings screen and how a typed value is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Switch,
+    Choice(&'static [&'static str]),
+    /// a whole number: a small step, a big one, and its unit
+    Number {
+        min: i64,
+        max: i64,
+        step: i64,
+        big: i64,
+        unit: &'static str,
+    },
+    /// "HH:MM"
+    Time,
+    /// any of a fixed few, kept in this order
+    Many(&'static [&'static str]),
+    /// lines of the user's own, in their order
+    List,
+    /// the stand-up's parts: which show, in what order, under what heading
+    Sections,
+    /// one line of text, which may be empty
+    Text,
+    Path,
+}
+
+/// A setting as people see it: the settings screen's rows, in this order, under their groups.
+pub struct Spec {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    pub kind: Kind,
+}
+
+const fn spec(key: &'static str, group: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Spec {
+    Spec { key, group, name, about, kind }
+}
+
+pub const SPECS: [Spec; KEYS.len()] = [
+    spec("github", "GitHub and updates", "Pull requests", Kind::Switch, "Read your pull requests with the gh CLI, to move tasks and list them in stand-ups."),
+    spec("update_check", "GitHub and updates", "Check for updates", Kind::Switch, "Ask GitHub once a day whether a newer huddle is out. It sends nothing about you."),
+    spec("standup_sections", "Stand-up", "Sections", Kind::Sections, "The parts of your stand-up: which ones, in what order, under what headings."),
+    spec("standup_style", "Stand-up", "Written for", Kind::Choice(&STYLES), "How bold headings and bullets are written, so they paste well where you post it."),
+    spec(
+        "standup_include",
+        "Stand-up",
+        "Show",
+        Kind::Many(&INCLUDE),
+        "What the lines carry. Commits and pull requests that are off are summed up in one line instead of listed.",
+    ),
+    spec("standup_empty", "Stand-up", "Empty section says", Kind::Text, "What a section with nothing in it says."),
+    spec("standup_intro", "Stand-up", "First line", Kind::Text, "A line above the sections, such as a greeting. Empty for none."),
+    spec("theme", "Look", "Theme", Kind::Choice(&THEMES), "The board's colours: dark, light, or no colour at all."),
+    spec("background", "Look", "Background", Kind::Choice(&BACKGROUNDS), "Paint the theme's own background, or keep the one your terminal shows."),
+    spec("colors", "Look", "Colour depth", Kind::Choice(&COLORS), "How many colours to use. Auto asks the terminal."),
+    spec("intro", "Look", "Greeting", Kind::Switch, "The short hello when the board opens."),
+    spec("focus_minutes", "Time", "Focus length", Kind::Number { min: 1, max: 600, step: 5, big: 15, unit: "min" }, "How long a focus session lasts (f on a task)."),
+    spec(
+        "timer_cap_hours",
+        "Time",
+        "Longest timer",
+        Kind::Number { min: 1, max: 24, step: 1, big: 4, unit: "h" },
+        "A timer left running, overnight say, counts for at most this long.",
+    ),
+    spec("end_of_day", "Time", "End of the workday", Kind::Time, "The time a due date with no time means: fri is Friday at this time."),
+    spec("workdays", "Time", "Work week", Kind::Many(&DAYS), "The days you work. Streaks skip the others, and weekday repeats land only on these."),
+    spec("definition_of_done", "Board", "Definition of Done", Kind::List, "Criteria every new task gets. A task can't be done until each is checked."),
+    spec("mcp_tools", "Board", "Tools for Claude", Kind::Choice(&MCP_TOOLS), "All the tools, or a lean set for daily work that leaves Claude more room."),
+    spec("db", "Board", "Board file", Kind::Path, "Where the board is kept: an absolute path, or one starting with ~/."),
+];
+
+/// The kind of `key`; `set` refuses an unknown key itself, so here it is taken for text.
+fn kind(key: &str) -> Kind {
+    SPECS.iter().find(|s| s.key == key).map_or(Kind::Path, |s| s.kind)
+}
+
+/// Strings as a TOML list.
+pub fn toml_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+    format!("[{}]", items.into_iter().map(quote).collect::<Vec<_>>().join(", "))
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// What someone typed, written as TOML for `key`: "true", "25", "mon, tue" (a list; definition_of_done splits on
 /// ";", since a criterion may hold a comma), or any text, quoted. The file's own parser then checks the value.
 pub fn toml_value(key: &str, typed: &str) -> String {
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let t = typed.trim();
+    let split = |sep: &[char]| toml_list(t.split(sep).map(str::trim).filter(|x| !x.is_empty()));
     match kind(key) {
-        "bool" | "number" => t.to_lowercase(),
-        "list" => {
-            let sep: &[char] = if key == "definition_of_done" { &[';', '\n'] } else { &[',', ' '] };
-            format!("[{}]", t.split(sep).map(str::trim).filter(|x| !x.is_empty()).map(quote).collect::<Vec<_>>().join(", "))
-        }
-        _ => quote(t),
+        Kind::Switch | Kind::Number { .. } => t.to_lowercase(),
+        Kind::List => split(&[';', '\n']),
+        Kind::Sections => split(&[';', ',', '\n']),
+        Kind::Many(_) => split(&[',', ' ']),
+        Kind::Choice(_) | Kind::Time | Kind::Text | Kind::Path => quote(t),
     }
+}
+
+/// Whether a line of the file sets `key`.
+fn sets(line: &str, key: &str) -> bool {
+    line.trim_start_matches('\u{feff}').trim_start().strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='))
 }
 
 /// `text` with `key` set to `value` (written as TOML: `true`, `25`, `"dark"`, `["mon", "tue"]`): its own line is
 /// replaced, comments and the rest kept; a key the file doesn't set yet goes at the end.
 pub fn set_in_text(text: &str, key: &str, value: &str) -> String {
     let line = format!("{key} = {value}");
-    let is_key = |l: &str| l.trim_start_matches('\u{feff}').trim_start().strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='));
     let mut found = false;
     let mut out: Vec<String> = text
         .lines()
         .map(|l| {
-            if is_key(l) {
+            if sets(l, key) {
                 found = true;
                 line.clone()
             } else {
@@ -152,12 +275,42 @@ pub fn set(key: &str, value: &str) -> Result<&'static Config> {
     if !KEYS.contains(&key) {
         return err(format!("{key} isn't a setting; they are {}", KEYS.join(", ")));
     }
-    if cfg!(test) {
-        return err("unit tests never write the config file"); // get() is the defaults there, but its path is real
+    change(|text| set_in_text(text, key, value))
+}
+
+/// Puts a setting back to its default by taking its line out of the file.
+pub fn reset(key: &str) -> Result<&'static Config> {
+    change(|text| text.lines().filter(|l| !sets(l, key)).map(|l| format!("{l}\n")).collect())
+}
+
+/// Unit tests change settings in memory, each test (they run on a thread each) its own.
+#[cfg(test)]
+fn change(edit: impl FnOnce(&str) -> String) -> Result<&'static Config> {
+    let new = edit(&TEST.with_borrow(|t| t.as_ref().map_or(String::new(), |(text, _)| text.clone())));
+    let c = parse(&new, None)?;
+    if let Some(w) = c.warnings.first() {
+        return Err(Error::invalid(w.clone()));
     }
+    let c: &'static Config = Box::leak(Box::new(c));
+    TEST.set(Some((new, c)));
+    Ok(c)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST: std::cell::RefCell<Option<(String, &'static Config)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(test))]
+fn change(edit: impl FnOnce(&str) -> String) -> Result<&'static Config> {
     let file = get().file.clone();
-    let text = std::fs::read_to_string(&file).unwrap_or_else(|_| TEMPLATE.to_string());
-    let new = set_in_text(&text, key, value);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TEMPLATE.to_string(),
+        // a file that is there but can't be read isn't replaced by the template
+        Err(e) => return err(format!("can't read the config file {}: {e}", file.display())),
+    };
+    let new = edit(&text);
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let checked = parse(&new, home.as_deref().map(Path::new))?;
     if let Some(w) = checked.warnings.first() {
@@ -256,7 +409,9 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
             let v = value_of(value.trim()).map_err(at)?;
             let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
             match (key, &v) {
-                ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
+                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools" | "standup_style" | "standup_empty" | "standup_intro", Toml::Bare(w)) => {
+                    return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\"")));
+                }
                 ("intro" | "github" | "update_check", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
                     return Err(at(format!("{key} must be true or false in lower case: {key} = {}", w.to_lowercase())));
                 }
@@ -279,12 +434,26 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("timer_cap_hours", Toml::Int(h)) => return Err(at(format!("timer_cap_hours must be a whole number from 1 to 24, not {h}"))),
                 ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
                 ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
+                ("background", Toml::Str(s)) => c.background = one_of(s, &BACKGROUNDS, key).map_err(at)?,
                 ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
                 ("mcp_tools", Toml::Str(s)) => c.mcp_tools = one_of(s, &MCP_TOOLS, key).map_err(at)?,
+                ("standup_sections", Toml::List(items)) => c.standup_sections = sections(items).map_err(at)?,
+                ("standup_sections", _) => return Err(want("a list like [\"yesterday: Done\", \"today: Doing\", \"blockers\"]")),
+                ("standup_style", Toml::Str(s)) => c.standup_style = one_of(s, &STYLES, key).map_err(at)?,
+                ("standup_include", Toml::List(items)) => {
+                    let on = items.iter().map(|i| one_of(i, &INCLUDE, key)).collect::<std::result::Result<Vec<_>, _>>().map_err(at)?;
+                    c.standup_include = INCLUDE.into_iter().filter(|i| on.contains(i)).collect();
+                }
+                ("standup_include", _) => return Err(want("a list like [\"ids\", \"commits\"]")),
+                ("standup_empty" | "standup_intro", Toml::Str(s)) if s.contains('\n') => return Err(at(format!("{key} is one line"))),
+                ("standup_empty", Toml::Str(s)) => c.standup_empty = s.trim().into(),
+                ("standup_intro", Toml::Str(s)) => c.standup_intro = s.trim().into(),
                 ("intro", Toml::Bool(b)) => c.intro = *b,
                 ("github", Toml::Bool(b)) => c.github = *b,
                 ("update_check", Toml::Bool(b)) => c.update_check = *b,
-                ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
+                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools" | "standup_style" | "standup_empty" | "standup_intro", _) => {
+                    return Err(want("a quoted string"));
+                }
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
                 ("focus_minutes" | "timer_cap_hours", _) => return Err(want("a whole number")),
                 _ => return Err(want("true or false")),
@@ -402,6 +571,26 @@ fn workdays(days: &[String]) -> std::result::Result<[bool; 7], String> {
     Ok(w)
 }
 
+/// The stand-up's parts as the file writes them: a part's name, or its name and the user's own heading for it
+/// ("yesterday: Done").
+fn sections(items: &[String]) -> std::result::Result<Vec<(&'static str, String)>, String> {
+    let mut out: Vec<(&'static str, String)> = vec![];
+    for i in items {
+        let (part, heading) = i.split_once(':').map_or((i.trim(), ""), |(p, h)| (p.trim(), h.trim()));
+        let Some((name, usual)) = PARTS.iter().find(|(p, _)| p.eq_ignore_ascii_case(part)) else {
+            return Err(format!("\"{i}\" isn't a stand-up section; write yesterday, today or blockers, with your own heading after a colon: \"yesterday: Done\""));
+        };
+        if heading.contains('\n') {
+            return Err("a stand-up heading is one line".into());
+        }
+        if out.iter().any(|(p, _)| p == name) {
+            return Err(format!("standup_sections has {name} twice"));
+        }
+        out.push((name, if heading.is_empty() { usual.to_string() } else { heading.into() }));
+    }
+    if out.is_empty() { Err("standup_sections needs at least one section".into()) } else { Ok(out) }
+}
+
 /// "18:00" or "9:30" → (hour, minute).
 pub fn hh_mm(s: &str) -> Option<(u32, u32)> {
     let (h, m) = s.trim().split_once(':')?;
@@ -453,12 +642,18 @@ impl Config {
                 "focus_minutes": item(json!(self.focus_minutes), self.from("focus_minutes")),
                 "timer_cap_hours": item(json!(self.timer_cap_hours), self.from("timer_cap_hours")),
                 "theme": item(json!(self.theme), self.from("theme")),
+                "background": item(json!(self.background), self.from("background")),
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
                 "github": item(json!(self.github), self.from("github")),
                 "update_check": item(json!(self.update_check), self.from("update_check")),
                 "definition_of_done": item(json!(self.definition_of_done), self.from("definition_of_done")),
                 "mcp_tools": item(json!(self.mcp_tools), self.from("mcp_tools")),
+                "standup_sections": item(self.standup_sections.iter().map(|(p, h)| json!(format!("{p}: {h}"))).collect(), self.from("standup_sections")),
+                "standup_style": item(json!(self.standup_style), self.from("standup_style")),
+                "standup_include": item(json!(self.standup_include), self.from("standup_include")),
+                "standup_empty": item(json!(self.standup_empty), self.from("standup_empty")),
+                "standup_intro": item(json!(self.standup_intro), self.from("standup_intro")),
             }
         });
         if !self.warnings.is_empty() {
@@ -491,8 +686,12 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 # A timer left running (overnight, say) counts for at most this many hours at a stretch, from 1 to 24.
 # timer_cap_hours = 8
 
-# The board's colours: "dark" (Catppuccin Mocha), "light" (Catppuccin Latte) or "mono" (no colour, like NO_COLOR).
+# The board's colours: "dark" (Catppuccin Mocha on near-black), "light" (Catppuccin Latte) or "mono" (no colour, like NO_COLOR).
 # theme = "dark"
+
+# What the board paints behind everything: "theme" (the theme's own near-black, or near-white in the light theme) or
+# "terminal" (nothing, so your terminal's own background, transparent ones included, stays).
+# background = "theme"
 
 # Colour depth: "auto" (truecolor when COLORTERM says so or in Windows Terminal, else 256), "truecolor", "256" or "16".
 # colors = "auto"
@@ -502,6 +701,22 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 
 # A Definition of Done: acceptance criteria every new task gets. A task can't be done until each is checked.
 # definition_of_done = ["Tests pass", "Docs updated"]
+
+# Your stand-up, written the same way by the board (s), `huddle standup` and Claude. Its sections in order, each with
+# your own heading after a colon if you like, e.g. ["blockers: Stuck", "yesterday: Done", "today: Doing"]; leave one
+# out to drop it.
+# standup_sections = ["yesterday", "today", "blockers"]
+
+# How headings and bullets are written: "markdown", "slack", "teams" or "plain".
+# standup_style = "markdown"
+
+# What the lines carry: "ids", "projects", "time" (tracked), "commits" and "pull_requests". Commits and pull requests
+# you leave out are summed up in one line instead of listed.
+# standup_include = ["commits", "pull_requests"]
+
+# What a section with nothing in it says, and a first line above the sections ("" for none).
+# standup_empty = "None"
+# standup_intro = ""
 
 # The tools Claude gets over MCP: "all", or "lean" (tasks, next task, notes and facts only; sprints, timers, projects
 # and reports stay on the command line). Fewer tools leave Claude more room.
@@ -576,14 +791,14 @@ mod tests {
     #[test]
     fn every_setting_reads() {
         let c = parse(
-            "# mine\n\u{feff}db = \"~/boards/b.db\"  # a comment\nworkdays = [\"sun\", \"Monday\", 'tues',]\nend_of_day = \"17:30\"\nfocus_minutes = 50\ntheme = \"light\"\ncolors = '256'\nintro = false\n",
+            "# mine\n\u{feff}db = \"~/boards/b.db\"  # a comment\nworkdays = [\"sun\", \"Monday\", 'tues',]\nend_of_day = \"17:30\"\nfocus_minutes = 50\ntheme = \"light\"\ncolors = '256'\nintro = false\nbackground = \"terminal\"\n",
             Some(Path::new(HOME)),
         )
         .unwrap();
         assert_eq!(c.db, Some(Path::new(HOME).join("boards/b.db").to_string_lossy().into()));
         assert_eq!(c.workday_names(), ["mon", "tue", "sun"]);
         assert_eq!((c.end_of_day, c.focus_minutes, c.theme, c.colors, c.intro), ((17, 30), 50, "light", "256", false));
-        assert_eq!(c.set.len(), 7);
+        assert_eq!((c.background, c.set.len()), ("terminal", 8));
         assert_eq!(parse(TEMPLATE, None).unwrap(), Config::default()); // the template changes nothing until a line is uncommented
         let literal = if cfg!(windows) { r"D:\b\c\d.db" } else { r"/b/c\d.db" };
         assert_eq!(parse(&format!("db = '{literal}'"), None).unwrap().db.as_deref(), Some(literal)); // single quotes are literal
@@ -602,6 +817,7 @@ mod tests {
         fails("\n\nfocus_minuts = 5", "line 3: unknown setting \"focus_minuts\"");
         fails("[board]", "tables aren't used");
         fails("theme = \"blue\"", "theme must be one of dark, light, mono");
+        fails("background = \"black\"", "background must be one of theme, terminal");
         fails("theme = dark", "theme must be a quoted string: theme = \"dark\"");
         fails("intro = True", "intro must be true or false in lower case: intro = true");
         fails("focus_minutes = 1.5", "focus_minutes must be a whole number from 1 to 600, not 1.5");
@@ -687,6 +903,46 @@ mod tests {
     }
 
     #[test]
+    fn every_setting_has_a_row_whose_editor_fits_what_the_file_accepts() {
+        for key in KEYS {
+            assert_eq!(SPECS.iter().filter(|s| s.key == key).count(), 1, "{key}");
+        }
+        for s in &SPECS {
+            let ok = |v: &str| parse(&format!("{} = {v}", s.key), None).is_ok_and(|c| c.warnings.is_empty());
+            match s.kind {
+                Kind::Switch => assert!(ok("true") && ok("false")),
+                Kind::Choice(all) => assert!(all.iter().all(|c| ok(&toml_value(s.key, c))), "{}", s.key),
+                Kind::Number { min, max, .. } => {
+                    assert!(ok(&min.to_string()) && ok(&max.to_string()) && !ok(&(min - 1).to_string()) && !ok(&(max + 1).to_string()), "{}", s.key)
+                }
+                Kind::Time => assert!(ok("\"00:00\"") && ok("\"23:59\"")),
+                Kind::Many(all) => assert!(ok(&toml_list(all.iter().copied()))),
+                Kind::List => assert!(ok(&toml_list(["One; two", "say \"three\""]))),
+                Kind::Sections => assert!(ok(&toml_list(["blockers: Stuck: on", "today"]))),
+                Kind::Text => assert!(ok("\"\"")),
+                Kind::Path => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_stand_up_format_reads_and_says_what_is_wrong_with_it() {
+        let c = parse(
+            "standup_sections = [\"Blockers: Stuck\", \"today\"]\nstandup_style = \"slack\"\nstandup_include = [\"commits\", \"ids\"]\nstandup_empty = \"-\"",
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.standup_sections, [("blockers", "Stuck".to_string()), ("today", "Today".to_string())]);
+        assert_eq!((c.standup_style, c.standup_include, c.standup_empty.as_str()), ("slack", vec!["ids", "commits"], "-"));
+        let fails = |text: &str, with: &str| assert!(parse(text, None).unwrap_err().0.contains(with), "{text}");
+        fails("standup_sections = [\"Done\"]", "isn't a stand-up section");
+        fails("standup_sections = [\"today\", \"today: Doing\"]", "today twice");
+        fails("standup_sections = []", "at least one");
+        fails("standup_style = \"irc\"", "markdown, slack, teams, plain");
+        fails("standup_include = [\"hashes\"]", "must be one of ids");
+    }
+
+    #[test]
     fn view_says_where_each_value_came_from() {
         let c = parse("focus_minutes = 40", None).unwrap();
         let v = c.view(Ok(("/b.db".into(), "SCRUM_DB")));
@@ -714,6 +970,12 @@ mod tests {
         // a board-only setting gone wrong is a warning when read, and set() refuses to save on a warning
         assert!(!parse(&set_in_text(&out, "focus_minutes", &toml_value("focus_minutes", "lots")), None).unwrap().warnings.is_empty());
         assert!(parse(&set_in_text(&out, "github", &toml_value("github", "maybe")), None).is_err());
-        assert!(set("github", "true").unwrap_err().0.contains("never write"));
+        // reset takes the line out, so the default is back and the rest of the file stays
+        set("theme", "\"light\"").unwrap();
+        set("github", "true").unwrap();
+        assert_eq!((get().theme, get().github), ("light", true));
+        reset("theme").unwrap();
+        assert_eq!((get().theme, get().github, get().set.as_slice()), ("dark", true, &["github"][..]));
+        assert!(set("nope", "1").is_err());
     }
 }
