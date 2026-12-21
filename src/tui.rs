@@ -412,6 +412,14 @@ pub struct Scroll {
 pub enum Hit {
     Task(i64),
     Column(usize),
+    /// what a key does, for the footer and the header's project filter
+    Key(&'static str),
+    /// a settings row, one of the choices, switches or arrows on it, or a line of an open list
+    Setting(usize),
+    Part(usize, usize),
+    Item(usize),
+    /// a row a prompt offers
+    Offer(usize),
 }
 
 pub struct State {
@@ -1009,12 +1017,55 @@ pub fn paste(s: &mut State, text: &str) {
 
 /// A left click: selects the card or list row under it, or the column. Ignored while a prompt or screen is up.
 pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
-    if s.prompt.is_some() || screen_open(s) {
-        return;
-    }
     let spot = ratatui::layout::Position { x, y };
     // cards are recorded after their column, so the last match is the most specific
     let Some(&(_, hit)) = s.hits.iter().rev().find(|(r, _)| r.contains(spot)) else { return };
+    let settings = |row, at| Some(Settings { row, at, item: None });
+    match hit {
+        Hit::Key(k) => return press(s, k, db, now),
+        Hit::Offer(i) => {
+            let Some(p) = &mut s.prompt else { return };
+            p.row = i;
+            // a list that takes several stays open for the next one; so does text with a word finished in it
+            let stays = p.offer.as_ref().is_some_and(|o| o.many() || matches!(o, Offer::Words { .. }));
+            return press(s, if stays { "tab" } else { "return" }, db, now);
+        }
+        // the first click picks a row, the next acts on it like enter
+        Hit::Setting(row) if s.settings.is_some_and(|at| at.row == row && at.item.is_none()) => return press(s, "return", db, now),
+        Hit::Setting(row) => {
+            s.settings = settings(row, 0);
+            return;
+        }
+        Hit::Item(i) => {
+            let Some(at) = s.settings else { return };
+            s.settings = Some(Settings { item: Some(i), ..at });
+            if at.item == Some(i) {
+                press(s, if SPECS[at.row].kind == Kind::Sections { " " } else { "return" }, db, now);
+            }
+            return;
+        }
+        Hit::Part(row, i) => {
+            s.settings = settings(row, 0);
+            let k = match SPECS[row].kind {
+                Kind::Many(_) => (i + 1).to_string(),
+                Kind::Number { .. } | Kind::Time => if i == 0 { "left" } else { "right" }.into(),
+                Kind::Switch | Kind::Choice(_) => {
+                    // the choice clicked, not the next one along
+                    let v = if let Kind::Choice(all) = SPECS[row].kind { all[i] } else { ["true", "false"][i] };
+                    if setting_text(SPECS[row].key) != v
+                        && let Err(e) = save_setting(s, &SPECS[row], Some(&crate::config::toml_value(SPECS[row].key, v)))
+                    {
+                        return fail(s, e.0, now);
+                    }
+                    (s.err, s.toast) = (false, Instant::now());
+                    return;
+                }
+                _ => "return".into(),
+            };
+            return press(s, &k, db, now);
+        }
+        Hit::Task(_) | Hit::Column(_) => {}
+    }
     let Ok(b) = load(db, now, s.done_week) else { return };
     let cols = shown(&b, s, now);
     match hit {
@@ -1026,6 +1077,7 @@ pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
             s.col = c;
             s.sel = at_cursor(s, &cols).map(|t| t.id);
         }
+        _ => {}
     }
 }
 
@@ -1221,6 +1273,7 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
         return;
     }
     let k = if s.settings.is_none() { k.strip_prefix("shift-").unwrap_or(k) } else { k }; // elsewhere shift changes nothing
+    s.hits.clear(); // what was drawn may have moved: nothing to click until the next frame
     // the message is taken out, so any message this key gives, even the same text again, restarts the toast (TB-5)
     let before = std::mem::take(&mut s.msg);
     let r = if s.prompt.is_some() {
@@ -2448,10 +2501,10 @@ mod tests {
         let mut s = State::new();
         keys(&mut s, &db, &["?"]);
         let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
-        assert!(has(&lines, "pick a task") && has(&lines, "more") && !has(&lines, "the wheel scrolls"), "{}", lines.join("\n"));
+        assert!(has(&lines, "pick a task") && has(&lines, "more") && !has(&lines, "click a task, a key below"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["end"]);
         let lines = sized(&mut s, &board_now(&db), now(), 80, 24);
-        assert!(has(&lines, "the wheel scrolls"), "{}", lines.join("\n"));
+        assert!(has(&lines, "click a task, a key below"), "{}", lines.join("\n"));
     }
 
     /// Every title from 0 to n-1 shows on some screenful between the top and the end.
@@ -2733,6 +2786,7 @@ then the receipt",
         for (run, _, what) in COMMANDS {
             let db = board::open_db(":memory:").unwrap();
             add_in(&db, "Card", "doing");
+            board::add_sprint(&db, "Now", None, None, None, None, now()).unwrap();
             let mut s = State::new();
             keys(&mut s, &db, &[":"]);
             type_text(&mut s, &db, what);
@@ -2740,6 +2794,62 @@ then the receipt",
             assert!(!s.err, "{what}: {}", s.msg);
             assert!(!s.msg.is_empty() || s.prompt.is_some() || screen_open(&s) || s.list || s.quit || run == "escape", "{what}");
         }
+    }
+
+    #[test]
+    fn a_click_does_what_the_key_does() {
+        let db = board::open_db(":memory:").unwrap();
+        for p in ["api", "web"] {
+            board::add_project(&db, p, &format!("/tmp/{p}"), false).unwrap();
+        }
+        add_in(&db, "Card", "doing");
+        let mut s = State::new();
+        // draws, then clicks the middle of the last text like this on the screen
+        let tap = |s: &mut State, text: &str| {
+            let lines = sized(s, &board_now(&db), now(), 160, 50);
+            let (y, x) = lines
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(y, l)| Some((y, l[..l.find(text)?].chars().count())))
+                .unwrap_or_else(|| panic!("no {text}\n{}", lines.join("\n")));
+            click(s, (x + text.chars().count() / 2) as u16, y as u16, &db, now());
+            assert!(!s.err, "{text}: {}", s.msg);
+        };
+        let c = crate::config::get;
+        tap(&mut s, "P all projects");
+        tap(&mut s, "web  ");
+        assert_eq!(s.project.as_deref(), Some("web"));
+        tap(&mut s, "@web");
+        tap(&mut s, "all projects");
+        assert_eq!(s.project, None);
+        tap(&mut s, "a add");
+        tap(&mut s, "❯"); // the text itself: nothing to pick
+        keys(&mut s, &db, &["X", "tab"]);
+        tap(&mut s, "@api");
+        assert_eq!(s.prompt.as_ref().unwrap().value, "X @api ");
+        keys(&mut s, &db, &["escape"]);
+        // under a screen the board takes no clicks
+        tap(&mut s, ", settings");
+        assert!(s.settings.is_some());
+        let sel = s.sel;
+        click(&mut s, 2, 5, &db, now());
+        assert_eq!((s.sel, s.settings.is_some()), (sel, true));
+        tap(&mut s, "○ slack");
+        assert_eq!(c().standup_style, "slack");
+        tap(&mut s, "☐ids");
+        assert!(c().standup_include.contains(&"ids"));
+        tap(&mut s, "Focus length");
+        tap(&mut s, " ›");
+        assert_eq!(c().focus_minutes, 30);
+        tap(&mut s, "Sections");
+        tap(&mut s, "Sections"); // picked already: opens it
+        tap(&mut s, "☑ today");
+        tap(&mut s, "☑ today");
+        assert_eq!(c().standup_sections.len(), 2);
+        keys(&mut s, &db, &["escape", "escape"]);
+        tap(&mut s, "> move");
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "review");
     }
 
     #[test]

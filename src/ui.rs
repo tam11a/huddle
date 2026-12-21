@@ -5,7 +5,9 @@ use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
 use crate::config::{Kind, SPECS, Spec};
 use crate::pick::{self, Offer, Pick};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
-use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, section_rows, selected, setting_items, setting_text, shown};
+use crate::tui::{
+    Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, screen_open, section_rows, selected, setting_items, setting_text, shown,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -350,27 +352,30 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(if roomy { 9 } else { 0 }), Constraint::Length(1)]).areas(area);
     let cols = shown(b, s, v.now);
     let sel = selected(s, &cols);
-    header(f, head, s, b, v);
     let mut hits = vec![];
+    header(f, head, s, b, v, &mut hits);
     if s.list {
         list_view(f, body, s, &cols, v, sel.as_ref().map(|t| t.id), &mut hits);
     } else {
         columns(f, body, s, &cols, v, sel.as_ref().map(|t| t.id), &mut hits);
     }
-    s.hits = hits;
     if roomy {
         let [detail, chart, projects] = Layout::horizontal([Constraint::Fill(3), Constraint::Fill(3), Constraint::Fill(2)]).areas(info);
         task_panel(f, detail, sel.as_ref(), v.now);
         chart_panel(f, chart, s.grow, b, v.now);
         project_panel(f, projects, b);
     }
-    footer(f, foot, s, v.t);
+    footer(f, foot, s, v.t, &mut hits);
+    // only what is on top can be clicked
+    if screen_open(s) || s.prompt.is_some() {
+        hits.clear();
+    }
     let sc = &mut s.scroll;
     if s.help {
         help(f, area, &s.errors, s.focus_length, sc);
     }
     if let Some(at) = s.settings {
-        settings(f, area, at, s.update.as_deref(), s.preview.as_ref(), sc);
+        settings(f, area, at, s.update.as_deref(), s.preview.as_ref(), sc, if s.prompt.is_none() { Some(&mut hits) } else { None });
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -389,11 +394,12 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         task_page(f, area, p, v.now, sc);
     }
     if let Some(p) = &s.prompt {
-        prompt(f, area, p, s.project.as_deref(), v);
+        prompt(f, area, p, s.project.as_deref(), v, &mut hits);
     }
+    s.hits = hits;
 }
 
-fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
+fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View, hits: &mut Vec<(Rect, Hit)>) {
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let open: Vec<&Task> = b.cols.iter().flatten().filter(|t| t.status != "done").collect();
@@ -417,13 +423,25 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     if s.list {
         filters.push(Span::styled(" list view ", bold(BLUE)));
     }
-    let block = if filters.is_empty() {
-        // says there is a project filter, and which key opens it
-        if b.projects.is_empty() { block } else { block.title_bottom(Line::styled(" P all projects ", fg(DIM)).right_aligned()) }
-    } else {
+    // with none on, it says there is a project filter and which key opens it
+    let idle = filters.is_empty();
+    if idle && !b.projects.is_empty() {
+        filters.push(Span::styled(" P all projects ", fg(DIM)));
+    } else if !idle {
         filters.push(Span::styled("esc clears ", fg(DIM)));
-        block.title_bottom(Line::from(filters).right_aligned())
-    };
+    }
+    let mut x = (area.right() as usize).saturating_sub(1 + filters.iter().map(Span::width).sum::<usize>());
+    for (i, sp) in filters.iter().enumerate() {
+        let key = match () {
+            _ if idle || (s.project.is_some() && i == usize::from(typing.is_some() || !s.filter.is_empty())) => "P",
+            _ if i + 1 == filters.len() => "escape",
+            _ if s.list && i + 2 == filters.len() => "tab",
+            _ => "/",
+        };
+        hits.push((Rect { x: x as u16, y: area.bottom().saturating_sub(1), width: sp.width() as u16, height: 1 }, Hit::Key(key)));
+        x += sp.width();
+    }
+    let block = if filters.is_empty() { block } else { block.title_bottom(Line::from(filters).right_aligned()) };
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -868,7 +886,7 @@ const FOOT: [(&str, &str, u8); 18] = [
     ("q", "quit", 4),
 ];
 
-fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
+fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant, hits: &mut Vec<(Rect, Hit)>) {
     let age = progress(t, s.toast, TOAST);
     let toast = if s.msg.is_empty() || age >= 1.0 { String::new() } else { format!(" {} {} ", if s.err { "✖" } else { "✔" }, s.msg) };
     let width = (toast.width() as u16).min(area.width / 2);
@@ -887,7 +905,22 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
         ok
     });
     let last = fits.count() as u8; // the ranks count up from 0
+    let mut x = left.x + hints.iter().map(Span::width).sum::<usize>() as u16;
     for (k, d, _) in FOOT.iter().filter(|k| k.2 < last) {
+        // two keys share a word: the first is its left half, the word goes with the more usual one
+        let (first, second) = match *k {
+            "< >" => ("<", ">"),
+            "p -" => ("p", "-"),
+            "enter" => ("return", "return"),
+            k => (k, k),
+        };
+        let (key, word) = (k.width() as u16, d.width() as u16);
+        hits.push((Rect { x, width: key + word + 3, ..left }, Hit::Key(if first == "p" { first } else { second })));
+        if first != second {
+            hits.push((Rect { x, width: 2, ..left }, Hit::Key(first)));
+            hits.push((Rect { x: x + 3, width: 1, ..left }, Hit::Key(second)));
+        }
+        x += key + word + 3;
         hints.extend([Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]);
     }
     f.render_widget(Paragraph::new(Line::from(hints)), left);
@@ -993,7 +1026,7 @@ fn offered(p: &Prompt, now: i64, w: usize, room: usize) -> Vec<Line<'static>> {
     out
 }
 
-fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View) {
+fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View, hits: &mut Vec<(Rect, Hit)>) {
     let ease = 1.0 - (1.0 - progress(v.t, p.opened, POP)).powi(3); // pops open from 60% width
     let w = (72.0 * (0.6 + 0.4 * ease)) as u16;
     let (color, hint) = match (&p.action, &p.offer) {
@@ -1020,10 +1053,14 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View)
         (Action::Add(status), Some(Offer::Words { projects, .. })) => understood(&p.value, status, projects, filter, v.now),
         _ => vec![],
     };
-    let list = offered(p, v.now, inner_w as usize, area.height.saturating_sub(12).clamp(1, 8) as usize);
+    let room = area.height.saturating_sub(12).clamp(1, 8) as usize;
+    let list = offered(p, v.now, inner_w as usize, room);
+    let count = p.rows(v.now).len();
+    let top_row = (p.row.min(count.saturating_sub(1)) + 1).saturating_sub(room);
     if list.is_empty() && p.offer.as_ref().is_some_and(|o| matches!(o, Offer::Words { .. })) {
         under.push(Line::styled("@project  #tag  !high  due:fri", fg(DIM)));
     }
+    let above = under.len() + 1; // and the empty line that goes in first
     under.extend(list);
     if !under.is_empty() {
         under.insert(0, Line::raw(""));
@@ -1039,6 +1076,12 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View)
     let skip = (at + 1).saturating_sub(top.height.max(1) as usize);
     f.render_widget(text.scroll((skip as u16, 0)), top);
     f.render_widget(Paragraph::new(under), below);
+    for i in top_row..count.min(top_row + room) {
+        let y = below.y + (above + i - top_row) as u16;
+        if y < below.bottom() {
+            hits.push((Rect { y, height: 1, ..below }, Hit::Offer(i)));
+        }
+    }
 }
 
 fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc: &mut Scroll) {
@@ -1085,7 +1128,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("← →  Home End", "move the cursor"),
         ("ctrl-w  ctrl-u", "delete a word, or everything"),
         ("", ""),
-        ("mouse", "click picks, the wheel scrolls"),
+        ("mouse", "click a task, a key below, a setting or a choice"),
     ];
     // errors first, newest on top: the toast fades in seconds, this keeps them (T-10)
     let mut lines: Vec<Line> = vec![];
@@ -1163,7 +1206,7 @@ fn setting_value(spec: &Spec, picked: bool, at: usize, room: usize) -> Vec<Span<
 
 /// The settings screen: the version, the settings in their groups with an editor each, and under them what the picked
 /// one is for, its full value when that was cut, and the keys that change it.
-fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, preview: Option<&(Value, Value)>, sc: &mut Scroll) {
+fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, preview: Option<&(Value, Value)>, sc: &mut Scroll, hits: Option<&mut Vec<(Rect, Hit)>>) {
     const NAME: usize = 22;
     let conf = crate::config::get();
     let version = Span::styled(format!("huddle {}  ", crate::update::CURRENT), fg(TEXT));
@@ -1175,6 +1218,8 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, previ
     let room = (w as usize).saturating_sub(6 + 3 + NAME);
     let mut lines: Vec<Line> = vec![];
     let mut here = 0; // the line to keep in view
+    // what can be clicked: its line, where on it, how wide
+    let mut spots: Vec<(usize, usize, usize, Hit)> = vec![];
     for (i, spec) in SPECS.iter().enumerate() {
         if i == 0 || SPECS[i - 1].group != spec.group {
             if i > 0 {
@@ -1189,6 +1234,18 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, previ
         let mut row =
             vec![Span::styled(if picked { " ▶ " } else { "   " }, bold(PINK)), Span::styled(format!("{:<NAME$}", spec.name), if picked { bold(PINK) } else { fg(TEXT) })];
         let value = setting_value(spec, picked, at.at, room);
+        spots.push((lines.len(), 0, w as usize, Hit::Setting(i)));
+        let mut x = 3 + NAME;
+        for (j, sp) in value.iter().enumerate() {
+            let part = match spec.kind {
+                Kind::Switch | Kind::Choice(_) => Some(j),
+                Kind::Many(_) if j % 2 == 0 => Some(j / 2), // a space after each
+                Kind::Number { .. } | Kind::Time if picked && (j == 0 || j == 2) => Some(j),
+                _ => None,
+            };
+            spots.extend(part.map(|p| (lines.len(), x, sp.width(), Hit::Part(i, p))));
+            x += sp.width();
+        }
         let used: usize = value.iter().map(Span::width).sum();
         row.extend(value);
         if !conf.set.contains(&spec.key) && used + 9 <= room {
@@ -1203,6 +1260,7 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, previ
             here += n + 1;
             for (j, x) in items.iter().enumerate() {
                 let text = clip(x, (w as usize).saturating_sub(12));
+                spots.push((lines.len(), 0, w as usize, Hit::Item(j)));
                 lines.push(Line::from(vec![Span::raw("     "), Span::styled(text, cursor_style(j == n, fg(TEXT)))]));
             }
             if items.is_empty() {
@@ -1250,6 +1308,11 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, previ
     let h = list.height as usize;
     sc.top = sc.top.min(here.saturating_sub(1)).max((here + 1).saturating_sub(h)).min(lines.len().saturating_sub(h));
     f.render_widget(Paragraph::new(lines).scroll((sc.top as u16, 0)), list);
+    if let Some(hits) = hits {
+        for (line, x, width, hit) in spots.into_iter().filter(|s| (sc.top..sc.top + h).contains(&s.0)) {
+            hits.push((Rect { x: list.x + x as u16, y: list.y + (line - sc.top) as u16, width: width as u16, height: 1 }.intersection(list), hit));
+        }
+    }
     f.render_widget(Paragraph::new(about).wrap(Wrap { trim: true }), foot);
 }
 

@@ -131,7 +131,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TUI-12 | Paint a darker background by default, near-black (`#0B0B10`) like the README art and the website, with panels and the selected card each lifted a step above it; `background = "terminal"` keeps the terminal's own background. Every text colour keeps 4.5:1 contrast on the background and on panels (NFR-A11Y-4) | Done | `ui.rs` `ground`, `BASE`, `PANEL` |
 | FR-TUI-13 | Pick, don't type, in task prompts: project and tags from a list filtered as you type (new tags still allowed); due dates from quick choices (today, tomorrow, Friday, next week, none) with the date a typed one means; and quick syntax when adding a task (`Fix login !high @web due:fri #bug`), where `tab` lists the projects and what was understood shows before `enter`. A word that isn't a known project, priority or date stays in the title, and the prompt says so | Done | `pick.rs`, `tui.rs` `Prompt::choose` |
 | FR-TUI-14 | Edit every task field from the task page: `e` lists the fields with what each holds, and opens the editor that fits: a list for status, priority, project, tags, due, points, sprint, repeat rule, dependencies and parent, a line of text otherwise. `c` goes straight to the acceptance criteria: add, reword, remove (`1`-`9` still tick them). `u` undoes any of these | Done | `tui.rs` `edit_task`, `edit_field` |
-| FR-TUI-15 | Make every action findable and clickable: a command palette on `:` that finds any action by name and shows its key; a footer that drops the least-used keys first on a narrow terminal instead of cutting a word; and clickable footer actions, settings rows, switches and choices | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
+| FR-TUI-15 | Make every action findable and clickable: a command palette on `:` that finds any action by name and shows its key; a footer that drops the least-used keys first on a narrow terminal instead of cutting a word; and clickable footer actions, project filter, settings rows, switches, choices, and rows of a pick list | Done | `tui.rs` `COMMANDS`, `click`, `ui.rs` `footer` |
 
 ### Terminal board keys
 
@@ -149,7 +149,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | `D` | done: today or the last 7 days | `?` | help and recent errors |
 | `:` | find any command by name | `,` | settings |
 | `q`, ctrl-c | quit (stops a focus timer) | | |
-| `enter` | open the task page | click, wheel | pick a task, scroll |
+| `enter` | open the task page | click, wheel | pick a task, a footer key, a setting or a list row; scroll |
 | On the task page: `e` | edit any field | `E`, `c`, `1`-`9`, `f` | description, criteria, tick one, focus |
 | On the stand-up: `y` | copy it | `,` | change its format |
 | On a screen: j k, ↑ ↓, PgUp PgDn | scroll | g G, Home End | top or end; `q` or `esc` closes |
