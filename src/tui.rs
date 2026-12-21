@@ -84,13 +84,27 @@ pub enum Action {
 }
 
 /// The settings screen's rows, in order: the config file's keys, the ones people change most first.
-pub const SETTINGS: [&str; 12] =
-    ["github", "update_check", "mcp_tools", "theme", "colors", "intro", "focus_minutes", "timer_cap_hours", "end_of_day", "workdays", "definition_of_done", "db"];
+pub const SETTINGS: [&str; 13] = [
+    "github",
+    "update_check",
+    "mcp_tools",
+    "theme",
+    "background",
+    "colors",
+    "intro",
+    "focus_minutes",
+    "timer_cap_hours",
+    "end_of_day",
+    "workdays",
+    "definition_of_done",
+    "db",
+];
 
 /// The values a setting cycles through with enter, when it has a fixed few.
 fn choices(key: &str) -> Option<&'static [&'static str]> {
     match key {
         "theme" => Some(&crate::config::THEMES),
+        "background" => Some(&crate::config::BACKGROUNDS),
         "colors" => Some(&crate::config::COLORS),
         "mcp_tools" => Some(&crate::config::MCP_TOOLS),
         "intro" | "github" | "update_check" => Some(&["true", "false"]),
@@ -1271,8 +1285,8 @@ mod tests {
                     let color = cell.map_or(String::new(), |c| hex(c.fg, "#cdd6f4"));
                     let bold = cell.is_some_and(|c| c.modifier.contains(Modifier::BOLD));
                     if let Some(c) = cell {
-                        let back = hex(c.bg, "#1e1e2e");
-                        if back != "#1e1e2e" {
+                        let back = hex(c.bg, "#0b0b10");
+                        if back != "#0b0b10" {
                             bg += &format!("<rect x=\"{left}\" y=\"{top}\" width=\"{cw}\" height=\"{ch}\" fill=\"{back}\"/>");
                         }
                     }
@@ -1323,7 +1337,7 @@ mod tests {
                 }
             }
             let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" font-family=\"JetBrains Mono, Cascadia Code, SF Mono, Consolas, Menlo, monospace\" font-size=\"14.5\"><rect width=\"100%\" height=\"100%\" fill=\"#1e1e2e\"/><g shape-rendering=\"crispEdges\">{bg}</g><g stroke-width=\"1.2\">{fg}</g></svg>",
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" font-family=\"JetBrains Mono, Cascadia Code, SF Mono, Consolas, Menlo, monospace\" font-size=\"14.5\"><rect width=\"100%\" height=\"100%\" fill=\"#0b0b10\"/><g shape-rendering=\"crispEdges\">{bg}</g><g stroke-width=\"1.2\">{fg}</g></svg>",
                 w as f64 * cw,
                 h as f64 * ch
             );
@@ -1594,7 +1608,7 @@ mod tests {
         assert_eq!(s.settings, Some(0));
         assert!(screen_open(&s));
         assert!(SETTINGS.iter().all(|k| crate::config::KEYS.contains(k)) && SETTINGS.len() == crate::config::KEYS.len());
-        keys(&mut s, &db, &["down", "down", "down", "down", "down", "down"]);
+        keys(&mut s, &db, &["down"; 7]);
         assert_eq!(SETTINGS[s.settings.unwrap()], "focus_minutes");
         keys(&mut s, &db, &["return"]);
         assert_eq!(s.prompt.as_ref().map(|p| p.value.as_str()), Some("25"));

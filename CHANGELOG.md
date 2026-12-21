@@ -7,6 +7,11 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 ### Added
 
 - **A landing page** for huddle.tam11a.dev in `site/`: plain HTML with no build step, published by Netlify (`netlify.toml`). Its board pictures are real frames drawn by the terminal board (`cargo test site_frames -- --ignored`), and `scripts/set-version.sh` keeps its version in step.
+- **`background` in the config file:** `"theme"` (the default) paints the theme's own background, `"terminal"` leaves your terminal's, transparent ones included (FR-TUI-12).
+
+### Changed
+
+- **A darker board:** the dark theme's background is now the near-black of the README and the website (`#0B0B10`), painted everywhere, with panels and the selected card each a step lighter.
 
 ## [1.0.0] - 2026-12-15
 

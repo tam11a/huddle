@@ -6,15 +6,30 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-pub const KEYS: [&str; 12] =
-    ["db", "workdays", "end_of_day", "focus_minutes", "timer_cap_hours", "theme", "colors", "intro", "definition_of_done", "mcp_tools", "github", "update_check"];
+pub const KEYS: [&str; 13] = [
+    "db",
+    "workdays",
+    "end_of_day",
+    "focus_minutes",
+    "timer_cap_hours",
+    "theme",
+    "background",
+    "colors",
+    "intro",
+    "definition_of_done",
+    "mcp_tools",
+    "github",
+    "update_check",
+];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
+/// The theme's own background, or whatever the terminal already shows.
+pub const BACKGROUNDS: [&str; 2] = ["theme", "terminal"];
 pub const COLORS: [&str; 4] = ["auto", "truecolor", "256", "16"];
 /// The settings only the terminal board reads. A mistake in one of them doesn't stop the CLI, the MCP server or the
 /// hooks: it is a warning on stderr there, and only the board refuses to open until it is fixed.
-pub const TUI_KEYS: [&str; 4] = ["focus_minutes", "theme", "colors", "intro"];
+pub const TUI_KEYS: [&str; 5] = ["focus_minutes", "theme", "background", "colors", "intro"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -31,6 +46,7 @@ pub struct Config {
     /// the longest one stretch of a timer counts; a timer left running longer stops counting there
     pub timer_cap_hours: i64,
     pub theme: &'static str,
+    pub background: &'static str,
     pub colors: &'static str,
     pub intro: bool,
     /// lets huddle run `gh` (the only network call it makes) to read pull requests; off unless set
@@ -59,6 +75,7 @@ impl Default for Config {
             focus_minutes: 25,
             timer_cap_hours: 8,
             theme: "dark",
+            background: "theme",
             colors: "auto",
             intro: true,
             github: false,
@@ -256,7 +273,9 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
             let v = value_of(value.trim()).map_err(at)?;
             let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
             match (key, &v) {
-                ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", Toml::Bare(w)) => return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\""))),
+                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools", Toml::Bare(w)) => {
+                    return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\"")));
+                }
                 ("intro" | "github" | "update_check", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
                     return Err(at(format!("{key} must be true or false in lower case: {key} = {}", w.to_lowercase())));
                 }
@@ -279,12 +298,13 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("timer_cap_hours", Toml::Int(h)) => return Err(at(format!("timer_cap_hours must be a whole number from 1 to 24, not {h}"))),
                 ("focus_minutes", Toml::Int(m)) => return Err(at(format!("focus_minutes must be a whole number from 1 to 600, not {m}"))),
                 ("theme", Toml::Str(s)) => c.theme = one_of(s, &THEMES, key).map_err(at)?,
+                ("background", Toml::Str(s)) => c.background = one_of(s, &BACKGROUNDS, key).map_err(at)?,
                 ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
                 ("mcp_tools", Toml::Str(s)) => c.mcp_tools = one_of(s, &MCP_TOOLS, key).map_err(at)?,
                 ("intro", Toml::Bool(b)) => c.intro = *b,
                 ("github", Toml::Bool(b)) => c.github = *b,
                 ("update_check", Toml::Bool(b)) => c.update_check = *b,
-                ("db" | "end_of_day" | "theme" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
+                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
                 ("focus_minutes" | "timer_cap_hours", _) => return Err(want("a whole number")),
                 _ => return Err(want("true or false")),
@@ -453,6 +473,7 @@ impl Config {
                 "focus_minutes": item(json!(self.focus_minutes), self.from("focus_minutes")),
                 "timer_cap_hours": item(json!(self.timer_cap_hours), self.from("timer_cap_hours")),
                 "theme": item(json!(self.theme), self.from("theme")),
+                "background": item(json!(self.background), self.from("background")),
                 "colors": item(json!(self.colors), self.from("colors")),
                 "intro": item(json!(self.intro), self.from("intro")),
                 "github": item(json!(self.github), self.from("github")),
@@ -491,8 +512,12 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 # A timer left running (overnight, say) counts for at most this many hours at a stretch, from 1 to 24.
 # timer_cap_hours = 8
 
-# The board's colours: "dark" (Catppuccin Mocha), "light" (Catppuccin Latte) or "mono" (no colour, like NO_COLOR).
+# The board's colours: "dark" (Catppuccin Mocha on near-black), "light" (Catppuccin Latte) or "mono" (no colour, like NO_COLOR).
 # theme = "dark"
+
+# What the board paints behind everything: "theme" (the theme's own near-black, or near-white in the light theme) or
+# "terminal" (nothing, so your terminal's own background, transparent ones included, stays).
+# background = "theme"
 
 # Colour depth: "auto" (truecolor when COLORTERM says so or in Windows Terminal, else 256), "truecolor", "256" or "16".
 # colors = "auto"
@@ -576,14 +601,14 @@ mod tests {
     #[test]
     fn every_setting_reads() {
         let c = parse(
-            "# mine\n\u{feff}db = \"~/boards/b.db\"  # a comment\nworkdays = [\"sun\", \"Monday\", 'tues',]\nend_of_day = \"17:30\"\nfocus_minutes = 50\ntheme = \"light\"\ncolors = '256'\nintro = false\n",
+            "# mine\n\u{feff}db = \"~/boards/b.db\"  # a comment\nworkdays = [\"sun\", \"Monday\", 'tues',]\nend_of_day = \"17:30\"\nfocus_minutes = 50\ntheme = \"light\"\ncolors = '256'\nintro = false\nbackground = \"terminal\"\n",
             Some(Path::new(HOME)),
         )
         .unwrap();
         assert_eq!(c.db, Some(Path::new(HOME).join("boards/b.db").to_string_lossy().into()));
         assert_eq!(c.workday_names(), ["mon", "tue", "sun"]);
         assert_eq!((c.end_of_day, c.focus_minutes, c.theme, c.colors, c.intro), ((17, 30), 50, "light", "256", false));
-        assert_eq!(c.set.len(), 7);
+        assert_eq!((c.background, c.set.len()), ("terminal", 8));
         assert_eq!(parse(TEMPLATE, None).unwrap(), Config::default()); // the template changes nothing until a line is uncommented
         let literal = if cfg!(windows) { r"D:\b\c\d.db" } else { r"/b/c\d.db" };
         assert_eq!(parse(&format!("db = '{literal}'"), None).unwrap().db.as_deref(), Some(literal)); // single quotes are literal
@@ -602,6 +627,7 @@ mod tests {
         fails("\n\nfocus_minuts = 5", "line 3: unknown setting \"focus_minuts\"");
         fails("[board]", "tables aren't used");
         fails("theme = \"blue\"", "theme must be one of dark, light, mono");
+        fails("background = \"black\"", "background must be one of theme, terminal");
         fails("theme = dark", "theme must be a quoted string: theme = \"dark\"");
         fails("intro = True", "intro must be true or false in lower case: intro = true");
         fails("focus_minutes = 1.5", "focus_minutes must be a whole number from 1 to 600, not 1.5");

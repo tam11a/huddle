@@ -1,6 +1,6 @@
 // Drawing the board: a btop-style dashboard with a little motion.
-// Colours are Catppuccin Mocha (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR or the mono theme
-// turns them off. The theme and colour depth come from the config file.
+// Colours are Catppuccin Mocha on a near-black ground (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR
+// or the mono theme turns them off. The theme, background and colour depth come from the config file.
 use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
 use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, State, TaskPage, listed, selected, shown};
@@ -21,11 +21,15 @@ use unicode_width::UnicodeWidthStr;
 
 type Rgb = (u8, u8, u8);
 const TEXT: Rgb = (205, 214, 244);
-/// a touch lighter than Mocha's overlay1 (127, 132, 156), which is 4.4:1 on the base: under the 4.5:1 text minimum (TB-4)
+/// a touch lighter than Mocha's overlay1 (127, 132, 156), so it stays readable on the selected card too (TB-4)
 const DIM: Rgb = (130, 135, 160);
 const SUBTLE: Rgb = (69, 71, 90);
-const SURFACE: Rgb = (49, 50, 68);
-const BASE: Rgb = (30, 30, 46);
+/// the selected card or row, and the track of a gauge
+const SURFACE: Rgb = (40, 40, 58);
+/// panels and overlays, a step above the background
+const PANEL: Rgb = (20, 20, 30);
+/// the background: the near-black of the README art and the website, #0B0B10
+const BASE: Rgb = (11, 11, 16);
 const RED: Rgb = (243, 139, 168);
 const PEACH: Rgb = (250, 179, 135);
 const YELLOW: Rgb = (249, 226, 175);
@@ -56,11 +60,12 @@ pub struct View<'a> {
 /// The light theme: each Mocha colour above and its Catppuccin Latte counterpart. Latte's own yellow, peach, green,
 /// teal, pink, blue, subtext0 and overlay are too light for text on its base (yellow is 2.3:1), so those are
 /// darkened, keeping their hue, until text reaches 4.5:1 on the base and 3:1 on the selection (TB-4, NFR-A11Y-4).
-const LATTE: [(Rgb, Rgb); 14] = [
+const LATTE: [(Rgb, Rgb); 15] = [
     (TEXT, (76, 79, 105)),
     (DIM, (104, 107, 128)),
     (SUBTLE, (188, 192, 204)),
     (SURFACE, (204, 208, 218)),
+    (PANEL, (246, 247, 250)),
     (BASE, (239, 241, 245)),
     (RED, (210, 15, 57)),
     (PEACH, (185, 73, 8)),
@@ -86,6 +91,8 @@ enum Depth {
 struct Look {
     theme: &'static str,
     depth: Depth,
+    /// `background = "terminal"`: the board paints no background of its own
+    bare: bool,
 }
 
 /// "auto" is truecolor when COLORTERM says so or in Windows Terminal, else 256 colours (Terminal.app and older
@@ -106,7 +113,7 @@ fn look() -> Look {
     static LOOK: OnceLock<Look> = OnceLock::new();
     *LOOK.get_or_init(|| {
         let c = crate::config::get();
-        Look { theme: c.theme, depth: depth(c.colors, |k| std::env::var_os(k)) }
+        Look { theme: c.theme, depth: depth(c.colors, |k| std::env::var_os(k)), bare: c.background == "terminal" }
     })
 }
 
@@ -205,13 +212,18 @@ fn light16(rgb: Rgb) -> Option<Color> {
         TEXT => Some(Color::Black),
         DIM | OVERLAY => Some(Color::DarkGray),
         SUBTLE | SURFACE => Some(Color::Gray),
-        BASE => Some(Color::White),
+        PANEL | BASE => Some(Color::White),
         _ => None,
     }
 }
 
 fn c(rgb: Rgb) -> Color {
     if no_color() { Color::Reset } else { paint(rgb, look()) }
+}
+
+/// The background or a panel's, unless the terminal's own is to stay.
+fn ground(rgb: Rgb) -> Style {
+    if look().bare { Style::new() } else { Style::new().bg(c(rgb)) }
 }
 
 fn fg(rgb: Rgb) -> Style {
@@ -283,8 +295,12 @@ fn prio_mark(p: i64) -> &'static str {
     ["U ", "H ", "● ", "○ "][p.clamp(0, 3) as usize]
 }
 
+fn boxed(border: Style) -> Block<'static> {
+    Block::bordered().border_type(BorderType::Rounded).border_style(border).style(ground(PANEL))
+}
+
 fn panel(title: String, color: Rgb) -> Block<'static> {
-    Block::bordered().border_type(BorderType::Rounded).border_style(fg(SUBTLE)).title_top(Span::styled(title, bold(color)))
+    boxed(fg(SUBTLE)).title_top(Span::styled(title, bold(color)))
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -316,6 +332,7 @@ pub fn next_frame(s: &State, t: Instant) -> Duration {
 
 pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     let area = f.area();
+    f.render_widget(Block::new().style(ground(BASE)), area);
     if let Some(start) = s.intro {
         if v.t.saturating_duration_since(start) < INTRO {
             return intro(f, area, v.t.saturating_duration_since(start), v.now);
@@ -384,9 +401,7 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
     let (done, doing) = (b.done_today(), b.cols[board::col("doing")].len());
     let live = if next_frame(s, v.t) == FRAME { SPIN[(v.t.saturating_duration_since(s.started).as_millis() / 80 % 10) as usize] } else { "●" };
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(fg(SUBTLE))
+    let block = boxed(fg(SUBTLE))
         .title_top(Line::from([vec![Span::raw(" ")], gradient("◆ huddle", PINK, BLUE), vec![Span::raw(" ")]].concat()))
         .title_top(Line::from(vec![Span::styled(format!(" {live} live "), fg(GREEN)), Span::styled(format!("· {} ", fmt_when(v.now)), fg(DIM))]).right_aligned());
     let mut filters = vec![];
@@ -494,7 +509,7 @@ fn hidden(cols: &[Vec<Task>], col: usize, i: usize) -> bool {
 /// A folded column: its name written downwards and its count, in a strip three cells wide.
 fn folded_column(f: &mut Frame, area: Rect, i: usize, n: usize) {
     let color = COLUMN[i];
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(fg(SUBTLE));
+    let block = boxed(fg(SUBTLE));
     let mut lines: Vec<Line> = STATUSES[i].chars().map(|ch| Line::styled(ch.to_string(), fg(color))).collect();
     lines.extend([Line::raw(""), Line::styled(n.to_string(), bold(TEXT))]);
     f.render_widget(Paragraph::new(lines).centered().block(block), area);
@@ -520,7 +535,7 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
             continue;
         }
         let (on, color) = (i == s.col, COLUMN[i]);
-        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
+        let mut block = boxed(if on { bold(color) } else { fg(SUBTLE) }).title_top(Line::from(vec![
             Span::styled(" ● ", fg(color)),
             Span::styled(if i == board::col("done") && s.done_week { "done · 7 days" } else { STATUSES[i] }, if on { bold(color) } else { fg(TEXT) }),
             Span::styled(format!(" {} ", col.len()), fg(DIM)),
@@ -551,9 +566,9 @@ fn columns(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View, s
     reason = "a card needs the task, its colour, selection, flash state and clock, and the width; a struct for one call site adds noise"
 )]
 fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now: Instant, today: i64, tomorrow: i64, w: usize) -> Paragraph<'static> {
-    let rest = if selected { SURFACE } else { BASE };
+    let rest = if selected { SURFACE } else { PANEL };
     let bg = match flash {
-        Some((id, at)) if id == t.id && progress(now, at, FLASH) < 1.0 => Some(mix(mix(color, BASE, 0.35), rest, progress(now, at, FLASH))),
+        Some((id, at)) if id == t.id && progress(now, at, FLASH) < 1.0 => Some(mix(mix(color, PANEL, 0.35), rest, progress(now, at, FLASH))),
         _ => selected.then_some(SURFACE),
     };
     let bar = Span::styled(if selected { "▌" } else { " " }, fg(color));
@@ -617,10 +632,7 @@ fn list_view(f: &mut Frame, area: Rect, s: &State, cols: &[Vec<Task>], v: &View,
     let today = start_of_day(v.now);
     let tomorrow = next_day(today);
     let all = listed(cols);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(bold(BLUE))
-        .title_top(Line::from(vec![Span::styled(" ≡ all tasks ", bold(BLUE)), Span::styled(format!("{} ", all.len()), fg(DIM))]));
+    let block = boxed(bold(BLUE)).title_top(Line::from(vec![Span::styled(" ≡ all tasks ", bold(BLUE)), Span::styled(format!("{} ", all.len()), fg(DIM))]));
     let inner = block.inner(area);
     let fits = inner.height.saturating_sub(1) as usize;
     let top = (s.list_row.max(0) as usize + 1).saturating_sub(fits);
@@ -870,12 +882,9 @@ fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
 
 fn overlay(f: &mut Frame, area: Rect, title: &str, hint: &str, color: Rgb) -> (Rect, Block<'static>) {
     f.render_widget(Clear, area);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(bold(color))
+    let block = boxed(bold(color))
         .title_top(Span::styled(format!(" {title} "), bold(color)))
         .title_bottom(Line::from(Span::styled(format!(" {hint} "), fg(DIM))).right_aligned())
-        .style(Style::new().bg(c(BASE)))
         .padding(Padding::new(2, 2, 1, 0));
     (area, block)
 }
@@ -1093,7 +1102,7 @@ fn hours_text(h: Option<f64>) -> String {
 }
 
 fn tile(f: &mut Frame, area: Rect, label: &str, value: String, sub: String, color: Rgb) {
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(fg(color));
+    let block = boxed(fg(color));
     let lines = vec![Line::styled(label.to_string(), fg(DIM)), Line::styled(value, bold(color)), Line::styled(sub, fg(DIM))];
     f.render_widget(Paragraph::new(lines).centered().block(block), area);
 }
@@ -1449,12 +1458,12 @@ mod tests {
 
     #[test]
     fn the_light_theme_swaps_every_palette_colour_for_latte() {
-        let dark = Look { theme: "dark", depth: Depth::True };
-        let light = Look { theme: "light", depth: Depth::True };
+        let dark = Look { theme: "dark", depth: Depth::True, bare: false };
+        let light = Look { theme: "light", depth: Depth::True, bare: false };
         assert_eq!(paint(MAUVE, dark), Color::Rgb(203, 166, 247));
         assert_eq!(paint(MAUVE, light), Color::Rgb(136, 57, 239)); // brand Violet, #8839EF
         assert_eq!(paint(BASE, light), Color::Rgb(239, 241, 245));
-        for c in [TEXT, DIM, SUBTLE, SURFACE, BASE, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY] {
+        for c in [TEXT, DIM, SUBTLE, SURFACE, PANEL, BASE, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY] {
             assert!(LATTE.iter().any(|(d, _)| *d == c), "{c:?} has no Latte colour");
         }
         // a Latte colour is never also a Mocha one, so a blend already in Latte isn't swapped twice
@@ -1468,9 +1477,9 @@ mod tests {
         assert_eq!(xterm256((255, 255, 255)), 231);
         assert_eq!(xterm256((255, 0, 0)), 196);
         assert_eq!(xterm256((128, 128, 128)), 244); // grey ramp: 8 + 10 × 12 = 128
-        assert_eq!(xterm256(BASE), 235); // Mocha's background is a near-black grey
+        assert_eq!([BASE, PANEL, SURFACE].map(xterm256), [232, 234, 236]); // three greys, so the steps still show
         assert_eq!(xterm256(BLUE), 111); // (135, 175, 255)
-        assert_eq!(paint(RED, Look { theme: "dark", depth: Depth::X256 }), Indexed(xterm256(RED)));
+        assert_eq!(paint(RED, Look { theme: "dark", depth: Depth::X256, bare: false }), Indexed(xterm256(RED)));
         let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(ansi16);
         assert_eq!(hues, [LightRed, LightYellow, LightYellow, LightGreen, LightCyan, LightBlue, LightMagenta, LightMagenta]);
         assert_eq!([TEXT, DIM, SURFACE, BASE].map(ansi16), [White, Gray, DarkGray, Black]);
@@ -1510,10 +1519,11 @@ mod tests {
     fn text_colours_reach_wcag_contrast_in_both_themes() {
         let text = [TEXT, DIM, RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK, OVERLAY];
         for theme in ["dark", "light"] {
-            let (base, surface) = (tone(BASE, theme), tone(SURFACE, theme));
+            let (base, panel, surface) = (tone(BASE, theme), tone(PANEL, theme), tone(SURFACE, theme));
             for c in text {
                 let fg = tone(c, theme);
                 assert!(contrast(fg, base) >= 4.5, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the base", contrast(fg, base));
+                assert!(contrast(fg, panel) >= 4.5, "{theme}: {c:?} as {fg:?} is {:.2}:1 on a panel", contrast(fg, panel));
                 assert!(contrast(fg, surface) >= 3.0, "{theme}: {c:?} as {fg:?} is {:.2}:1 on the selection", contrast(fg, surface));
             }
             assert!(contrast(tone(TEXT, theme), surface) >= 4.5, "{theme}: text on the selection");
@@ -1526,7 +1536,7 @@ mod tests {
     #[test]
     fn the_light_theme_in_16_colours_keeps_text_readable_and_the_selection_visible() {
         use Color::*;
-        let l = Look { theme: "light", depth: Depth::X16 };
+        let l = Look { theme: "light", depth: Depth::X16, bare: false };
         // xterm's default palette, a stand-in for whatever the terminal's own is
         let xterm = |c: Color| match c {
             Black => (0, 0, 0),
@@ -1541,12 +1551,12 @@ mod tests {
         assert_ne!(paint(DIM, l), Gray);
         assert_ne!(paint(SURFACE, l), paint(BASE, l));
         assert!(reversed(l)); // and the selection is reverse video, which every palette shows
-        assert!(!reversed(Look { theme: "dark", depth: Depth::X16 }) && !reversed(Look { theme: "light", depth: Depth::True }));
+        assert!(!reversed(Look { theme: "dark", depth: Depth::X16, bare: false }) && !reversed(Look { theme: "light", depth: Depth::True, bare: false }));
         // the hues are the dark ANSI ones, which a light terminal draws dark enough to read
         let hues = [RED, PEACH, YELLOW, GREEN, TEAL, BLUE, MAUVE, PINK].map(|c| paint(c, l));
         assert_eq!(hues, [Red, Yellow, Yellow, Green, Cyan, Blue, Magenta, Magenta]);
         // dark in 16 colours is as before
-        let dark = Look { theme: "dark", depth: Depth::X16 };
+        let dark = Look { theme: "dark", depth: Depth::X16, bare: false };
         assert_eq!([TEXT, DIM, SURFACE, BASE].map(|c| paint(c, dark)), [White, Gray, DarkGray, Black]);
     }
 }
