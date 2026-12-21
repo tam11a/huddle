@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 18] = [
     "db",
     "workdays",
     "end_of_day",
@@ -20,7 +20,16 @@ pub const KEYS: [&str; 13] = [
     "mcp_tools",
     "github",
     "update_check",
+    "standup_sections",
+    "standup_style",
+    "standup_include",
+    "standup_empty",
+    "standup_intro",
 ];
+/// The parts of a stand-up, and the headings they have unless the user gives them others.
+pub const PARTS: [(&str, &str); 3] = [("yesterday", "Yesterday"), ("today", "Today"), ("blockers", "Blockers")];
+pub const STYLES: [&str; 4] = ["markdown", "slack", "teams", "plain"];
+pub const INCLUDE: [&str; 5] = ["ids", "projects", "time", "commits", "pull_requests"];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
 pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
@@ -57,6 +66,15 @@ pub struct Config {
     pub definition_of_done: Vec<String>,
     /// "all" tools over MCP, or the "lean" set for daily work.
     pub mcp_tools: &'static str,
+    /// The stand-up's parts in order, each with its heading; one left out isn't shown.
+    pub standup_sections: Vec<(&'static str, String)>,
+    pub standup_style: &'static str,
+    /// What a stand-up's lines carry; commits and pull requests left out are summed up in one line.
+    pub standup_include: Vec<&'static str>,
+    /// What an empty part says.
+    pub standup_empty: String,
+    /// A first line above the parts, if any.
+    pub standup_intro: String,
     /// The keys the file set, for `huddle config`.
     pub set: Vec<&'static str>,
     /// Mistakes in settings only the terminal board reads (TUI_KEYS), as "line N: …"; those settings keep their defaults.
@@ -82,6 +100,11 @@ impl Default for Config {
             update_check: true,
             definition_of_done: vec![],
             mcp_tools: "all",
+            standup_sections: PARTS.map(|(p, h)| (p, h.to_string())).to_vec(),
+            standup_style: "markdown",
+            standup_include: vec!["commits", "pull_requests"],
+            standup_empty: "None".into(),
+            standup_intro: String::new(),
             set: vec![],
             warnings: vec![],
         }
@@ -137,6 +160,10 @@ pub enum Kind {
     Many(&'static [&'static str]),
     /// lines of the user's own, in their order
     List,
+    /// the stand-up's parts: which show, in what order, under what heading
+    Sections,
+    /// one line of text, which may be empty
+    Text,
     Path,
 }
 
@@ -156,6 +183,17 @@ const fn spec(key: &'static str, group: &'static str, name: &'static str, kind: 
 pub const SPECS: [Spec; KEYS.len()] = [
     spec("github", "GitHub and updates", "Pull requests", Kind::Switch, "Read your pull requests with the gh CLI, to move tasks and list them in stand-ups."),
     spec("update_check", "GitHub and updates", "Check for updates", Kind::Switch, "Ask GitHub once a day whether a newer huddle is out. It sends nothing about you."),
+    spec("standup_sections", "Stand-up", "Sections", Kind::Sections, "The parts of your stand-up: which ones, in what order, under what headings."),
+    spec("standup_style", "Stand-up", "Written for", Kind::Choice(&STYLES), "How bold headings and bullets are written, so they paste well where you post it."),
+    spec(
+        "standup_include",
+        "Stand-up",
+        "Show",
+        Kind::Many(&INCLUDE),
+        "What the lines carry. Commits and pull requests that are off are summed up in one line instead of listed.",
+    ),
+    spec("standup_empty", "Stand-up", "Empty section says", Kind::Text, "What a section with nothing in it says."),
+    spec("standup_intro", "Stand-up", "First line", Kind::Text, "A line above the sections, such as a greeting. Empty for none."),
     spec("theme", "Look", "Theme", Kind::Choice(&THEMES), "The board's colours: dark, light, or no colour at all."),
     spec("background", "Look", "Background", Kind::Choice(&BACKGROUNDS), "Paint the theme's own background, or keep the one your terminal shows."),
     spec("colors", "Look", "Colour depth", Kind::Choice(&COLORS), "How many colours to use. Auto asks the terminal."),
@@ -197,8 +235,9 @@ pub fn toml_value(key: &str, typed: &str) -> String {
     match kind(key) {
         Kind::Switch | Kind::Number { .. } => t.to_lowercase(),
         Kind::List => split(&[';', '\n']),
+        Kind::Sections => split(&[';', ',', '\n']),
         Kind::Many(_) => split(&[',', ' ']),
-        Kind::Choice(_) | Kind::Time | Kind::Path => quote(t),
+        Kind::Choice(_) | Kind::Time | Kind::Text | Kind::Path => quote(t),
     }
 }
 
@@ -370,7 +409,7 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
             let v = value_of(value.trim()).map_err(at)?;
             let want = |what: &str| at(format!("{key} must be {what}, not {}", v.kind()));
             match (key, &v) {
-                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools", Toml::Bare(w)) => {
+                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools" | "standup_style" | "standup_empty" | "standup_intro", Toml::Bare(w)) => {
                     return Err(at(format!("{key} must be a quoted string: {key} = \"{w}\"")));
                 }
                 ("intro" | "github" | "update_check", Toml::Bare(w)) if w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false") => {
@@ -398,10 +437,23 @@ pub fn parse(text: &str, home: Option<&Path>) -> Result<Config> {
                 ("background", Toml::Str(s)) => c.background = one_of(s, &BACKGROUNDS, key).map_err(at)?,
                 ("colors", Toml::Str(s)) => c.colors = one_of(s, &COLORS, key).map_err(at)?,
                 ("mcp_tools", Toml::Str(s)) => c.mcp_tools = one_of(s, &MCP_TOOLS, key).map_err(at)?,
+                ("standup_sections", Toml::List(items)) => c.standup_sections = sections(items).map_err(at)?,
+                ("standup_sections", _) => return Err(want("a list like [\"yesterday: Done\", \"today: Doing\", \"blockers\"]")),
+                ("standup_style", Toml::Str(s)) => c.standup_style = one_of(s, &STYLES, key).map_err(at)?,
+                ("standup_include", Toml::List(items)) => {
+                    let on = items.iter().map(|i| one_of(i, &INCLUDE, key)).collect::<std::result::Result<Vec<_>, _>>().map_err(at)?;
+                    c.standup_include = INCLUDE.into_iter().filter(|i| on.contains(i)).collect();
+                }
+                ("standup_include", _) => return Err(want("a list like [\"ids\", \"commits\"]")),
+                ("standup_empty" | "standup_intro", Toml::Str(s)) if s.contains('\n') => return Err(at(format!("{key} is one line"))),
+                ("standup_empty", Toml::Str(s)) => c.standup_empty = s.trim().into(),
+                ("standup_intro", Toml::Str(s)) => c.standup_intro = s.trim().into(),
                 ("intro", Toml::Bool(b)) => c.intro = *b,
                 ("github", Toml::Bool(b)) => c.github = *b,
                 ("update_check", Toml::Bool(b)) => c.update_check = *b,
-                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools", _) => return Err(want("a quoted string")),
+                ("db" | "end_of_day" | "theme" | "background" | "colors" | "mcp_tools" | "standup_style" | "standup_empty" | "standup_intro", _) => {
+                    return Err(want("a quoted string"));
+                }
                 ("workdays", _) => return Err(want("a list like [\"mon\", \"tue\"]")),
                 ("focus_minutes" | "timer_cap_hours", _) => return Err(want("a whole number")),
                 _ => return Err(want("true or false")),
@@ -519,6 +571,26 @@ fn workdays(days: &[String]) -> std::result::Result<[bool; 7], String> {
     Ok(w)
 }
 
+/// The stand-up's parts as the file writes them: a part's name, or its name and the user's own heading for it
+/// ("yesterday: Done").
+fn sections(items: &[String]) -> std::result::Result<Vec<(&'static str, String)>, String> {
+    let mut out: Vec<(&'static str, String)> = vec![];
+    for i in items {
+        let (part, heading) = i.split_once(':').map_or((i.trim(), ""), |(p, h)| (p.trim(), h.trim()));
+        let Some((name, usual)) = PARTS.iter().find(|(p, _)| p.eq_ignore_ascii_case(part)) else {
+            return Err(format!("\"{i}\" isn't a stand-up section; write yesterday, today or blockers, with your own heading after a colon: \"yesterday: Done\""));
+        };
+        if heading.contains('\n') {
+            return Err("a stand-up heading is one line".into());
+        }
+        if out.iter().any(|(p, _)| p == name) {
+            return Err(format!("standup_sections has {name} twice"));
+        }
+        out.push((name, if heading.is_empty() { usual.to_string() } else { heading.into() }));
+    }
+    if out.is_empty() { Err("standup_sections needs at least one section".into()) } else { Ok(out) }
+}
+
 /// "18:00" or "9:30" → (hour, minute).
 pub fn hh_mm(s: &str) -> Option<(u32, u32)> {
     let (h, m) = s.trim().split_once(':')?;
@@ -577,6 +649,11 @@ impl Config {
                 "update_check": item(json!(self.update_check), self.from("update_check")),
                 "definition_of_done": item(json!(self.definition_of_done), self.from("definition_of_done")),
                 "mcp_tools": item(json!(self.mcp_tools), self.from("mcp_tools")),
+                "standup_sections": item(self.standup_sections.iter().map(|(p, h)| json!(format!("{p}: {h}"))).collect(), self.from("standup_sections")),
+                "standup_style": item(json!(self.standup_style), self.from("standup_style")),
+                "standup_include": item(json!(self.standup_include), self.from("standup_include")),
+                "standup_empty": item(json!(self.standup_empty), self.from("standup_empty")),
+                "standup_intro": item(json!(self.standup_intro), self.from("standup_intro")),
             }
         });
         if !self.warnings.is_empty() {
@@ -624,6 +701,22 @@ pub const TEMPLATE: &str = r#"# huddle settings. Every entry point reads this fi
 
 # A Definition of Done: acceptance criteria every new task gets. A task can't be done until each is checked.
 # definition_of_done = ["Tests pass", "Docs updated"]
+
+# Your stand-up, written the same way by the board (s), `huddle standup` and Claude. Its sections in order, each with
+# your own heading after a colon if you like, e.g. ["blockers: Stuck", "yesterday: Done", "today: Doing"]; leave one
+# out to drop it.
+# standup_sections = ["yesterday", "today", "blockers"]
+
+# How headings and bullets are written: "markdown", "slack", "teams" or "plain".
+# standup_style = "markdown"
+
+# What the lines carry: "ids", "projects", "time" (tracked), "commits" and "pull_requests". Commits and pull requests
+# you leave out are summed up in one line instead of listed.
+# standup_include = ["commits", "pull_requests"]
+
+# What a section with nothing in it says, and a first line above the sections ("" for none).
+# standup_empty = "None"
+# standup_intro = ""
 
 # The tools Claude gets over MCP: "all", or "lean" (tasks, next task, notes and facts only; sprints, timers, projects
 # and reports stay on the command line). Fewer tools leave Claude more room.
@@ -825,9 +918,28 @@ mod tests {
                 Kind::Time => assert!(ok("\"00:00\"") && ok("\"23:59\"")),
                 Kind::Many(all) => assert!(ok(&toml_list(all.iter().copied()))),
                 Kind::List => assert!(ok(&toml_list(["One; two", "say \"three\""]))),
+                Kind::Sections => assert!(ok(&toml_list(["blockers: Stuck: on", "today"]))),
+                Kind::Text => assert!(ok("\"\"")),
                 Kind::Path => {}
             }
         }
+    }
+
+    #[test]
+    fn a_stand_up_format_reads_and_says_what_is_wrong_with_it() {
+        let c = parse(
+            "standup_sections = [\"Blockers: Stuck\", \"today\"]\nstandup_style = \"slack\"\nstandup_include = [\"commits\", \"ids\"]\nstandup_empty = \"-\"",
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.standup_sections, [("blockers", "Stuck".to_string()), ("today", "Today".to_string())]);
+        assert_eq!((c.standup_style, c.standup_include, c.standup_empty.as_str()), ("slack", vec!["ids", "commits"], "-"));
+        let fails = |text: &str, with: &str| assert!(parse(text, None).unwrap_err().0.contains(with), "{text}");
+        fails("standup_sections = [\"Done\"]", "isn't a stand-up section");
+        fails("standup_sections = [\"today\", \"today: Doing\"]", "today twice");
+        fails("standup_sections = []", "at least one");
+        fails("standup_style = \"irc\"", "markdown, slack, teams, plain");
+        fails("standup_include = [\"hashes\"]", "must be one of ids");
     }
 
     #[test]

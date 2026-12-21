@@ -8,9 +8,11 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 - **A landing page** for huddle.tam11a.dev in `site/`: plain HTML with no build step, published by Netlify (`netlify.toml`). Its board pictures are real frames drawn by the terminal board (`cargo test site_frames -- --ignored`), and `scripts/set-version.sh` keeps its version in step.
 - **`background` in the config file:** `"theme"` (the default) paints the theme's own background, `"terminal"` leaves your terminal's, transparent ones included (FR-TUI-12).
+- **Your own stand-up format:** set its headings, their order and which appear, the style (Markdown, Slack, Teams or plain text), whether lines carry ids, projects and time, whether commits and pull requests are listed or summed up, the text for an empty section, and a first line. The settings screen previews it from your own board. `s` on the board, the new `huddle standup` and Claude all give the same text, and `y` on the board copies it, over SSH too (FR-FACT-4, FR-TUI-11).
 
 ### Changed
 
+- **Claude passes on the stand-up huddle writes** instead of wording its own (`formatted` in `facts last_workday`). A blocked task shows only under Blockers, not again under Today.
 - **Settings you pick instead of type:** every setting has an editor that fits it. Switches and choices show every value, numbers and times step with `←` `→` (shift for bigger steps), the work week is seven day toggles, and the Definition of Done is a list you add to, edit and reorder. Rows have plain names in groups with a line on what each does, and `r` goes back to the default (FR-TUI-10).
 - **A darker board:** the dark theme's background is now the near-black of the README and the website (`#0B0B10`), painted everywhere, with panels and the selected card each a step lighter.
 

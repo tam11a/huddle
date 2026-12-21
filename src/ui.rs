@@ -4,7 +4,7 @@
 use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
 use crate::config::{Kind, SPECS, Spec};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
-use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, selected, setting_items, setting_text, shown};
+use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, section_rows, selected, setting_items, setting_text, shown};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -14,7 +14,6 @@ use ratatui::widgets::{
     Axis, Bar, BarChart, BarGroup, Block, BorderType, Chart, Clear, Dataset, Gauge, GraphType, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 use serde_json::Value;
-use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
@@ -370,7 +369,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         help(f, area, &s.errors, s.focus_length, sc);
     }
     if let Some(at) = s.settings {
-        settings(f, area, at, s.update.as_deref(), sc);
+        settings(f, area, at, s.update.as_deref(), s.preview.as_ref(), sc);
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -1059,13 +1058,19 @@ fn setting_value(spec: &Spec, picked: bool, at: usize, room: usize) -> Vec<Span<
             let text = if items.is_empty() { "none".into() } else { format!("{}: {}", items.len(), items.join("; ")) };
             vec![Span::styled(clip(&text, room), strong(!items.is_empty()))]
         }
+        Kind::Sections => {
+            let shown: Vec<String> = section_rows().into_iter().filter(|r| r.2).map(|r| r.1).collect();
+            vec![Span::styled(clip(&shown.join(" · "), room), strong(true))]
+        }
+        Kind::Text if v.is_empty() => vec![Span::styled("none", fg(DIM))],
+        Kind::Text => vec![Span::styled(clip(&v, room), strong(true))],
         Kind::Path => vec![Span::styled(clip_middle(&v, room), strong(true))],
     }
 }
 
 /// The settings screen: the version, the settings in their groups with an editor each, and under them what the picked
 /// one is for, its full value when that was cut, and the keys that change it.
-fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, sc: &mut Scroll) {
+fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, preview: Option<&(Value, Value)>, sc: &mut Scroll) {
     const NAME: usize = 22;
     let conf = crate::config::get();
     let version = Span::styled(format!("huddle {}  ", crate::update::CURRENT), fg(TEXT));
@@ -1098,10 +1103,13 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, sc: &
         }
         lines.push(Line::from(row));
         if let Some(n) = at.item.filter(|_| picked) {
-            let items = setting_items(spec.key);
+            let items: Vec<String> = match spec.kind {
+                Kind::Sections => section_rows().into_iter().map(|(p, h, on)| format!("{} {p:<10} {h}", if on { "☑" } else { "☐" })).collect(),
+                _ => setting_items(spec.key).iter().enumerate().map(|(j, x)| format!("{}. {x}", j + 1)).collect(),
+            };
             here += n + 1;
             for (j, x) in items.iter().enumerate() {
-                let text = clip(&format!("{}. {x}", j + 1), (w as usize).saturating_sub(12));
+                let text = clip(x, (w as usize).saturating_sub(12));
                 lines.push(Line::from(vec![Span::raw("     "), Span::styled(text, cursor_style(j == n, fg(TEXT)))]));
             }
             if items.is_empty() {
@@ -1112,15 +1120,31 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, sc: &
     let spec = &SPECS[at.row];
     let hint = match spec.kind {
         Kind::List if at.item.is_some() => "a add · e edit · x remove · J K move · esc back",
+        Kind::Sections if at.item.is_some() => "space show or hide · e heading · J K move · esc back",
         Kind::Switch | Kind::Choice(_) => "← → change · r default · q closes",
         Kind::Number { .. } | Kind::Time => "← → change · shift: more · enter types it · r default · q closes",
         Kind::Many(_) => "← → pick · space flips · or its number · r default · q closes",
-        Kind::List => "enter opens it · r default · q closes",
-        Kind::Path => "enter types it · r default · q closes",
+        Kind::List | Kind::Sections => "enter opens it · r default · q closes",
+        Kind::Text | Kind::Path => "enter types it · r default · q closes",
     };
     let mut about = vec![Line::styled(spec.about, fg(TEXT))];
     if spec.kind == Kind::Path {
         about.push(Line::styled(setting_text(spec.key), fg(DIM)));
+    }
+    // the stand-up as these settings make it, in up to half of the screen
+    if let Some(p) = preview.filter(|_| spec.group == "Stand-up") {
+        about.extend([Line::raw(""), Line::styled("Your stand-up now:", bold(MAUVE))]);
+        let room = (area.height / 2).saturating_sub(5) as usize;
+        let text = standup_text(p);
+        let cut = text.len().saturating_sub(room);
+        about.extend(
+            text.into_iter()
+                .take(room)
+                .map(|l| Line::from(l.spans.iter().map(|s| Span::styled(clip(&s.content, w.saturating_sub(6) as usize), l.style)).collect::<Vec<_>>())),
+        );
+        if cut > 0 {
+            about.push(Line::styled(format!("↓ {cut} more"), fg(DIM)));
+        }
     }
     let foot_h = Paragraph::new(about.clone()).wrap(Wrap { trim: true }).line_count(w.saturating_sub(6)) as u16;
     let (r, block) = overlay(f, centered(area, w, lines.len() as u16 + foot_h + 7), "settings", hint, MAUVE);
@@ -1136,53 +1160,30 @@ fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, sc: &
     f.render_widget(Paragraph::new(about).wrap(Wrap { trim: true }), foot);
 }
 
-fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value), sc: &mut Scroll) {
-    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let items = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    let item = |icon: &str, color: Rgb, text: String| Line::from(vec![Span::styled(format!("  {icon} "), fg(color)), Span::styled(text, fg(TEXT))]);
-    let mut lines = vec![Line::from(vec![Span::styled("Yesterday", bold(GREEN)), Span::styled(format!("  {}", s(&y["window"]["label"])), fg(DIM))])];
-    let before = lines.len();
-    lines.extend(items(&y["done"]).iter().map(|x| item("✔", GREEN, s(&x["title"]))));
-    lines.extend(items(&y["moved"]).iter().map(|x| item("→", BLUE, format!("{} ({} → {})", s(&x["title"]), s(&x["from"]), s(&x["to"])))));
-    lines.extend(items(&y["commits"]).iter().map(|x| item("◇", MAUVE, format!("{}: {}", s(&x["project"]), s(&x["subject"])))));
-    if lines.len() == before {
-        lines.push(item("·", DIM, "nothing recorded".into()));
-    }
+/// A stand-up's lines as they will be pasted, with the headings picked out in colour.
+fn standup_text((y, t): &(Value, Value)) -> Vec<Line<'static>> {
+    board::standup_lines(y, t).into_iter().map(|(head, l)| Line::styled(l, if head { bold(BLUE) } else { fg(TEXT) })).collect()
+}
 
-    lines.extend([Line::raw(""), Line::styled("Today", bold(BLUE))]);
-    let before = lines.len();
-    let mut seen = HashSet::new();
-    for (key, icon, color) in [("doing", "▶", YELLOW), ("due_today", "◷", YELLOW), ("overdue", "◷", RED)] {
-        for x in items(&t[key]) {
-            if seen.insert(s(&x["id"])) {
-                let late = if key == "overdue" { " (overdue)" } else { "" };
-                lines.push(item(icon, color, format!("{}{late}", s(&x["title"]))));
-            }
-        }
-    }
-    if lines.len() == before {
-        lines.push(item("·", DIM, "nothing in progress or due".into()));
-    }
-
-    lines.extend([Line::raw(""), Line::styled("Blockers", bold(RED))]);
-    let blocked = items(&t["blocked"]);
-    if blocked.is_empty() {
-        lines.push(item("✔", GREEN, "None".into()));
-    }
-    lines.extend(blocked.iter().map(|x| item("⊘", RED, format!("{}: {}", s(&x["title"]), s(&x["blocked_reason"])))));
+/// The stand-up, exactly as y copies it; what isn't part of it (warnings, the last report) follows under a line.
+fn standup(f: &mut Frame, area: Rect, sd: &(Value, Value), sc: &mut Scroll) {
+    let mut lines = standup_text(sd);
+    let t = &sd.1;
     // both halves come from one read of the commits, so their warnings are the same
-    let warnings: Vec<String> = items(&t["warnings"]).iter().map(s).collect();
-    if !warnings.is_empty() {
-        lines.extend([Line::raw(""), Line::styled("Note", bold(YELLOW))]);
-        lines.extend(warnings.into_iter().map(|w| item("!", YELLOW, w)));
-    }
-    if let Some(r) = t["last_report"]["text"].as_str() {
-        lines.extend([Line::raw(""), Line::styled("Last report", bold(MAUVE)), Line::styled(format!("  {r}"), fg(DIM))]);
-    }
-
+    let warnings: Vec<&str> = t["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let report = t["last_report"]["text"].as_str();
     let w = 76.min(area.width);
+    if !warnings.is_empty() || report.is_some() {
+        lines.extend([Line::raw(""), Line::styled("─".repeat(w.saturating_sub(6) as usize), fg(SUBTLE)), Line::styled("not copied", fg(DIM))]);
+    }
+    lines.extend(warnings.iter().map(|w| Line::styled(format!("! {w}"), fg(YELLOW))));
+    if let Some(r) = report {
+        lines.push(Line::styled("Last report", bold(MAUVE)));
+        lines.extend(r.lines().map(|l| Line::styled(l.to_string(), fg(DIM))));
+    }
     let rows = Paragraph::new(lines.clone()).wrap(Wrap { trim: false }).line_count(w.saturating_sub(6));
-    let (r, block) = overlay(f, centered(area, w, rows as u16 + 3), "stand-up", "j k scroll · q closes", BLUE);
+    let title = format!("stand-up · since {}", sd.0["window"]["label"].as_str().unwrap_or("yesterday"));
+    let (r, block) = overlay(f, centered(area, w, rows as u16 + 3), &title, "y copy · , format · j k scroll · q closes", BLUE);
     scrolling(f, r, block, lines, sc);
 }
 

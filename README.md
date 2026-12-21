@@ -133,7 +133,8 @@ huddle
 | To | Do this |
 |---|---|
 | See the board | Run `huddle` in a terminal (it refreshes every 2 s, so you can watch Claude change it) |
-| Get a stand-up | Say "scrum" to Claude, or press `s` on the board |
+| Get a stand-up | Say "scrum" to Claude, press `s` on the board (`y` copies it) or run `huddle standup`: all three give the same text |
+| Change its format | Press `,` on the stand-up: headings, their order, Markdown, Slack, Teams or plain, and what the lines carry, with a live preview |
 | Find your data | `~/.local/share/huddle/scrum.db`, or the `db` in your config file; `huddle config` says which ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
 | Change settings | Press `,` on the board: pick a setting with `↑` `↓` and change it with `←` `→` (theme, focus length, end of day), `space` or `1`–`7` (the days you work) or `enter` (the Definition of Done, the board file); `r` goes back to the default. Or `huddle config set github true`. Either one keeps the comments in your config file. Or edit it yourself: `huddle config init` writes a commented config file (`huddle config path` says where): board file, work week, end of day, focus length, light or mono theme, 256 colours, intro on/off ([TR-DATA-8](docs/requirements/technical-requirements.md#data-storage)) |
 | Read a whole task | Press `enter` on it: description, subtasks, time and history; `E` writes the description, `f` starts focus, `esc` closes |
@@ -159,6 +160,7 @@ claude mcp add -s user huddle -- huddle mcp
 | `huddle list` | Lists open tasks, most urgent first, 50 at a time (`--limit`, `--offset`; `--all` adds done ones, `--deleted` lists the trash) |
 | `huddle show 12` | Prints one task in full: subtasks, notes, time and history |
 | `huddle notes --task 12` | Lists notes, newest first |
+| `huddle standup` | Prints your stand-up, ready to paste, in the format you set |
 | `huddle facts today` | Prints what a stand-up needs: doing, due, overdue, blocked, commits |
 | `huddle report week` | Prints the week in numbers: done per day, streak, cycle time, hours blocked |
 | `huddle sprint show current` | Prints sprint progress and the burndown |

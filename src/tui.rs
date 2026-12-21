@@ -155,7 +155,7 @@ fn stepped(spec: &Spec, up: bool, big: bool) -> Option<String> {
             let t = step((h * 60 + m) as i64, up, if big { 60 } else { 15 }, 0, 23 * 60 + 59);
             Some(format!("{:02}:{:02}", t / 60, t % 60))
         }
-        Kind::Many(_) | Kind::List | Kind::Path => None,
+        Kind::Many(_) | Kind::List | Kind::Sections | Kind::Text | Kind::Path => None,
     }
 }
 
@@ -328,6 +328,11 @@ pub struct State {
     pub standup: Option<(Value, Value)>,
     /// the stand-up while git reads the commits on another thread (T-9): the answer comes on this channel
     pub standup_wait: Option<Receiver<CommitLog>>,
+    /// your stand-up as it is now, for the preview on the settings screen; its commits follow when git has read them
+    pub preview: Option<(Value, Value)>,
+    preview_wait: Option<Receiver<CommitLog>>,
+    /// text to put on the clipboard, which the event loop writes to the terminal
+    pub copy: Option<String>,
     pub report: Option<(Value, Instant)>,
     pub sprint_view: Option<(Value, Instant)>,
     pub task_page: Option<TaskPage>,
@@ -379,6 +384,9 @@ impl State {
             prompt: None,
             standup: None,
             standup_wait: None,
+            preview: None,
+            preview_wait: None,
+            copy: None,
             report: None,
             sprint_view: None,
             task_page: None,
@@ -481,32 +489,54 @@ fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Opens the stand-up. Reading commits runs git in every registered repo, which can be slow (up to
-/// `GIT_TIMEOUT` a repo), so it runs on another thread while the screen says it's loading; with no repos
-/// registered there is nothing to wait for.
-fn open_standup(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+/// Reads the commits a stand-up needs. That runs git in every registered repo, which can be slow (up to
+/// `GIT_TIMEOUT` a repo), so it runs on another thread; with no repos registered there is nothing to wait for.
+fn read_commits(db: &Connection, now: i64) -> Result<Option<Receiver<CommitLog>>> {
     let repos = board::list_projects(db)?;
     if repos.is_empty() {
-        s.standup = Some(board::standup(db, &CommitLog::default(), now)?);
-        return Ok(());
+        return Ok(None);
     }
     let (tx, rx) = channel();
     let from = board::commit_span("last_workday", now);
     std::thread::spawn(move || {
         let _ = tx.send(board::git_commits(&repos, from, now, board::GIT_TIMEOUT));
     });
-    s.standup_wait = Some(rx);
+    Ok(Some(rx))
+}
+
+/// Opens the stand-up, or says it's loading while git reads the commits.
+fn open_standup(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+    s.standup_wait = read_commits(db, now)?;
+    if s.standup_wait.is_none() {
+        s.standup = Some(board::standup(db, &CommitLog::default(), now)?);
+    }
     Ok(())
 }
 
-/// Shows the stand-up once its commits have arrived.
+/// Opens the settings, with today's stand-up to preview its format on: without commits at first.
+fn open_settings(s: &mut State, db: &Connection, now: i64) -> Result<()> {
+    s.settings = Some(Settings::default());
+    s.preview = Some(board::standup(db, &CommitLog::default(), now)?);
+    s.preview_wait = read_commits(db, now)?;
+    Ok(())
+}
+
+/// What a commit reader has sent; None while it is still reading.
+fn arrived(rx: &Option<Receiver<CommitLog>>) -> Option<CommitLog> {
+    match rx.as_ref()?.try_recv() {
+        Ok(log) => Some(log),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(CommitLog { warnings: vec!["reading commits failed, so they are left out".into()], ..Default::default() }),
+    }
+}
+
+/// Shows the stand-up, and the one the settings preview, once their commits have arrived.
 fn take_standup(s: &mut State, db: &Connection, now: i64) {
-    let Some(rx) = &s.standup_wait else { return };
-    let log = match rx.try_recv() {
-        Ok(log) => log,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => CommitLog { warnings: vec!["reading commits failed, so they are left out".into()], ..Default::default() },
-    };
+    if let Some(log) = arrived(&s.preview_wait) {
+        s.preview_wait = None;
+        s.preview = board::standup(db, &log, now).ok().or(s.preview.take());
+    }
+    let Some(log) = arrived(&s.standup_wait) else { return };
     s.standup_wait = None;
     match board::standup(db, &log, now) {
         Ok(sd) => s.standup = Some(sd),
@@ -609,7 +639,7 @@ pub fn screen_open(s: &State) -> bool {
 fn settings_key(s: &mut State, at: Settings, k: &str, db: &Connection, now: i64) -> Result<()> {
     let spec = &SPECS[at.row];
     if let Some(i) = at.item {
-        return list_key(s, spec, at, i, k);
+        return if spec.kind == Kind::Sections { sections_key(s, spec, at, i, k) } else { list_key(s, spec, at, i, k) };
     }
     let (up, big) = (matches!(k, "right" | "l" | "shift-right" | "L"), matches!(k, "shift-left" | "shift-right" | "H" | "L"));
     match (k, spec.kind) {
@@ -630,7 +660,7 @@ fn settings_key(s: &mut State, at: Settings, k: &str, db: &Connection, now: i64)
                 save_setting(s, spec, Some(&crate::config::toml_value(spec.key, &v)))?;
             }
         }
-        ("return" | " ", Kind::List) => s.settings = Some(Settings { item: Some(0), ..at }),
+        ("return" | " ", Kind::List | Kind::Sections) => s.settings = Some(Settings { item: Some(0), ..at }),
         ("return" | " ", _) => ask(s, spec.name, &setting_text(spec.key), Action::Setting(spec.key)),
         ("r", _) => save_setting(s, spec, None)?,
         _ => settings_update_key(s, k, db, now)?,
@@ -662,6 +692,45 @@ fn list_key(s: &mut State, spec: &Spec, at: Settings, i: usize, k: &str) -> Resu
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// The stand-up's parts as the settings screen lists them: those shown, in order, then the rest. Each is its part,
+/// its heading, and whether it shows.
+pub fn section_rows() -> Vec<(&'static str, String, bool)> {
+    let on = &crate::config::get().standup_sections;
+    let off = crate::config::PARTS.iter().filter(|(p, _)| on.iter().all(|(o, _)| o != p));
+    on.iter().map(|(p, h)| (*p, h.clone(), true)).chain(off.map(|(p, h)| (*p, h.to_string(), false))).collect()
+}
+
+/// Keys while the stand-up's sections are open: space shows or hides one, e or enter writes its heading, J and K move it.
+fn sections_key(s: &mut State, spec: &Spec, at: Settings, i: usize, k: &str) -> Result<()> {
+    let mut rows = section_rows();
+    let i = i.min(rows.len() - 1);
+    let part = rows[i].0;
+    match k {
+        " " | "x" => rows[i].2 = !rows[i].2,
+        "e" | "return" if rows[i].2 => {
+            ask(s, &format!("Heading for {part}"), &rows[i].1, Action::Item(spec.key, Some(i)));
+            return Ok(());
+        }
+        "J" | "shift-down" if rows.get(i + 1).is_some_and(|r| r.2) && rows[i].2 => rows.swap(i, i + 1),
+        "K" | "shift-up" if i > 0 && rows[i].2 => rows.swap(i, i - 1),
+        "q" | "escape" | "up" | "k" | "wheelup" | "down" | "j" | "wheeldown" => {
+            let item = match k {
+                "q" | "escape" => None,
+                "up" | "k" | "wheelup" => Some(i.saturating_sub(1)),
+                _ => Some((i + 1).min(rows.len() - 1)),
+            };
+            s.settings = Some(Settings { item, ..at });
+            return Ok(());
+        }
+        _ => return Ok(()),
+    }
+    let shown: Vec<String> = rows.iter().filter(|r| r.2).map(|(p, h, _)| format!("{p}: {h}")).collect();
+    save_items(s, spec, &shown)?;
+    // the cursor stays on the part it was on, wherever that went
+    s.settings = Some(Settings { item: section_rows().iter().position(|r| r.0 == part), ..at });
     Ok(())
 }
 
@@ -720,6 +789,17 @@ fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             toggle_focus(s, db, Some(&t), now)
         };
     }
+    if let (Some((y, t)), "y") = (&s.standup, k) {
+        s.copy = Some(board::standup_text(y, t));
+        s.msg = "stand-up copied; if your terminal blocks that, huddle standup prints it".into();
+        return Ok(());
+    }
+    if s.standup.is_some() && k == "," {
+        s.standup = None;
+        open_settings(s, db, now)?;
+        s.settings = SPECS.iter().position(|x| x.group == "Stand-up").map(|row| Settings { row, ..Default::default() });
+        return Ok(());
+    }
     let sc = &mut s.scroll;
     let page = sc.height.saturating_sub(1).max(1);
     match k {
@@ -742,6 +822,19 @@ fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// Text as base64, for the terminal's clipboard escape code.
+fn base64(text: &str) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in text.as_bytes().chunks(3) {
+        let n = c.iter().fold(0, |n, b| n << 8 | *b as usize) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[n >> (18 - 6 * i) & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// f: stops the focus session if one runs, or starts one on the task.
@@ -929,7 +1022,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
         }
         Action::Setting(key) => {
             let Some(spec) = SPECS.iter().find(|x| x.key == key) else { return Ok(()) };
-            if v.is_empty() {
+            if v.is_empty() && spec.kind != Kind::Text {
                 return Ok(()); // like an empty due date: keeps what's there; r goes back to the default
             }
             if spec.kind == Kind::Path {
@@ -942,6 +1035,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             let mut items = setting_items(key);
             match place {
                 _ if v.is_empty() => return Ok(()),
+                Some(i) if i < items.len() && spec.kind == Kind::Sections => items[i] = format!("{}: {v}", section_rows()[i].0),
                 Some(i) if i < items.len() => items[i] = v.into(),
                 _ => items.push(v.into()),
             }
@@ -993,7 +1087,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "q" => s.quit = true,
         "?" => s.help = true,
-        "," => s.settings = Some(Settings::default()),
+        "," => open_settings(s, db, now)?,
         "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
         "S" => s.sprint_view = Some((board::sprint_detail(db, "current", now)?, Instant::now())),
@@ -1261,6 +1355,13 @@ fn run(term: &mut ratatui::DefaultTerminal, db: &Connection, s: &mut State, file
         let t = Instant::now();
         tick(s, db, t, now());
         term.draw(|f| ui::draw(f, s, &b, &ui::View { now: now(), t, file }))?;
+        if let Some(text) = s.copy.take() {
+            // OSC 52: the terminal puts it on the clipboard of the machine it runs on, over SSH too
+            use std::io::Write;
+            let mut out = stdout();
+            write!(out, "\x1b]52;c;{}\x07", base64(&text))?;
+            out.flush()?;
+        }
         // ~30 fps while something moves, otherwise sleep until the next refresh or key
         if !event::poll(ui::next_frame(s, t).min(REFRESH.saturating_sub(loaded.elapsed())))? {
             continue;
@@ -1786,7 +1887,20 @@ mod tests {
         paste(&mut s, &std::env::temp_dir().to_string_lossy());
         keys(&mut s, &db, &["return"]);
         assert!(s.err && s.prompt.is_some() && s.msg.contains("is a folder"), "{}", s.msg);
-        keys(&mut s, &db, &["escape", "U"]); // nothing known to install
+        // the stand-up's sections: order, headings, and which show, with the preview following
+        keys(&mut s, &db, &["escape"]);
+        s.settings = row("standup_sections");
+        keys(&mut s, &db, &["return", "down", "down", "K", "K", "e", "ctrl-u", "S", "t", "u", "c", "k", "return", "down", " "]);
+        assert_eq!(c().standup_sections, [("blockers", "Stuck".to_string()), ("today", "Today".to_string())]);
+        assert_eq!(s.settings.unwrap().item, Some(2)); // yesterday, now last and off
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "☐ yesterday") && has(&lines, "**Stuck**") && !has(&lines, "**Yesterday**"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["U"]); // means nothing while the list is open
+        assert!(!s.upgrade);
+        s.settings = row("standup_empty");
+        keys(&mut s, &db, &["return", "ctrl-u", "-", "return"]);
+        assert_eq!(c().standup_empty, "-");
+        keys(&mut s, &db, &["U"]); // nothing known to install
         assert!(!s.upgrade && s.msg.contains("press c"));
         s.update = Some("99.0.0".into());
         keys(&mut s, &db, &["U"]);
@@ -1814,8 +1928,14 @@ mod tests {
             // one line a setting: nothing wraps, so each row starts with a name, a group or nothing
             keys(&mut s, &db, &["down"]);
         }
+        // the stand-up's rows show it as they make it, reached with , from the stand-up itself
+        board::add_task(&db, &NewTask { title: "Ship it", status: Some("doing"), ..Default::default() }, now()).unwrap();
+        keys(&mut s, &db, &["q", "s", ","]);
+        let lines = sized(&mut s, &b, now(), 80, 24);
+        assert!(has(&lines, "▶ Sections") && has(&lines, "Your stand-up now:") && has(&lines, "**Yesterday**"), "{}", lines.join("\n"));
         if std::env::var_os("SHOW_SCREEN").is_some() {
             println!("{}", lines.join("\n"));
+            println!("{}", sized(&mut s, &b, now(), 120, 40).join("\n"));
         }
     }
 
@@ -1896,7 +2016,11 @@ mod tests {
             tick(&mut s, &db, Instant::now(), now());
         }
         assert!(s.standup.is_some() && s.standup_wait.is_none());
-        assert!(has(&screen(&mut s, &board_now(&db), now()), "Ship it"));
+        assert!(has(&screen(&mut s, &board_now(&db), now()), "- Ship it"));
+        // shown as it will be pasted, and y copies exactly that
+        keys(&mut s, &db, &["y"]);
+        assert!(s.copy.take().unwrap().starts_with("**Yesterday**\n- ") && s.standup.is_some());
+        assert_eq!(["", "M", "Ma", "Man", "• é"].map(base64), ["", "TQ==", "TWE=", "TWFu", "4oCiIMOp"]);
         keys(&mut s, &db, &["escape", "s", "q"]); // closing while it loads drops the answer
         assert!(!screen_open(&s) && !s.quit);
         tick(&mut s, &db, Instant::now(), now());

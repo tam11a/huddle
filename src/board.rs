@@ -2480,7 +2480,149 @@ pub fn facts(db: &Connection, period: &str, now: i64) -> Result<Value> {
     if !PERIODS.contains(&period) {
         return err(format!("period must be one of {}", PERIODS.join(", ")));
     }
-    facts_from(db, period, now, &commits(db, commit_span(period, now), now))
+    let log = commits(db, commit_span(period, now), now);
+    if period == "last_workday" {
+        // the whole stand-up comes with the day it starts from, so Claude, the CLI and the board give the same one
+        let (mut y, t) = standup(db, &log, now)?;
+        y["formatted"] = standup_text(&y, &t).into();
+        return Ok(y);
+    }
+    facts_from(db, period, now, &log)
+}
+
+/// The stand-up as it is pasted, in the format the config file sets, from its two halves.
+pub fn standup_text(y: &Value, t: &Value) -> String {
+    standup_lines(y, t).into_iter().map(|(_, l)| l).collect::<Vec<_>>().join("\n")
+}
+
+/// The stand-up's lines, and whether each is a heading.
+pub fn standup_lines(y: &Value, t: &Value) -> Vec<(bool, String)> {
+    let c = crate::config::get();
+    let (bold, bullet) = match c.standup_style {
+        "slack" => ("*", "• "),
+        "teams" => ("**", "• "),
+        "plain" => ("", "- "),
+        _ => ("**", "- "),
+    };
+    let mut out = vec![];
+    if !c.standup_intro.is_empty() {
+        out.push((false, printable(&c.standup_intro, false)));
+    }
+    for (part, heading) in &c.standup_sections {
+        // the blank line also keeps Markdown from reading the heading as part of the list above it
+        if !out.is_empty() {
+            out.push((false, String::new()));
+        }
+        out.push((true, format!("{bold}{}{bold}", printable(heading, false))));
+        let mut items = match *part {
+            "yesterday" => standup_yesterday(y),
+            "today" => standup_today(t),
+            _ => list(&t["blocked"]).map(|x| standup_item(x, t, &[], x["blocked_reason"].as_str())).collect(),
+        };
+        if items.is_empty() {
+            items.push(c.standup_empty.clone());
+        }
+        out.extend(items.into_iter().map(|i| (false, format!("{bullet}{}", printable(&i, false)))));
+    }
+    out
+}
+
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+
+fn included(what: &str) -> bool {
+    crate::config::get().standup_include.contains(&what)
+}
+
+/// One task's line: "web: Fix login (#12, 1h05, in review): waiting for a key", with only what the format includes.
+fn standup_item(x: &Value, half: &Value, marks: &[&str], reason: Option<&str>) -> String {
+    let text = |k: &str| x[k].as_str().unwrap_or("");
+    let mut about: Vec<&str> = vec![];
+    if included("ids") {
+        about.push(text("id"));
+    }
+    if included("time") {
+        about.extend(list(&half["time"]["tasks"]).find(|e| e["id"] == x["id"]).and_then(|e| e["time"].as_str()));
+    }
+    about.extend(marks);
+    let project = if included("projects") && !text("project").is_empty() { format!("{}: ", text("project")) } else { String::new() };
+    let about = if about.is_empty() { String::new() } else { format!(" ({})", about.join(", ")) };
+    let reason = reason.map(|r| format!(": {r}")).unwrap_or_default();
+    format!("{project}{}{about}{reason}", text("title"))
+}
+
+/// What was finished and moved on the last workday, then its pull requests and commits, listed or summed up.
+fn standup_yesterday(y: &Value) -> Vec<String> {
+    let mut out: Vec<String> = list(&y["done"]).map(|x| standup_item(x, y, &[], None)).collect();
+    out.extend(list(&y["moved"]).map(|x| {
+        let mark = match x["to"].as_str().unwrap_or("") {
+            "doing" => "started".to_string(),
+            "review" => "in review".into(),
+            "blocked" => "blocked".into(),
+            to => format!("moved to {to}"),
+        };
+        standup_item(x, y, &[&mark], None)
+    }));
+    let of = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
+    let prs: Vec<&Value> = list(&y["pull_requests"]).collect();
+    if included("pull_requests") {
+        out.extend(prs.iter().map(|x| {
+            let what = of(x, "what");
+            let project = if included("projects") { format!("{} ", of(x, "project")) } else { String::new() };
+            format!("{}{} {project}PR #{}: {}", what[..1].to_uppercase(), &what[1..], x["number"], of(x, "title"))
+        }));
+    } else if !prs.is_empty() {
+        let n = |what: &str| prs.iter().filter(|x| x["what"] == what).count();
+        let parts: Vec<String> = ["opened", "merged", "reviewed"].iter().filter(|w| n(w) > 0).map(|w| format!("{} {w}", n(w))).collect();
+        out.push(format!("Pull requests: {}", parts.join(", ")));
+    }
+    // the same subject twice (a rebased or cherry-picked commit) and one that only repeats a finished task say nothing new
+    let mut seen: Vec<String> = list(&y["done"]).map(|x| of(x, "title").to_lowercase()).collect();
+    let mut commits: Vec<&Value> = vec![];
+    for x in list(&y["commits"]) {
+        let subject = of(x, "subject").to_lowercase();
+        if !seen.contains(&subject) {
+            seen.push(subject);
+            commits.push(x);
+        }
+    }
+    if included("commits") {
+        out.extend(commits.iter().map(|x| if included("projects") { format!("{}: {}", of(x, "project"), of(x, "subject")) } else { of(x, "subject") }));
+    } else if !commits.is_empty() {
+        let mut per: Vec<(String, usize)> = vec![];
+        for x in &commits {
+            match per.iter_mut().find(|(p, _)| *p == of(x, "project")) {
+                Some((_, n)) => *n += 1,
+                None => per.push((of(x, "project"), 1)),
+            }
+        }
+        out.push(format!("Commits: {}", per.iter().map(|(p, n)| format!("{n} in {p}")).collect::<Vec<_>>().join(", ")));
+    }
+    out
+}
+
+/// What's in progress, then what's due today or overdue, each task once.
+fn standup_today(t: &Value) -> Vec<String> {
+    let has = |k: &str, x: &Value| list(&t[k]).any(|o| o["id"] == x["id"]);
+    let mut seen = vec![];
+    let mut out = vec![];
+    for x in ["doing", "due_today", "overdue"].iter().flat_map(|k| list(&t[k])) {
+        // a blocked task is under blockers, not something to do today
+        if seen.contains(&&x["id"]) || has("blocked", x) {
+            continue;
+        }
+        seen.push(&x["id"]);
+        let marks: &[&str] = if has("overdue", x) {
+            &["overdue"]
+        } else if has("due_today", x) {
+            &["due today"]
+        } else {
+            &[]
+        };
+        out.push(standup_item(x, t, marks, None));
+    }
+    out
 }
 
 /// The stand-up's two halves, last_workday and today, from one read of the commits.
@@ -2505,18 +2647,18 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
     let live = |cond: &str| tasks(db, &format!("{TASK_SELECT} WHERE t.deleted_at IS NULL AND {cond}"), vec![Sql::Integer(from), Sql::Integer(to)]);
 
     // last status change per task in the window, ignoring moves to done (those are in `done`)
-    let mut moved: Vec<(i64, String, String, String)> = vec![];
+    let mut moved: Vec<(i64, String, String, String, Option<String>)> = vec![];
     let mut q = db.prepare(
-        "SELECT e.task_id, e.payload, t.title FROM events e JOIN tasks t ON t.id = e.task_id
+        "SELECT e.task_id, e.payload, t.title, p.slug FROM events e JOIN tasks t ON t.id = e.task_id LEFT JOIN projects p ON p.id = t.project_id
         WHERE e.type = 'task.status' AND e.created_at >= ?1 AND e.created_at < ?2 AND t.deleted_at IS NULL ORDER BY e.created_at",
     )?;
-    for row in q.query_map([from, to], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
-        let (id, payload, title) = row?;
+    for row in q.query_map([from, to], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get(3)?)))? {
+        let (id, payload, title, project) = row?;
         let p: Value = serde_json::from_str(&payload).unwrap_or_default();
         let (pf, pt) = (p["from"].as_str().unwrap_or("").to_string(), p["to"].as_str().unwrap_or("").to_string());
         match moved.iter_mut().find(|m| m.0 == id) {
             Some(m) => m.3 = pt,
-            None => moved.push((id, title, pf, pt)),
+            None => moved.push((id, title, pf, pt, project)),
         }
     }
     let decisions: Vec<String> = db
@@ -2543,7 +2685,7 @@ pub fn facts_from(db: &Connection, period: &str, now: i64, log: &CommitLog) -> R
         "done": live("t.done_at >= ?1 AND t.done_at < ?2 ORDER BY t.done_at")?.iter().map(Task::brief).collect::<Value>(),
         "added": live("t.created_at >= ?1 AND t.created_at < ?2")?.iter().map(Task::brief).collect::<Value>(),
         "moved": moved.into_iter().filter(|m| m.3 != "done" && m.2 != m.3)
-            .map(|(id, title, from, to)| json!({ "id": fmt_id(id), "title": title, "from": from, "to": to })).collect::<Value>(),
+            .map(|(id, title, from, to, project)| json!({ "id": fmt_id(id), "title": title, "project": project, "from": from, "to": to })).collect::<Value>(),
         "doing": briefs(&|t| t.status == "doing"),
         "review": briefs(&|t| t.status == "review"),
         "blocked": briefs(&|t| t.status == "blocked"),
@@ -3034,6 +3176,53 @@ mod tests {
         assert!(facts(&db, "today", wed).unwrap().get("warnings").is_none()); // nothing wrong, no key
         db.execute_batch("DROP TABLE projects").unwrap();
         assert!(commits(&db, mon, wed).warnings[0].contains("couldn't read the registered projects"));
+    }
+
+    #[test]
+    fn the_stand_up_is_written_in_the_users_format() {
+        let y = json!({
+            "done": [{ "id": "#1", "title": "Fix login", "project": "web" }],
+            "moved": [{ "id": "#2", "title": "Card form", "project": "web", "from": "doing", "to": "review" }],
+            "pull_requests": [{ "what": "merged", "project": "web", "number": 7, "title": "Login" }],
+            "commits": [
+                { "project": "web", "subject": "Fix login" },
+                { "project": "web", "subject": "Tidy up" },
+                { "project": "web", "subject": "Tidy up" },
+                { "project": "api", "subject": "Add a \u{1b}[31mroute" },
+            ],
+            "time": { "tasks": [{ "id": "#1", "time": "1h05" }] },
+        });
+        let t = json!({
+            "doing": [{ "id": "#3", "title": "Search" }],
+            "due_today": [{ "id": "#3", "title": "Search" }],
+            "overdue": [{ "id": "#4", "title": "Upload" }, { "id": "#5", "title": "Docs" }],
+            "blocked": [{ "id": "#4", "title": "Upload", "blocked_reason": "no bucket" }],
+            "time": { "tasks": [] },
+        });
+        // as it is out of the box: the finished task's own commit and the repeated one say nothing new
+        assert_eq!(
+            standup_text(&y, &t),
+            "**Yesterday**\n- Fix login\n- Card form (in review)\n- Merged PR #7: Login\n- Tidy up\n- Add a [31mroute\n\n\
+             **Today**\n- Search (due today)\n- Docs (overdue)\n\n**Blockers**\n- Upload: no bucket"
+        );
+        let set = |k: &str, v: &str| crate::config::set(k, v).unwrap();
+        set("standup_sections", "[\"blockers: Stuck\", \"yesterday: Done\"]");
+        set("standup_style", "\"slack\"");
+        set("standup_include", "[\"ids\", \"projects\", \"time\"]");
+        set("standup_intro", "\"Morning!\"");
+        assert_eq!(
+            standup_text(&y, &t),
+            "Morning!\n\n*Stuck*\n• Upload (#4): no bucket\n\n*Done*\n• web: Fix login (#1, 1h05)\n• web: Card form (#2, in review)\n\
+             • Pull requests: 1 merged\n• Commits: 1 in web, 1 in api"
+        );
+        // plain, teams, and what an empty section says
+        set("standup_sections", "[\"today\"]");
+        set("standup_intro", "\"\"");
+        set("standup_empty", "\"Nothing yet\"");
+        set("standup_style", "\"plain\"");
+        assert_eq!(standup_text(&json!({}), &json!({})), "Today\n- Nothing yet");
+        set("standup_style", "\"teams\"");
+        assert_eq!(standup_text(&json!({}), &json!({})), "**Today**\n• Nothing yet");
     }
 
     #[test]

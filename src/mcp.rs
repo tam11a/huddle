@@ -647,7 +647,7 @@ fn tools() -> Value {
         },
         {
             "name": "facts",
-            "description": "Everything a stand-up, plan, end-of-day or weekly review needs: done, moved, doing, review, blocked, due today, overdue, decisions, the user's commits, the last report, and sprints running or over (ended but not closed: say it needs closing).",
+            "description": "Everything a stand-up, plan, end-of-day or weekly review needs: done, moved, doing, review, blocked, due today, overdue, decisions, the user's commits, the last report, and sprints running or over (ended but not closed: say it needs closing). For last_workday, `formatted` is the whole stand-up written in the user's own format: give it word for word.",
             "annotations": read_only,
             "inputSchema": { "type": "object", "required": ["period"], "properties": {
                 "period": { "type": "string", "enum": PERIODS, "description": "last_workday is the most recent day with any activity" },
@@ -1041,7 +1041,7 @@ mod tests {
         }
         let standup = rpc(&db, "prompts/get", json!({ "name": "standup", "arguments": { "extra": "mention the outage" } }));
         let text = standup["result"]["messages"][0]["content"]["text"].as_str().unwrap();
-        assert!(text.contains("**Yesterday**") && text.ends_with("The user adds: mention the outage"));
+        assert!(text.contains("`formatted`") && text.ends_with("The user adds: mention the outage"));
         assert_eq!(rpc(&db, "prompts/get", json!({ "name": "nope" }))["error"]["code"], -32602);
     }
 }
