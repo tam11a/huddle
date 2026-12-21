@@ -954,7 +954,9 @@ fn offered(p: &Prompt, now: i64, w: usize, room: usize) -> Vec<Line<'static>> {
     let at = p.row.min(rows.len().saturating_sub(1));
     let top = (at + 1).saturating_sub(room);
     let many = p.offer.as_ref().is_some_and(Offer::many);
-    let name = rows.iter().map(|r| r.label.width()).max().unwrap_or(0).min(w / 2);
+    let widest = |of: fn(&Pick) -> &str| rows.iter().map(|r| of(r).width()).max().unwrap_or(0);
+    // notes give way to long names, down to a third of the row
+    let name = widest(|r| &r.label).min(w.saturating_sub(widest(|r| &r.note).min(w / 3) + 6));
     let line = |(i, r): (usize, &Pick)| {
         let mark = match (many, r.on) {
             (false, _) => "",
@@ -963,7 +965,7 @@ fn offered(p: &Prompt, now: i64, w: usize, room: usize) -> Vec<Line<'static>> {
         };
         let label = clip(&board::printable(&r.label, false), name);
         let label = format!("{mark}{label}{}", " ".repeat(name.saturating_sub(label.width())));
-        let note = clip(&r.note, w.saturating_sub(name + mark.width() + 4));
+        let note = clip(&board::printable(&r.note, false), w.saturating_sub(name + mark.width() + 4));
         let style = if i == at { bold(PINK) } else { fg(TEXT) };
         Line::from(vec![Span::styled(if i == at { "▶ " } else { "  " }, bold(PINK)), Span::styled(label, style), Span::styled(format!("  {note}"), fg(DIM))])
     };
@@ -1056,7 +1058,8 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("PgUp PgDn", "scroll a page"),
         ("g G  Home End", "go to the top or the end"),
         ("q  esc", "close it"),
-        ("E  f", "on a task page: write the description, focus"),
+        ("e  E", "on a task page: edit any field, the description"),
+        ("c  1-9  f", "its criteria, tick one, focus"),
         ("", ""),
         ("in a prompt", ""),
         ("↑ ↓", "pick from the list; typing filters it"),
@@ -1570,7 +1573,11 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         f,
         area,
         &format!("{} · {}", fmt_id(t.id), clip(&t.title, 50)),
-        if t.criteria.is_empty() { "E description · f focus · j k scroll · esc closes" } else { "1-9 check · E description · f focus · j k scroll · esc closes" },
+        if t.criteria.is_empty() {
+            "e edit · c criteria · f focus · j k scroll · esc closes"
+        } else {
+            "e edit · c criteria · 1-9 check · f focus · j k scroll · esc closes"
+        },
         COLUMN[i],
     );
     scrolling(f, r, block, lines, sc);

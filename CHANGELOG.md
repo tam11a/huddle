@@ -12,6 +12,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 - **Pick a project, tags, a due date or points from a list** on the board, instead of typing them from memory. The list narrows as you type, and a typed date shows the day it means (FR-TUI-13).
 - **Choose the project while adding a task,** with its priority, date and tags: `Fix login !high @web due:fri #bug`. `tab` lists the projects, and the prompt shows what it understood before you press `enter` (FR-TUI-13).
 - **Filters in the search:** `@project`, `#tag`, `!priority` and `due:date` narrow it, with or without words, and `@none` finds tasks with no project (FR-TUI-3).
+- **Edit everything about a task on its page:** `e` lists every field with what it holds, now including sprint, repeat rule, what it waits for and parent. `c` adds, rewords and removes acceptance criteria (FR-TUI-14). `u` undoes these too.
 
 ### Changed
 

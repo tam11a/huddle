@@ -693,7 +693,7 @@ fn check_criteria(db: &Connection, id: i64, which: &str, met: bool, now: i64) ->
     Ok(changed)
 }
 
-const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
+pub const RECUR: [&str; 4] = ["daily", "weekdays", "weekly", "monthly"];
 
 /// "daily", "weekdays", "weekly", "monthly"; "none" or "" clears.
 fn check_recur(r: &str) -> Result<Option<&'static str>> {

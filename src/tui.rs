@@ -72,6 +72,18 @@ pub fn load(db: &Connection, now: i64, week: bool) -> Result<Board> {
 pub enum Action {
     /// a new task, into the column the cursor was on when `a` was pressed (TB-1)
     Add(&'static str),
+    /// one of `FIELDS`, picked from the task page's list
+    Field(i64),
+    Status(i64),
+    Priority(i64),
+    Sprint(i64),
+    Repeat(i64),
+    Waits(i64),
+    Parent(i64),
+    /// a criterion picked to edit, or a new one typed
+    Criteria(i64),
+    /// the text of the criterion at this place
+    Criterion(i64, usize),
     Search,
     /// which project the board shows
     Show,
@@ -211,6 +223,8 @@ fn touched(p: &Patch) -> Vec<&'static str> {
         ("parent", p.parent.is_some()),
         ("recur", p.recur.is_some()),
         ("tags", p.tags.is_some()),
+        ("blocked_by", p.blocked_by.is_some()),
+        ("criteria", p.criteria.is_some()),
     ];
     set.iter().filter(|(_, on)| *on).map(|(f, _)| *f).collect()
 }
@@ -266,7 +280,12 @@ impl Prompt {
                 _ => return false,
             },
             // a comma means a list typed out, spaces and all
-            " " | "tab" if self.offer.as_ref().is_some_and(Offer::many) && !self.value.contains(',') => {
+            // and in a list of tasks a space is part of the title being looked for
+            " " | "tab"
+                if self.offer.as_ref().is_some_and(Offer::many)
+                    && !self.value.contains(',')
+                    && (k == "tab" || self.value.is_empty() || matches!(self.offer, Some(Offer::List { typed: Typed::New(_), .. }))) =>
+            {
                 if let Some(value) = picked.map(|p| p.value.clone()) {
                     self.flip(&value, None);
                     if !self.value.is_empty() {
@@ -663,6 +682,13 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
             let (priority, due, project) = (back("priority", &priority), back("due", &due), back("project", &project));
             let (sprint, points, parent, recur, tags) =
                 (back("sprint", &sprint), back("points", &points), back("parent", &parent), back("recur", &recur), back("tags", &tags));
+            let ids = p.blocked_by.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            let blocked_by = back("blocked_by", if ids.is_empty() { "none" } else { &ids });
+            let texts = p.criteria.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join("\n");
+            let criteria = back("criteria", if texts.is_empty() { "none" } else { &texts });
+            // a criterion that comes back is met again if it was
+            let met: Vec<String> = p.criteria.iter().enumerate().filter(|(_, c)| c.1).map(|(i, _)| (i + 1).to_string()).collect();
+            let check = back("criteria", &met.join(",")).filter(|m| !m.is_empty());
             let t = board::update_task(
                 db,
                 &p.id.to_string(),
@@ -681,9 +707,9 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
                     parent: parent.as_deref(),
                     recur: recur.as_deref(),
                     tags: tags.as_deref(),
-                    blocked_by: None,
-                    criteria: None,
-                    check: None,
+                    blocked_by: blocked_by.as_deref(),
+                    criteria: criteria.as_deref(),
+                    check: check.as_deref(),
                     uncheck: None,
                 },
                 now,
@@ -889,13 +915,14 @@ fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         s.msg = format!("{} criterion {n} {}", fmt_id(t.id), if met { "unchecked" } else { "met" });
         return Ok(());
     }
-    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "E" | "f")) {
-        return if k == "E" {
-            ask(s, "Description", &t.description, Action::Description(t.id));
-            Ok(())
-        } else {
-            toggle_focus(s, db, Some(&t), now)
-        };
+    if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone()).filter(|_| matches!(k, "e" | "return" | "E" | "c" | "f")) {
+        match k {
+            "E" => edit_field(s, db, &t, "description", now)?,
+            "c" => edit_field(s, db, &t, "criteria", now)?,
+            "f" => toggle_focus(s, db, Some(&t), now)?,
+            _ => edit_task(s, &t),
+        }
+        return Ok(());
     }
     if let (Some((y, t)), "y") = (&s.standup, k) {
         s.copy = Some(board::standup_text(y, t));
@@ -1010,6 +1037,140 @@ fn change(s: &mut State, db: &Connection, id: i64, p: &Patch, what: &str, go: bo
     s.msg = format!("{} {}: {what}", fmt_id(t.id), t.title);
     s.flash = Some((t.id, Instant::now()));
     Ok(())
+}
+
+/// Everything about a task that can be edited, in the order the task page lists it.
+const FIELDS: [&str; 13] = ["title", "description", "status", "priority", "due", "project", "tags", "points", "sprint", "repeats", "waits for", "parent", "criteria"];
+
+/// Lists a task's fields with what each holds now; picking one opens its own editor.
+fn edit_task(s: &mut State, t: &Task) {
+    let none = || "none".to_string();
+    let ids = |v: &[i64]| if v.is_empty() { none() } else { v.iter().map(|i| fmt_id(*i)).collect::<Vec<_>>().join(", ") };
+    let holds = |f: &str| match f {
+        "title" => t.title.clone(),
+        "description" => t.description.lines().next().map_or_else(none, String::from),
+        "status" => t.status.clone(),
+        "priority" => PRIORITY[t.priority as usize].into(),
+        "due" => t.due_at.map_or_else(none, crate::time::fmt_when),
+        "project" => t.project.clone().unwrap_or_else(none),
+        "tags" if !t.tags.is_empty() => t.tags.join(", "),
+        "points" => t.points.map_or_else(none, |p| p.to_string()),
+        "sprint" => t.sprint.clone().unwrap_or_else(none),
+        "repeats" => t.recur.clone().unwrap_or_else(none),
+        "waits for" => ids(&t.blocked_by),
+        "parent" => t.parent_id.map_or_else(none, fmt_id),
+        "criteria" if !t.criteria.is_empty() => format!("{}/{} met", t.met(), t.criteria.len()),
+        _ => none(),
+    };
+    let all = FIELDS.iter().map(|f| Pick::new(*f, *f, holds(f))).collect();
+    offer(s, &format!("Edit {}", fmt_id(t.id)), all, "", Typed::No, Action::Field(t.id));
+}
+
+/// Open tasks to pick from, by id and title, without the task itself.
+fn task_picks(b: &Board, but: i64) -> Vec<Pick> {
+    let mut open: Vec<&Task> = b.cols.iter().flatten().filter(|t| t.status != "done" && t.id != but).collect();
+    open.sort_by_key(|t| t.id);
+    open.into_iter().map(|t| Pick::new(fmt_id(t.id), format!("{} {}", fmt_id(t.id), t.title), t.project.clone().unwrap_or_default())).collect()
+}
+
+/// Opens the editor that fits one field: a list where there is something to pick, a line of text otherwise.
+fn edit_field(s: &mut State, db: &Connection, t: &Task, field: &str, now: i64) -> Result<()> {
+    let none = |what: &str| Pick::new("none", "none", what);
+    let several = |s: &mut State, label: &str, mut all: Vec<Pick>, typed: Typed, action: Action| {
+        all.sort_by_key(|p| !p.on);
+        ask(s, label, "", action);
+        if let Some(p) = &mut s.prompt {
+            p.offer = Some(Offer::List { all, many: true, typed });
+        }
+    };
+    match field {
+        "title" => ask(s, "Title", &t.title, Action::Title(t.id)),
+        "description" => ask(s, "Description", &t.description, Action::Description(t.id)),
+        "status" => {
+            let all = STATUSES.map(|x| Pick::new(x, x, "")).to_vec();
+            offer(s, "Status", all, &t.status, Typed::No, Action::Status(t.id));
+        }
+        "priority" => {
+            let all = PRIORITY.map(|x| Pick::new(x, x, "")).to_vec();
+            offer(s, "Priority", all, PRIORITY[t.priority as usize], Typed::No, Action::Priority(t.id));
+        }
+        "project" => {
+            let all = project_picks(&load(db, now, false)?);
+            offer(s, "Project", all, t.project.as_deref().unwrap_or(pick::NONE), Typed::No, Action::Project(t.id));
+        }
+        "points" => {
+            let on = t.points.map_or("none".into(), |p| p.to_string());
+            let mut all: Vec<Pick> = ["1", "2", "3", "5", "8", "13"].map(|p| Pick::new(p, p, "")).to_vec();
+            if t.points.is_some() && all.iter().all(|p| p.value != on) {
+                all.insert(0, Pick::new(&on, &on, "as it is"));
+            }
+            all.push(none("no points"));
+            offer(s, "Points", all, &on, Typed::Number, Action::Points(t.id));
+        }
+        "tags" => {
+            let count = |n: i64| if n == 1 { "1 task".into() } else { format!("{n} tasks") };
+            let all = board::tags_in_use(db)?.into_iter().map(|(g, n)| Pick { on: t.tags.contains(&g), ..Pick::new(&g, &g, count(n)) }).collect();
+            several(s, "Tags", all, Typed::New("new tag"), Action::Tags(t.id));
+        }
+        "due" => {
+            let mut all = pick::dates(now);
+            if let Some(d) = t.due_at {
+                // first, so enter alone changes nothing
+                all.insert(0, Pick::new("", crate::time::fmt_when(d), "as it is"));
+                all.push(none("no due date"));
+            }
+            offer(s, "Due", all, "", Typed::Date, Action::Due(t.id));
+        }
+        "sprint" => {
+            let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+            let mut all: Vec<Pick> = board::list_sprints(db, false, now)?
+                .iter()
+                .map(|x| Pick::new(text(x, "id"), text(x, "name"), format!("{} · ends {}", text(x, "state"), text(x, "ends"))))
+                .collect();
+            all.push(none(if all.is_empty() { "no open sprint: huddle sprint add <name>" } else { "no sprint" }));
+            offer(s, "Sprint", all, &t.sprint_id.map_or("none".into(), fmt_id), Typed::No, Action::Sprint(t.id));
+        }
+        "repeats" => {
+            let mut all = board::RECUR.map(|r| Pick::new(r, r, "")).to_vec();
+            all.push(none("doesn't repeat"));
+            offer(s, "Repeats", all, t.recur.as_deref().unwrap_or("none"), Typed::No, Action::Repeat(t.id));
+        }
+        "waits for" => {
+            let mut all = task_picks(&load(db, now, false)?, t.id);
+            for id in &t.blocked_by {
+                match all.iter_mut().find(|p| p.value == fmt_id(*id)) {
+                    Some(p) => p.on = true,
+                    // one it waited for that is done now
+                    None => {
+                        let b = board::get_task(db, *id)?;
+                        all.push(Pick { on: b.deleted_at.is_none(), ..Pick::new(fmt_id(b.id), format!("{} {}", fmt_id(b.id), b.title), b.status) });
+                    }
+                }
+            }
+            several(s, "Waits for", all, Typed::No, Action::Waits(t.id));
+        }
+        "parent" => {
+            let mut all = task_picks(&load(db, now, false)?, t.id);
+            if let Some(id) = t.parent_id.filter(|id| all.iter().all(|p| p.value != fmt_id(*id))) {
+                let b = board::get_task(db, id)?;
+                all.push(Pick::new(fmt_id(id), format!("{} {}", fmt_id(id), b.title), b.status));
+            }
+            all.insert(0, none("not a subtask"));
+            offer(s, "Parent", all, &t.parent_id.map_or("none".into(), fmt_id), Typed::No, Action::Parent(t.id));
+        }
+        _ => {
+            let all = t.criteria.iter().map(|(text, met)| Pick::new(text, text, if *met { "met" } else { "" })).collect();
+            offer(s, "Acceptance criteria", all, "", Typed::New("new criterion"), Action::Criteria(t.id));
+        }
+    }
+    Ok(())
+}
+
+/// Saves a task's criteria and goes back to their list, for the next one.
+fn save_criteria(s: &mut State, db: &Connection, id: i64, texts: &[String], what: &str, now: i64) -> Result<()> {
+    let list = if texts.is_empty() { "none".into() } else { texts.join("\n") };
+    change(s, db, id, &Patch { criteria: Some(&list), ..Default::default() }, what, false, now)?;
+    edit_field(s, db, &board::get_task(db, id)?, "criteria", now)
 }
 
 /// Applies one key ("left", "return", "a", "\x03", …) to the state and the board. Errors become the toast.
@@ -1195,6 +1356,50 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.sel = None; // like done: keep the cursor in this column
             Ok(())
         }
+        Action::Field(id) => match FIELDS.iter().find(|f| **f == v) {
+            Some(f) => edit_field(s, db, &board::get_task(db, id)?, f, now),
+            None => board::err(format!("no field called \"{v}\"")),
+        },
+        Action::Status(id) if v == "blocked" => {
+            ask(s, "Blocked on", "", Action::Block(id));
+            Ok(())
+        }
+        Action::Status(id) => change(s, db, id, &Patch { status: Some(v), ..Default::default() }, &format!("→ {v}"), true, now),
+        Action::Priority(id) => change(s, db, id, &Patch { priority: Some(v), ..Default::default() }, &format!("priority {v}"), false, now),
+        Action::Sprint(id) => change(s, db, id, &Patch { sprint: Some(v), ..Default::default() }, if v == "none" { "sprint cleared" } else { "sprint set" }, false, now),
+        Action::Repeat(id) => {
+            change(s, db, id, &Patch { recur: Some(v), ..Default::default() }, &if v == "none" { "doesn't repeat".into() } else { format!("repeats {v}") }, false, now)
+        }
+        Action::Waits(id) => {
+            let (list, what) = if v.is_empty() { ("none", "waits for nothing".into()) } else { (v, format!("waits for {v}")) };
+            change(s, db, id, &Patch { blocked_by: Some(list), ..Default::default() }, &what, false, now)
+        }
+        Action::Parent(id) => {
+            change(s, db, id, &Patch { parent: Some(v), ..Default::default() }, &if v == "none" { "not a subtask".into() } else { format!("subtask of {v}") }, false, now)
+        }
+        Action::Criteria(_) if v.is_empty() => Ok(()),
+        Action::Criteria(id) => {
+            let mut texts: Vec<String> = board::get_task(db, id)?.criteria.into_iter().map(|c| c.0).collect();
+            if let Some(i) = texts.iter().position(|c| c.eq_ignore_ascii_case(v)) {
+                ask(s, "Criterion (empty removes it)", &texts[i], Action::Criterion(id, i));
+                return Ok(());
+            }
+            texts.push(v.into());
+            save_criteria(s, db, id, &texts, "criterion added", now)
+        }
+        Action::Criterion(id, i) => {
+            let mut texts: Vec<String> = board::get_task(db, id)?.criteria.into_iter().map(|c| c.0).collect();
+            // Claude may have taken it out meanwhile
+            if i >= texts.len() {
+                return board::err("that criterion is gone; open the list again");
+            }
+            if v.is_empty() {
+                texts.remove(i);
+            } else {
+                texts[i] = v.into();
+            }
+            save_criteria(s, db, id, &texts, if v.is_empty() { "criterion removed" } else { "criterion saved" }, now)
+        }
         Action::Title(id) => change(s, db, id, &Patch { title: Some(v), ..Default::default() }, "renamed", false, now),
         Action::Due(_) if v.is_empty() => Ok(()),
         Action::Due(id) => change(s, db, id, &Patch { due: Some(v), ..Default::default() }, "due date set", false, now),
@@ -1271,36 +1476,12 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                     stay = true;
                 }
                 "b" => ask(s, "Blocked on", "", Action::Block(t.id)),
-                "e" => ask(s, "Title", &t.title, Action::Title(t.id)),
-                "E" => ask(s, "Description", &t.description, Action::Description(t.id)),
-                "o" => offer(s, "Project", project_picks(&b), t.project.as_deref().unwrap_or(pick::NONE), Typed::No, Action::Project(t.id)),
-                "n" => {
-                    let on = t.points.map_or("none".into(), |p| p.to_string());
-                    let mut all: Vec<Pick> = ["1", "2", "3", "5", "8", "13"].map(|p| Pick::new(p, p, "")).to_vec();
-                    if all.iter().all(|p| p.value != on) && t.points.is_some() {
-                        all.insert(0, Pick::new(&on, &on, "as it is"));
-                    }
-                    all.push(Pick::new("none", "none", "no points"));
-                    offer(s, "Points", all, &on, Typed::Number, Action::Points(t.id));
-                }
-                "g" => {
-                    let count = |n: i64| if n == 1 { "1 task".into() } else { format!("{n} tasks") };
-                    let mut all: Vec<Pick> = board::tags_in_use(db)?.into_iter().map(|(g, n)| Pick { on: t.tags.contains(&g), ..Pick::new(&g, &g, count(n)) }).collect();
-                    all.sort_by_key(|p| !p.on);
-                    offer(s, "Tags", all.clone(), "", Typed::New("new tag"), Action::Tags(t.id));
-                    if let Some(p) = &mut s.prompt {
-                        p.offer = Some(Offer::List { all, many: true, typed: Typed::New("new tag") });
-                    }
-                }
-                "t" => {
-                    let mut all = pick::dates(now);
-                    if let Some(d) = t.due_at {
-                        // first, so enter alone changes nothing
-                        all.insert(0, Pick::new("", crate::time::fmt_when(d), "as it is"));
-                        all.push(Pick::new("none", "none", "no due date"));
-                    }
-                    offer(s, "Due", all, "", Typed::Date, Action::Due(t.id));
-                }
+                "e" => edit_field(s, db, &t, "title", now)?,
+                "E" => edit_field(s, db, &t, "description", now)?,
+                "o" => edit_field(s, db, &t, "project", now)?,
+                "n" => edit_field(s, db, &t, "points", now)?,
+                "g" => edit_field(s, db, &t, "tags", now)?,
+                "t" => edit_field(s, db, &t, "due", now)?,
                 // p and + raise, - lowers; they stop at urgent and low instead of wrapping round
                 "p" | "+" | "-" => {
                     let p = if k == "-" { (t.priority + 1).min(3) } else { (t.priority - 1).max(0) };
@@ -2478,6 +2659,61 @@ then the receipt",
     }
 
     #[test]
+    fn every_field_is_edited_from_the_task_page() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Card", "doing");
+        add_in(&db, "Set up login", "todo");
+        add_in(&db, "Epic", "todo");
+        board::add_sprint(&db, "Payments", None, None, None, None, now()).unwrap();
+        let mut s = State::new();
+        let get = || board::get_task(&db, 1).unwrap();
+        let edit = |s: &mut State, field: &str, ks: &[&str]| {
+            keys(s, &db, &["e"]);
+            type_text(s, &db, field);
+            keys(s, &db, &["return"]);
+            assert!(s.prompt.as_ref().is_some_and(|p| !matches!(p.action, Action::Field(_))), "{field}: {}", s.msg);
+            keys(s, &db, ks);
+            assert!(!s.err, "{field}: {}", s.msg);
+        };
+        keys(&mut s, &db, &["return", "return"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "Edit #1") && has(&lines, "▶ title") && has(&lines, "priority     normal"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["escape"]);
+        edit(&mut s, "sprint", &["up", "return"]);
+        assert_eq!(get().sprint.as_deref(), Some("Payments"));
+        edit(&mut s, "repeats", &["w", "e", "e", "k", "l", "y", "return"]);
+        assert_eq!(get().recur.as_deref(), Some("weekly"));
+        // a space is part of the title looked for; tab switches it on
+        edit(&mut s, "waits", &["s", "e", "t", " ", "u", "p", "tab", "return"]);
+        assert_eq!(get().blocked_by, [2]);
+        edit(&mut s, "parent", &["e", "p", "i", "return"]);
+        assert_eq!(get().parent_id, Some(3));
+        edit(&mut s, "priority", &["up", "return"]);
+        assert_eq!(get().priority, 1);
+        edit(&mut s, "status", &["r", "e", "v", "return"]);
+        assert_eq!(get().status, "review");
+        assert!(s.task_page.is_some() && s.prompt.is_none());
+        // criteria: add two in a row, reword one, remove one, and undo brings it back, met as it was
+        keys(&mut s, &db, &["c"]);
+        for text in ["Tested, twice", "Documented"] {
+            type_text(&mut s, &db, text);
+            keys(&mut s, &db, &["return"]);
+        }
+        keys(&mut s, &db, &["down", "return", "!", "return", "escape", "1"]);
+        assert_eq!(get().criteria, [("Tested, twice".to_string(), true), ("Documented!".to_string(), false)]);
+        keys(&mut s, &db, &["c", "return", "ctrl-u", "return", "escape"]);
+        assert_eq!(get().criteria.len(), 1);
+        keys(&mut s, &db, &["q", "u"]);
+        assert_eq!(get().criteria, [("Tested, twice".to_string(), true), ("Documented!".to_string(), false)]);
+        // undo covers what it waits for too
+        keys(&mut s, &db, &["return"]);
+        edit(&mut s, "waits", &[" ", "return"]);
+        assert!(get().blocked_by.is_empty());
+        keys(&mut s, &db, &["q", "u"]);
+        assert_eq!(get().blocked_by, [2]);
+    }
+
+    #[test]
     fn task_prompts_offer_what_there_is() {
         let db = board::open_db(":memory:").unwrap();
         board::add_project(&db, "web", "/tmp/web", false).unwrap();
@@ -2904,7 +3140,7 @@ then the receipt",
         let mut s = State::new();
         keys(&mut s, &db, &["left", "return"]);
         let lines = screen(&mut s, &board_now(&db), now());
-        assert!(has(&lines, "E writes one") && has(&lines, "f starts a focus") && has(&lines, "E description · f focus"), "{}", lines.join("\n"));
+        assert!(has(&lines, "E writes one") && has(&lines, "f starts a focus") && has(&lines, "e edit · c criteria · f focus"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["E"]);
         type_text(&mut s, &db, "Card first");
         keys(&mut s, &db, &["return"]);

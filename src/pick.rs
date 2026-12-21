@@ -68,7 +68,7 @@ fn list_rows(all: &[Pick], many: bool, typed: Typed, text: &str, now: i64) -> Ve
     match typed {
         Typed::No => {}
         // several at once ("ui, bug") are taken as typed
-        Typed::New(what) if low.contains(',') => return vec![Pick::new(text, text, format!("{what}s"))],
+        Typed::New(what) if many && low.contains(',') => return vec![Pick::new(text, text, format!("{what}s"))],
         Typed::New(what) => {
             if !all.iter().any(|p| p.value.eq_ignore_ascii_case(text)) {
                 rows.push(Pick::new(text, text, what));
