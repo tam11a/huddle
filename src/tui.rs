@@ -2,6 +2,7 @@
 // Same file and rules as the commands, so stand-ups see every move made here.
 use crate::board::{self, CommitLog, Filter, NewTask, Patch, ProjectStat, Result, STATUSES, Task, fmt_id};
 use crate::config::{Kind, SPECS, Spec};
+use crate::pick::{self, Offer, Pick, Typed};
 use crate::time::{DAY, now, start_of_day};
 use crate::ui;
 use ratatui::crossterm::event::{
@@ -72,6 +73,8 @@ pub enum Action {
     /// a new task, into the column the cursor was on when `a` was pressed (TB-1)
     Add(&'static str),
     Search,
+    /// which project the board shows
+    Show,
     Block(i64),
     Title(i64),
     Description(i64),
@@ -228,9 +231,81 @@ pub struct Prompt {
     pub confirm: bool,
     pub opened: Instant,
     pub action: Action,
+    /// what there is to pick from, and which row of it is picked
+    pub offer: Option<Offer>,
+    pub row: usize,
 }
 
 impl Prompt {
+    /// The rows on offer for what's typed so far.
+    pub fn rows(&self, now: i64) -> Vec<Pick> {
+        self.offer.as_ref().map(|o| o.rows(&self.value, self.byte(self.cursor), now)).unwrap_or_default()
+    }
+
+    /// Keys that work on the offer: moving in it, switching a row on or off, and finishing the word being typed.
+    fn choose(&mut self, k: &str, now: i64) -> bool {
+        let rows = self.rows(now);
+        let words = matches!(self.offer, Some(Offer::Words { .. }));
+        let picked = rows.get(self.row.min(rows.len().saturating_sub(1)));
+        match k {
+            "up" | "wheelup" if !rows.is_empty() => self.row = self.row.min(rows.len() - 1).saturating_sub(1),
+            "down" | "wheeldown" if !rows.is_empty() => self.row = (self.row + 1).min(rows.len() - 1),
+            "tab" | "return" if words => match picked {
+                Some(p) if k == "tab" || self.row > 0 || pick::begun(&self.value, self.byte(self.cursor)) => {
+                    let (text, to) = pick::complete(&self.value, self.byte(self.cursor), &p.value);
+                    self.cursor = text[..to].graphemes(true).count();
+                    self.value = text;
+                    self.row = 0;
+                }
+                None if k == "tab" => {
+                    // straight to the projects
+                    let gap = self.value[..self.byte(self.cursor)].ends_with(|c: char| !c.is_whitespace());
+                    self.insert(if gap { " @" } else { "@" });
+                    self.row = 0;
+                }
+                _ => return false,
+            },
+            // a comma means a list typed out, spaces and all
+            " " | "tab" if self.offer.as_ref().is_some_and(Offer::many) && !self.value.contains(',') => {
+                if let Some(value) = picked.map(|p| p.value.clone()) {
+                    self.flip(&value, None);
+                    if !self.value.is_empty() {
+                        (self.value, self.cursor, self.row) = (String::new(), 0, 0);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Switches one row of a list that takes several on or off, adding it when it's new.
+    fn flip(&mut self, value: &str, to: Option<bool>) {
+        let Some(Offer::List { all, .. }) = &mut self.offer else { return };
+        match all.iter_mut().find(|p| p.value.eq_ignore_ascii_case(value)) {
+            Some(p) => p.on = to.unwrap_or(!p.on),
+            None => all.insert(0, Pick { on: true, ..Pick::new(value, value, "new") }),
+        }
+    }
+
+    /// What enter saves: the picked row, every row that's on, or the text as it is.
+    fn answer(&mut self, now: i64) -> String {
+        let rows = self.rows(now);
+        let picked = rows.get(self.row.min(rows.len().saturating_sub(1))).map(|p| p.value.clone());
+        let typed = self.value.trim().to_string();
+        match &self.offer {
+            Some(Offer::List { many: true, .. }) => {
+                if let Some(v) = picked.filter(|_| !typed.is_empty()) {
+                    self.flip(&v, Some(true));
+                }
+                let Some(Offer::List { all, .. }) = &self.offer else { return typed };
+                all.iter().filter(|p| p.on).map(|p| p.value.as_str()).collect::<Vec<_>>().join(", ")
+            }
+            Some(Offer::List { .. }) => picked.unwrap_or(typed),
+            _ => typed,
+        }
+    }
+
     fn byte(&self, at: usize) -> usize {
         self.value.grapheme_indices(true).nth(at).map_or(self.value.len(), |(b, _)| b)
     }
@@ -428,16 +503,13 @@ pub fn pick<'b>(s: &mut State, cols: &'b [Vec<Task>]) -> Option<&'b Task> {
     cols[s.col].get(s.rows[s.col] as usize)
 }
 
-/// The board's columns after the text and project filters; while searching, the text being typed filters live.
-pub fn shown(b: &Board, s: &State) -> Vec<Vec<Task>> {
-    let text = match &s.prompt {
-        Some(p) if matches!(p.action, Action::Search) => p.value.to_lowercase(),
-        _ => s.filter.to_lowercase(),
+/// The board's columns after the search and the project filter; while searching, what's being typed filters live.
+pub fn shown(b: &Board, s: &State, now: i64) -> Vec<Vec<Task>> {
+    let q = match &s.prompt {
+        Some(p) if matches!(p.action, Action::Search) => pick::query(&p.value, now),
+        _ => pick::query(&s.filter, now),
     };
-    let keep = |t: &Task| {
-        s.project.as_ref().is_none_or(|p| t.project.as_ref() == Some(p))
-            && (text.is_empty() || fmt_id(t.id) == text || t.title.to_lowercase().contains(&text) || t.description.to_lowercase().contains(&text))
-    };
+    let keep = |t: &Task| s.project.as_ref().is_none_or(|p| t.project.as_deref().unwrap_or(pick::NONE) == p) && q.matches(t);
     b.cols.iter().map(|c| c.iter().filter(|t| keep(t)).cloned().collect()).collect()
 }
 
@@ -485,7 +557,7 @@ fn place(s: &mut State, cols: &[Vec<Task>], id: i64) -> bool {
 
 fn follow(s: &mut State, db: &Connection, id: i64, now: i64) -> Result<()> {
     s.sel = Some(id);
-    place(s, &shown(&load(db, now, s.done_week)?, s), id);
+    place(s, &shown(&load(db, now, s.done_week)?, s, now), id);
     Ok(())
 }
 
@@ -625,7 +697,43 @@ fn undo(s: &mut State, db: &Connection, now: i64) -> Result<()> {
 }
 
 fn ask(s: &mut State, label: &str, value: &str, action: Action) {
-    s.prompt = Some(Prompt { label: label.into(), value: value.into(), cursor: value.graphemes(true).count(), confirm: false, opened: Instant::now(), action });
+    s.prompt = Some(Prompt {
+        label: label.into(),
+        value: value.into(),
+        cursor: value.graphemes(true).count(),
+        confirm: false,
+        opened: Instant::now(),
+        action,
+        offer: None,
+        row: 0,
+    });
+}
+
+/// Asks with a list to pick from, on the row whose value is `now_is`.
+fn offer(s: &mut State, label: &str, all: Vec<Pick>, now_is: &str, typed: Typed, action: Action) {
+    ask(s, label, "", action);
+    if let Some(p) = &mut s.prompt {
+        p.row = all.iter().position(|x| x.value == now_is).unwrap_or(0);
+        p.offer = Some(Offer::List { all, many: false, typed });
+    }
+}
+
+/// Asks for text that understands the short forms !high @web #bug due:fri.
+fn ask_words(s: &mut State, db: &Connection, b: &Board, label: &str, value: &str, action: Action) -> Result<()> {
+    ask(s, label, value, action);
+    let projects = b.projects.iter().map(|p| p.slug.clone()).chain([pick::NONE.to_string()]).collect();
+    let tags = board::tags_in_use(db)?.into_iter().map(|t| t.0).collect();
+    if let Some(p) = &mut s.prompt {
+        p.offer = Some(Offer::Words { projects, tags });
+    }
+    Ok(())
+}
+
+/// The registered projects to pick from, with how much is open in each, and `none` for no project.
+fn project_picks(b: &Board) -> Vec<Pick> {
+    let mut all: Vec<Pick> = b.projects.iter().map(|p| Pick::new(&p.slug, &p.slug, format!("{} open", p.open))).collect();
+    all.push(Pick::new(pick::NONE, "no project", if all.is_empty() { "none registered yet: huddle project add <slug> <folder>" } else { "" }));
+    all
 }
 
 /// True while a screen (help, stand-up, report, sprint or a task page) covers the board.
@@ -879,7 +987,7 @@ pub fn click(s: &mut State, x: u16, y: u16, db: &Connection, now: i64) {
     // cards are recorded after their column, so the last match is the most specific
     let Some(&(_, hit)) = s.hits.iter().rev().find(|(r, _)| r.contains(spot)) else { return };
     let Ok(b) = load(db, now, s.done_week) else { return };
-    let cols = shown(&b, s);
+    let cols = shown(&b, s, now);
     match hit {
         Hit::Task(id) => {
             s.sel = Some(id);
@@ -985,16 +1093,21 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             }
             s.prompt = None;
         }
+        _ if p.choose(k, now) => {}
         "return" => {
-            let p = s.prompt.take().unwrap();
-            if let Err(e) = submit(s, p.action, p.value.trim(), db, now) {
+            let mut p = s.prompt.take().unwrap();
+            let v = p.answer(now);
+            if let Err(e) = submit(s, p.action, &v, db, now) {
                 // the prompt stays open with what was typed, so a bad date can be fixed rather than typed again (TB-14)
                 s.prompt = Some(p);
                 return Err(e);
             }
         }
-        _ if p.edit(k) => {}
-        _ if k.chars().count() == 1 && k >= " " => p.insert(k),
+        _ if p.edit(k) => p.row = 0,
+        _ if k.chars().count() == 1 && k >= " " => {
+            p.insert(k);
+            p.row = 0; // the best match of what's typed now
+        }
         _ => {}
     }
     Ok(())
@@ -1003,21 +1116,47 @@ fn type_into(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
 fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Result<()> {
     match a {
         Action::Add(status) => {
-            // a project filter gives the new task that project, so it stays on screen
-            let t = board::add_task(db, &NewTask { title: v, status: Some(status), project: s.project.as_deref(), ..Default::default() }, now)?;
-            let shown_now = shown(&load(db, now, s.done_week)?, s).iter().flatten().any(|x| x.id == t.id);
-            let cleared = !shown_now && !s.filter.is_empty();
-            if cleared {
-                s.filter.clear(); // the search would hide it
+            let slugs: Vec<String> = board::list_projects(db)?.into_iter().map(|p| p.0).chain([pick::NONE.to_string()]).collect();
+            let q = pick::quick(v, &slugs, now);
+            let new = NewTask {
+                title: &q.title,
+                status: Some(status),
+                // a project filter gives the new task that project, unless it names its own
+                project: q.project.as_deref().or(s.project.as_deref()),
+                priority: q.priority,
+                due: q.due.as_ref().map(|d| d.0.as_str()),
+                tags: Some(&q.tags.join(",")),
+                ..Default::default()
+            };
+            let t = board::add_task(db, &new, now)?;
+            // a filter that would hide it goes: the search first, then the project
+            let b = load(db, now, s.done_week)?;
+            let hidden = |s: &State| !shown(&b, s, now).iter().flatten().any(|x| x.id == t.id);
+            let mut note = "";
+            if hidden(s) && !s.filter.is_empty() {
+                s.filter.clear();
+                note = "; search cleared to show it";
+            }
+            if hidden(s) && s.project.take().is_some() {
+                note = "; showing all projects, to show it";
             }
             follow(s, db, t.id, now)?;
-            s.msg = format!("{} {}: added{}", fmt_id(t.id), t.title, if cleared { "; search cleared to show it" } else { "" });
+            s.msg = format!("{} {}: added{}{note}", fmt_id(t.id), t.title, t.project.as_ref().map(|p| format!(" to {p}")).unwrap_or_default());
             s.flash = Some((t.id, Instant::now()));
             s.undo = Some(Undo::Added(t.id));
             Ok(())
         }
         Action::Search => {
             s.filter = v.to_string();
+            Ok(())
+        }
+        Action::Show => {
+            s.project = (!v.is_empty()).then(|| v.to_string());
+            s.msg = match v {
+                "" => "showing all projects".into(),
+                pick::NONE => "showing tasks with no project".into(),
+                p => format!("showing project {p}"),
+            };
             Ok(())
         }
         Action::Setting(key) => {
@@ -1049,7 +1188,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
         Action::Tags(id) => change(s, db, id, &Patch { tags: Some(v), ..Default::default() }, if v.is_empty() { "tags cleared" } else { "tags set" }, false, now),
         Action::Description(id) => change(s, db, id, &Patch { description: Some(v), ..Default::default() }, "description saved", false, now),
         Action::Project(id) => {
-            change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v.is_empty() { "project cleared" } else { "project set" }, false, now)
+            change(s, db, id, &Patch { project: Some(v), ..Default::default() }, if v == pick::NONE { "project cleared" } else { "project set" }, false, now)
         }
         Action::Block(id) => {
             change(s, db, id, &Patch { status: Some("blocked"), blocked_reason: Some(v), ..Default::default() }, "→ blocked", false, now)?;
@@ -1065,7 +1204,7 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
 
 fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     let b = load(db, now, s.done_week)?;
-    let cols = shown(&b, s);
+    let cols = shown(&b, s, now);
     let t = selected(s, &cols);
     s.scroll.top = 0; // no screen is open, so the next one starts at its top
     match k {
@@ -1096,24 +1235,18 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
             // in the list view the column cursor is hidden, so a new task goes to todo there (T-8)
             let here = if s.list { "todo" } else { STATUSES[s.col] };
             let status = if here == "blocked" || here == "done" { "todo" } else { here };
-            ask(s, &format!("New task in {status}"), "", Action::Add(status));
+            ask_words(s, db, &b, &format!("New task in {status}"), "", Action::Add(status))?;
         }
         "u" => undo(s, db, now)?,
         "/" => {
             let current = s.filter.clone();
-            ask(s, "Search", &current, Action::Search);
+            ask_words(s, db, &b, "Search", &current, Action::Search)?;
         }
         "P" => {
-            let slugs: Vec<&String> = b.projects.iter().map(|p| &p.slug).collect();
-            let next = match &s.project {
-                None => slugs.first().copied(),
-                Some(p) => slugs.iter().skip_while(|x| **x != p).nth(1).copied(),
-            };
-            s.project = next.cloned();
-            s.msg = match &s.project {
-                Some(p) => format!("showing project {p}"),
-                None => "showing all projects".into(),
-            };
+            let open = b.cols.iter().flatten().filter(|t| t.status != "done").count();
+            let all = [vec![Pick::new("", "all projects", format!("{open} open"))], project_picks(&b)].concat();
+            let on = s.project.clone().unwrap_or_default();
+            offer(s, "Show project", all, &on, Typed::No, Action::Show);
         }
         "escape" if !s.filter.is_empty() || s.project.is_some() => {
             s.filter.clear();
@@ -1140,17 +1273,34 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                 "b" => ask(s, "Blocked on", "", Action::Block(t.id)),
                 "e" => ask(s, "Title", &t.title, Action::Title(t.id)),
                 "E" => ask(s, "Description", &t.description, Action::Description(t.id)),
-                "o" => {
-                    let known: Vec<&str> = b.projects.iter().map(|p| p.slug.as_str()).collect();
-                    let label = format!("Project ({}; empty clears)", if known.is_empty() { "none registered".into() } else { known.join(", ") });
-                    ask(s, &label, t.project.as_deref().unwrap_or(""), Action::Project(t.id));
-                }
+                "o" => offer(s, "Project", project_picks(&b), t.project.as_deref().unwrap_or(pick::NONE), Typed::No, Action::Project(t.id)),
                 "n" => {
-                    let now_pts = t.points.map_or("none".into(), |p| p.to_string());
-                    ask(s, &format!("Points (now {now_pts}; a number; enter keeps it, none clears)"), "", Action::Points(t.id));
+                    let on = t.points.map_or("none".into(), |p| p.to_string());
+                    let mut all: Vec<Pick> = ["1", "2", "3", "5", "8", "13"].map(|p| Pick::new(p, p, "")).to_vec();
+                    if all.iter().all(|p| p.value != on) && t.points.is_some() {
+                        all.insert(0, Pick::new(&on, &on, "as it is"));
+                    }
+                    all.push(Pick::new("none", "none", "no points"));
+                    offer(s, "Points", all, &on, Typed::Number, Action::Points(t.id));
                 }
-                "g" => ask(s, "Tags (comma-separated; empty clears)", &t.tags.join(", "), Action::Tags(t.id)),
-                "t" => ask(s, "Due (fri, tomorrow 9:30, none)", "", Action::Due(t.id)),
+                "g" => {
+                    let count = |n: i64| if n == 1 { "1 task".into() } else { format!("{n} tasks") };
+                    let mut all: Vec<Pick> = board::tags_in_use(db)?.into_iter().map(|(g, n)| Pick { on: t.tags.contains(&g), ..Pick::new(&g, &g, count(n)) }).collect();
+                    all.sort_by_key(|p| !p.on);
+                    offer(s, "Tags", all.clone(), "", Typed::New("new tag"), Action::Tags(t.id));
+                    if let Some(p) = &mut s.prompt {
+                        p.offer = Some(Offer::List { all, many: true, typed: Typed::New("new tag") });
+                    }
+                }
+                "t" => {
+                    let mut all = pick::dates(now);
+                    if let Some(d) = t.due_at {
+                        // first, so enter alone changes nothing
+                        all.insert(0, Pick::new("", crate::time::fmt_when(d), "as it is"));
+                        all.push(Pick::new("none", "none", "no due date"));
+                    }
+                    offer(s, "Due", all, "", Typed::Date, Action::Due(t.id));
+                }
                 // p and + raise, - lowers; they stop at urgent and low instead of wrapping round
                 "p" | "+" | "-" => {
                     let p = if k == "-" { (t.priority + 1).min(3) } else { (t.priority - 1).max(0) };
@@ -1168,6 +1318,8 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
                         confirm: true,
                         opened: Instant::now(),
                         action: Action::Delete(t.id),
+                        offer: None,
+                        row: 0,
                     })
                 }
                 _ => {}
@@ -1633,7 +1785,7 @@ mod tests {
         add("Fix login", "doing", Some("api"));
         add("Deploy", "doing", None);
         let mut s = State::new();
-        let count = |s: &State| shown(&load_board(&db, now()).unwrap(), s).iter().flatten().count();
+        let count = |s: &State| shown(&load_board(&db, now()).unwrap(), s, now()).iter().flatten().count();
         let status = |id| board::get_task(&db, id).unwrap();
 
         keys(&mut s, &db, &["/"]);
@@ -1644,9 +1796,9 @@ mod tests {
         keys(&mut s, &db, &["escape"]);
         assert_eq!(count(&s), 3);
 
-        keys(&mut s, &db, &["P"]);
+        keys(&mut s, &db, &["P", "a", "p", "i", "return"]);
         assert_eq!((s.project.as_deref(), count(&s)), (Some("api"), 1));
-        keys(&mut s, &db, &["P", "P"]);
+        keys(&mut s, &db, &["P", "up", "return"]);
         assert_eq!(s.project, None);
 
         keys(&mut s, &db, &["tab", "down", "d"]); // list: Fix login, Deploy, Write docs
@@ -2274,13 +2426,101 @@ then the receipt",
     }
 
     #[test]
+    fn a_project_is_picked_while_adding_searching_and_for_the_board() {
+        let db = board::open_db(":memory:").unwrap();
+        for p in ["api", "web"] {
+            board::add_project(&db, p, &format!("/tmp/{p}"), false).unwrap();
+        }
+        add_in(&db, "Loose end", "doing");
+        let mut s = State::new();
+        let look = |s: &mut State| screen(s, &board_now(&db), now());
+        // adding: tab offers the projects, the short forms are read, and what they mean shows before enter
+        keys(&mut s, &db, &["a"]);
+        type_text(&mut s, &db, "Fix login !high #bug");
+        assert!(has(&look(&mut s), "→ doing · no project · high · #bug"), "{}", look(&mut s).join("\n"));
+        keys(&mut s, &db, &["tab"]);
+        assert!(has(&look(&mut s), "▶ @api") && has(&look(&mut s), "  @web"), "{}", look(&mut s).join("\n"));
+        if std::env::var_os("SHOW_SCREEN").is_some() {
+            println!("{}", look(&mut s).join("\n"));
+        }
+        keys(&mut s, &db, &["down", "return"]);
+        assert_eq!(s.prompt.as_ref().unwrap().value, "Fix login !high #bug @web ");
+        keys(&mut s, &db, &["return"]);
+        let t = board::get_task(&db, 2).unwrap();
+        assert_eq!((t.title.as_str(), t.project.as_deref(), t.priority, t.tags), ("Fix login", Some("web"), 1, vec!["bug".to_string()]));
+        assert!(s.msg.contains("added to web"), "{}", s.msg);
+        // a title ending in a mark is just a title
+        keys(&mut s, &db, &["a"]);
+        type_text(&mut s, &db, "Ship it !");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(board::get_task(&db, 3).unwrap().title, "Ship it !");
+        // searching narrows by project and tag as it is typed
+        let count = |s: &State| shown(&board_now(&db), s, now()).iter().flatten().count();
+        keys(&mut s, &db, &["/", "@", "w"]);
+        assert_eq!(count(&s), 1);
+        keys(&mut s, &db, &["return", "#", "b", "u", "g", "return"]);
+        assert_eq!((s.filter.as_str(), count(&s)), ("@web #bug", 1));
+        assert!(has(&look(&mut s), "/ @web #bug"));
+        keys(&mut s, &db, &["escape"]);
+        // the board: a list of projects, and tasks with none
+        keys(&mut s, &db, &["P"]);
+        assert!(has(&look(&mut s), "▶ all projects") && has(&look(&mut s), "1 open"), "{}", look(&mut s).join("\n"));
+        keys(&mut s, &db, &["down", "down", "return"]);
+        assert_eq!((s.project.as_deref(), count(&s)), (Some("web"), 1));
+        assert!(has(&look(&mut s), "@web"));
+        // a task added for another project shows, whatever the filter was
+        keys(&mut s, &db, &["a"]);
+        type_text(&mut s, &db, "Route @api");
+        keys(&mut s, &db, &["return", "return"]); // the first enter goes nowhere: the name is complete
+        assert_eq!((board::get_task(&db, 4).unwrap().project.as_deref(), s.project.as_deref()), (Some("api"), None));
+        keys(&mut s, &db, &["escape", "P", "n", "o", " ", "return"]);
+        assert_eq!((s.project.as_deref(), count(&s)), (Some("none"), 2));
+    }
+
+    #[test]
+    fn task_prompts_offer_what_there_is() {
+        let db = board::open_db(":memory:").unwrap();
+        board::add_project(&db, "web", "/tmp/web", false).unwrap();
+        board::add_task(&db, &NewTask { title: "Other", status: Some("todo"), tags: Some("ui"), ..Default::default() }, now()).unwrap();
+        board::add_task(&db, &NewTask { title: "Card", status: Some("doing"), tags: Some("bug"), due: Some("2027-03-01"), ..Default::default() }, now()).unwrap();
+        let mut s = State::new();
+        let get = || board::get_task(&db, 2).unwrap();
+        // tags: on ones first, space switches, a new one is typed
+        keys(&mut s, &db, &["g", "down", " ", "n", "e", "w", " ", "return"]);
+        assert_eq!(get().tags, ["bug", "new", "ui"]);
+        keys(&mut s, &db, &["g", " ", "b", "u", "g", " ", "return"]); // ui, on two tasks, comes first
+        assert_eq!(get().tags, ["new"]);
+        // project: picked, then cleared
+        keys(&mut s, &db, &["o", "up", "return"]);
+        assert_eq!(get().project.as_deref(), Some("web"));
+        keys(&mut s, &db, &["o", "down", "return"]);
+        assert_eq!(get().project, None);
+        // due: enter alone keeps it, a typed date shows what it means
+        let due = get().due_at;
+        keys(&mut s, &db, &["t", "return"]);
+        assert_eq!(get().due_at, due);
+        keys(&mut s, &db, &["t"]);
+        type_text(&mut s, &db, "2027-05-04");
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "→ Tue 4 May"), "{}", lines.join("\n"));
+        keys(&mut s, &db, &["return", "t", "up", "n", "o", "n", "e", "return"]);
+        assert_eq!(get().due_at, None);
+        keys(&mut s, &db, &["n", "8", "return"]);
+        assert_eq!(get().points, Some(8));
+        // a small terminal still shows the text and the picked row
+        keys(&mut s, &db, &["n"]);
+        let lines = sized(&mut s, &board_now(&db), now(), 60, 14);
+        assert!(has(&lines, "❯") && has(&lines, "▶ 8"), "{}", lines.join("\n"));
+    }
+
+    #[test]
     fn a_new_task_stays_in_sight_under_filters_and_in_the_list() {
         let db = board::open_db(":memory:").unwrap();
         board::add_project(&db, "web", "/tmp/web", false).unwrap();
         add_in(&db, "Login page", "doing");
         let mut s = State::new();
         let run = |s: &mut State, ks: Vec<String>| keys(s, &db, &ks.iter().map(String::as_str).collect::<Vec<_>>());
-        keys(&mut s, &db, &["P"]); // web
+        keys(&mut s, &db, &["P", "down", "return"]); // web
         run(&mut s, [vec!["a".into()], typed("Header"), vec!["return".into()]].concat());
         assert_eq!(board::get_task(&db, 2).unwrap().project.as_deref(), Some("web"));
         keys(&mut s, &db, &["escape", "/", "L", "o", "g", "return"]);

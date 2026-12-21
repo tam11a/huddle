@@ -726,6 +726,13 @@ fn parse_tags(t: &str) -> Vec<String> {
     tags
 }
 
+/// Every tag on a task that isn't deleted, with how many tasks have it, most used first.
+pub fn tags_in_use(db: &Connection) -> Result<Vec<(String, i64)>> {
+    let mut q =
+        db.prepare("SELECT g.tag, COUNT(*) FROM tags g JOIN tasks t ON t.id = g.task_id WHERE t.deleted_at IS NULL GROUP BY g.tag ORDER BY COUNT(*) DESC, g.tag")?;
+    Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
 fn set_tags(db: &Connection, id: i64, tags: &[String]) -> Result<()> {
     db.execute("DELETE FROM tags WHERE task_id = ?1", [id])?;
     for t in tags {

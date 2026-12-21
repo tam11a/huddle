@@ -3,6 +3,7 @@
 // or the mono theme turns them off. The theme, background and colour depth come from the config file.
 use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
 use crate::config::{Kind, SPECS, Spec};
+use crate::pick::{self, Offer, Pick};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
 use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, section_rows, selected, setting_items, setting_text, shown};
 use ratatui::Frame;
@@ -347,7 +348,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     let roomy = area.height >= 24 && area.width >= 90;
     let [head, body, info, foot] =
         Layout::vertical([Constraint::Length(3), Constraint::Fill(1), Constraint::Length(if roomy { 9 } else { 0 }), Constraint::Length(1)]).areas(area);
-    let cols = shown(b, s);
+    let cols = shown(b, s, v.now);
     let sel = selected(s, &cols);
     header(f, head, s, b, v);
     let mut hits = vec![];
@@ -388,7 +389,7 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
         task_page(f, area, p, v.now, sc);
     }
     if let Some(p) = &s.prompt {
-        prompt(f, area, p, v.t);
+        prompt(f, area, p, s.project.as_deref(), v);
     }
 }
 
@@ -410,13 +411,15 @@ fn header(f: &mut Frame, area: Rect, s: &State, b: &Board, v: &View) {
         filters.push(Span::styled(format!(" / {text} "), bold(PINK)));
     }
     if let Some(p) = &s.project {
-        filters.push(Span::styled(format!(" #{p} "), bold(TEAL)));
+        let text = if p == pick::NONE { " no project ".into() } else { format!(" @{p} ") };
+        filters.push(Span::styled(text, bold(TEAL)));
     }
     if s.list {
         filters.push(Span::styled(" list view ", bold(BLUE)));
     }
     let block = if filters.is_empty() {
-        block
+        // says there is a project filter, and which key opens it
+        if b.projects.is_empty() { block } else { block.title_bottom(Line::styled(" P all projects ", fg(DIM)).right_aligned()) }
     } else {
         filters.push(Span::styled("esc clears ", fg(DIM)));
         block.title_bottom(Line::from(filters).right_aligned())
@@ -924,13 +927,63 @@ fn prompt_lines(p: &Prompt, color: Rgb, blink: bool) -> (Vec<Line<'static>>, Vec
     (lines.into_iter().map(Line::from).collect(), upto)
 }
 
-fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
-    let ease = 1.0 - (1.0 - progress(t, p.opened, POP)).powi(3); // pops open from 60% width
+/// What a new task's text means so far: where it goes, and each short form understood, or not.
+fn understood(text: &str, status: &str, projects: &[String], filter: Option<&str>, now: i64) -> Vec<Line<'static>> {
+    let q = pick::quick(text, projects, now);
+    let project = q.project.as_deref().or(filter).filter(|p| *p != pick::NONE);
+    let mut parts =
+        vec![Span::styled(format!("→ {status}"), fg(DIM)), project.map_or(Span::styled("no project", fg(DIM)), |p| Span::styled(format!("@{p}"), bold(TEAL)))];
+    parts.extend(q.priority.map(|p| Span::styled(p, bold(PEACH))));
+    parts.extend(q.due.map(|d| Span::styled(format!("due {}", fmt_when(d.1)), bold(YELLOW))));
+    parts.extend(q.tags.iter().map(|t| Span::styled(format!("#{t}"), bold(BLUE))));
+    let mut line = vec![];
+    for p in parts {
+        if !line.is_empty() {
+            line.push(Span::styled(" · ", fg(DIM)));
+        }
+        line.push(p);
+    }
+    let mut out = vec![Line::from(line)];
+    out.extend(q.notes.into_iter().map(|n| Line::styled(format!("{n}, so it stays in the title"), fg(YELLOW))));
+    out
+}
+
+/// The rows a prompt offers, as many as fit in `room`, with the picked one in view.
+fn offered(p: &Prompt, now: i64, w: usize, room: usize) -> Vec<Line<'static>> {
+    let rows = p.rows(now);
+    let at = p.row.min(rows.len().saturating_sub(1));
+    let top = (at + 1).saturating_sub(room);
+    let many = p.offer.as_ref().is_some_and(Offer::many);
+    let name = rows.iter().map(|r| r.label.width()).max().unwrap_or(0).min(w / 2);
+    let line = |(i, r): (usize, &Pick)| {
+        let mark = match (many, r.on) {
+            (false, _) => "",
+            (_, true) => "☑ ",
+            _ => "☐ ",
+        };
+        let label = clip(&board::printable(&r.label, false), name);
+        let label = format!("{mark}{label}{}", " ".repeat(name.saturating_sub(label.width())));
+        let note = clip(&r.note, w.saturating_sub(name + mark.width() + 4));
+        let style = if i == at { bold(PINK) } else { fg(TEXT) };
+        Line::from(vec![Span::styled(if i == at { "▶ " } else { "  " }, bold(PINK)), Span::styled(label, style), Span::styled(format!("  {note}"), fg(DIM))])
+    };
+    let mut out: Vec<Line> = rows.iter().enumerate().skip(top).take(room).map(line).collect();
+    if rows.len() > top + room {
+        out.push(Line::styled(format!("  ↓ {} more", rows.len() - top - room), fg(DIM)));
+    }
+    out
+}
+
+fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View) {
+    let ease = 1.0 - (1.0 - progress(v.t, p.opened, POP)).powi(3); // pops open from 60% width
     let w = (72.0 * (0.6 + 0.4 * ease)) as u16;
-    let (color, hint) = match p.action {
+    let (color, hint) = match (&p.action, &p.offer) {
         _ if p.confirm => (RED, "y delete · n or esc keeps it"),
-        Action::Search => (PINK, "type to filter · enter keeps it · esc clears"),
-        Action::Description(_) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
+        (Action::Search, _) => (PINK, "tab project · enter keeps it · esc clears"),
+        (Action::Add(_), _) => (PINK, "tab project · enter add · esc cancel"),
+        (Action::Description(_), _) => (PINK, "enter save · esc cancel · paste keeps line breaks"),
+        (_, Some(o)) if o.many() => (PINK, "type to find or add · space on or off · enter save · esc cancel"),
+        (_, Some(_)) => (PINK, "↑ ↓ or type · enter picks · esc cancel"),
         _ => (PINK, "enter save · esc cancel · ctrl-u clears"),
     };
     if p.confirm {
@@ -938,18 +991,35 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, t: Instant) {
         let lines = vec![Line::styled("It leaves the board; huddle update <id> --restore brings it back.", fg(TEXT))];
         return f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), r);
     }
-    let blink = (t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
+    let blink = (v.t.saturating_duration_since(p.opened).as_millis() / 530).is_multiple_of(2);
     let (lines, upto) = prompt_lines(p, color, blink);
     let inner_w = w.min(area.width).saturating_sub(6);
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let rows = text.line_count(inner_w);
-    let h = (rows as u16 + 5).max(6).min(area.height);
+    // under the text: what it means so far, then what there is to pick
+    let mut under = match (&p.action, &p.offer) {
+        (Action::Add(status), Some(Offer::Words { projects, .. })) => understood(&p.value, status, projects, filter, v.now),
+        _ => vec![],
+    };
+    let list = offered(p, v.now, inner_w as usize, area.height.saturating_sub(12).clamp(1, 8) as usize);
+    if list.is_empty() && p.offer.as_ref().is_some_and(|o| matches!(o, Offer::Words { .. })) {
+        under.push(Line::styled("@project  #tag  !high  due:fri", fg(DIM)));
+    }
+    under.extend(list);
+    if !under.is_empty() {
+        under.insert(0, Line::raw(""));
+    }
+    let h = (rows as u16 + under.len() as u16 + if under.is_empty() { 5 } else { 3 }).max(6).min(area.height);
     let (r, block) = overlay(f, centered(area, w, h), &p.label, hint, color);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    // the text always keeps a row, however little room there is
+    let [top, below] = Layout::vertical([Constraint::Min(1), Constraint::Length((under.len() as u16).min(inner.height.saturating_sub(1)))]).areas(inner);
     // keep the cursor's row in view when the text is taller than the box
-    let fits = h.saturating_sub(3).max(1) as usize;
     let at = Paragraph::new(upto).wrap(Wrap { trim: false }).line_count(inner_w).max(1) - 1;
-    let top = (at + 1).saturating_sub(fits);
-    f.render_widget(text.scroll((top as u16, 0)).block(block), r);
+    let skip = (at + 1).saturating_sub(top.height.max(1) as usize);
+    f.render_widget(text.scroll((skip as u16, 0)), top);
+    f.render_widget(Paragraph::new(under), below);
 }
 
 fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc: &mut Scroll) {
@@ -961,7 +1031,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("<  >", "move it back or forward"),
         ("d", "mark it done"),
         ("b", "block it, or unblock it"),
-        ("a", "add a task to this column"),
+        ("a", "add a task here: tab picks its project"),
         ("e  E", "edit the title, or the description"),
         ("o", "set the project"),
         ("n  g", "set story points, or tags"),
@@ -970,8 +1040,8 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("x", "delete it"),
         ("u", "undo the last change"),
         ("f", focus.as_str()),
-        ("/", "search titles and descriptions"),
-        ("P", "show one project at a time"),
+        ("/", "search: words, @project #tag !high due:fri"),
+        ("P", "pick the project the board shows"),
         ("tab", "switch between columns and a list"),
         ("esc", "clear search and project filter"),
         ("s", "stand-up for today"),
@@ -989,6 +1059,8 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("E  f", "on a task page: write the description, focus"),
         ("", ""),
         ("in a prompt", ""),
+        ("↑ ↓", "pick from the list; typing filters it"),
+        ("tab", "finish a word, or pick a project"),
         ("← →  Home End", "move the cursor"),
         ("ctrl-w  ctrl-u", "delete a word, or everything"),
         ("", ""),

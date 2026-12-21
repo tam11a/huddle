@@ -90,6 +90,7 @@ The arrows all point toward `board.rs`; nothing in `board.rs` knows which entry 
 | `board.rs` | 1,717 | The schema and migrations; the `Task` type and its JSON views; every validation and state rule; tasks, notes, projects, sprints, timers; `facts`, `report`, stats; reading commits | `time.rs`, rusqlite, git |
 | `cli.rs` | 316 | The usage text; argv parsing, checked against what each command takes; mapping commands to board calls | `board.rs`, `hooks.rs` |
 | `mcp.rs` | 535 | The JSON-RPC loop and its error codes; `initialize`, version negotiation and server instructions; the 17 tool schemas; mapping tool arguments to board calls; the ritual prompts, sliced from `skills/scrum/SKILL.md` | `board.rs`, `hooks.rs`, `SKILL.md` |
+| `pick.rs` | 380 | What the board's prompts offer to pick from, the short forms a new task's title understands (`!high @web #bug due:fri`), and the search query |
 | `hooks.rs` | 205 | Parsing `#12` / `fixes #12` from commit messages; installing the post-commit hook; the session-start summary; registering projects with the hook | `board.rs`, git |
 | `tui.rs` | 980 | Board state (`Board`, `State`, prompts, focus, undo, filters); key handling; the event loop and the 2 s reload; the stand-up's git read on a background thread | `board.rs`, `ui.rs` |
 | `ui.rs` | 1,164 | All drawing: header, columns, cards, list view, detail, chart, projects, footer, overlays, intro; colours and animation timing | `tui.rs` types |

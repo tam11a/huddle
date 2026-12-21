@@ -119,7 +119,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | FR-TUI-1 | Show one column per status with a card per task (priority, id, title, due date coloured by urgency, blocker, points, subtasks, time, repeat, project, tags); done shows today's, or the last 7 days (`D`). Priority shows as a letter (U, H) and overdue dates as "!", so neither needs colour | Done | `ui.rs:360` |
 | FR-TUI-2 | Edit from the keyboard: move, done, block and unblock, add, title, description, project, due, points, tags, priority, delete with confirmation, priority up (`p`, `+`) and down (`-`), one-step undo that puts back only the fields it changed. `a` adds to the column it was pressed in; only `y` deletes, and `n`, `esc` or `enter` keep the task; an answer that fails (a date huddle can't read) keeps the prompt open with what was typed | Done | `tui.rs:621` |
-| FR-TUI-3 | Filter by text as you type and by project; switch to a single list view | Done | `tui.rs:140` |
+| FR-TUI-3 | Search as you type by text and by `@project`, `#tag`, `!priority` and `due:date` (due by then); show one project, or tasks with none, picked from a list (`P`); switch to a single list view | Done | `pick.rs` `query`, `tui.rs` `shown` |
 | FR-TUI-4 | Show the selected task's details, a 14-day done chart and per-project counts when the window is at least 90×24; a panel that can't fit everything says how much more there is ("↓ 3 more") | Done | `ui.rs:479` |
 | FR-TUI-5 | Open stand-up, report, sprint and help screens that scroll (j/k, ↑/↓, PgUp/PgDn, g/G, Home/End, the mouse wheel) with a scrollbar and a "↓ N more" marker, and close only on `q` or `esc` | Done | `tui.rs:440`, `ui.rs:603` |
 | FR-TUI-6 | Run a focus timer (25 minutes, or `focus_minutes` in the config file) on the selected task that records its time. The header shows any running timer, wherever it was started; focus ends when its timer is stopped or replaced elsewhere; quitting stops the focus timer and says so | Done | `tui.rs:882`, `ui.rs:210` |
@@ -129,7 +129,7 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | FR-TUI-10 | Give every setting an editor that fits its type, so nothing needs typing that could be picked: on/off switches; every choice shown with the current one marked; steppers for numbers and times with their range shown (`←` `→`, shift for bigger steps); seven day toggles for the work week; a list editor (add, edit, remove, reorder) for the Definition of Done; a checked path for the board file. Rows use plain names in groups, the selected row shows a one-line description and its full value, `r` resets it to the default, and long values are cut in the middle, not wrapped | Done | `config.rs` `SPECS`, `tui.rs` `settings_key`, `ui.rs` `settings` |
 | FR-TUI-11 | Show the stand-up on `s` exactly as it will be pasted, in the user's format (FR-FACT-4), and copy it with `y` (OSC 52, so it works over SSH); `,` there opens its format. Warnings and the last report show under a line, and aren't copied | Done | `tui.rs` `screen_key`, `ui.rs` `standup` |
 | FR-TUI-12 | Paint a darker background by default, near-black (`#0B0B10`) like the README art and the website, with panels and the selected card each lifted a step above it; `background = "terminal"` keeps the terminal's own background. Every text colour keeps 4.5:1 contrast on the background and on panels (NFR-A11Y-4) | Done | `ui.rs` `ground`, `BASE`, `PANEL` |
-| FR-TUI-13 | Pick, don't type, in task prompts: project and tags from a list filtered as you type (new ones still allowed); due dates from quick choices (today, tomorrow, Friday, next week, none) with the parsed date shown as you type; and quick syntax when adding a task (`Fix login !high @web due:fri #bug`), with what was understood shown before `enter` | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
+| FR-TUI-13 | Pick, don't type, in task prompts: project and tags from a list filtered as you type (new tags still allowed); due dates from quick choices (today, tomorrow, Friday, next week, none) with the date a typed one means; and quick syntax when adding a task (`Fix login !high @web due:fri #bug`), where `tab` lists the projects and what was understood shows before `enter`. A word that isn't a known project, priority or date stays in the title, and the prompt says so | Done | `pick.rs`, `tui.rs` `Prompt::choose` |
 | FR-TUI-14 | Edit every task field from the task page, each with a fitting picker: sprint, repeat rule, dependencies, parent, and acceptance criteria (add, edit, remove, not only tick) | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
 | FR-TUI-15 | Make every action findable and clickable: a command palette on `:` that finds any action by name and shows its key; a footer that drops the least-used keys first on a narrow terminal instead of cutting a word; and clickable footer actions, settings rows, switches and choices | Planned | ([TUI UX review](../reviews/2026-12-tui-ux-review.md)) |
 
@@ -139,11 +139,11 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 |---|---|---|---|
 | ← → ↑ ↓, h j k l | pick a task | `<` `>` | move back or forward along backlog → done |
 | `d` | done | `b` | block (asks the reason) or unblock |
-| `a` | add to this column | `e` / `E` | edit title / description |
+| `a` | add to this column; `tab` picks the project | `e` / `E` | edit title / description |
 | `o` | set project | `t` | set due date |
 | `p` / `+`, `-` | raise, lower priority | `n` / `g` | story points / tags |
 | `x` | delete (asks) | `u` | undo the last change |
-| `/` | search as you type | `P` | cycle one project at a time |
+| `/` | search as you type, with `@project`, `#tag`, `!priority`, `due:date` | `P` | pick the project shown |
 | `tab` | columns ↔ list | `esc` | clear filters |
 | `f` | focus (25 min or `focus_minutes`), or stop it | `s` / `r` / `S` | stand-up / report / sprint |
 | `D` | done: today or the last 7 days | `?` | help and recent errors |
