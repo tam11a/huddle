@@ -74,6 +74,8 @@ pub enum Action {
     Add(&'static str),
     /// one of `FIELDS`, picked from the task page's list
     Field(i64),
+    /// a command picked from the palette
+    Run,
     Status(i64),
     Priority(i64),
     Sprint(i64),
@@ -1042,6 +1044,45 @@ fn change(s: &mut State, db: &Connection, id: i64, p: &Patch, what: &str, go: bo
 /// Everything about a task that can be edited, in the order the task page lists it.
 const FIELDS: [&str; 13] = ["title", "description", "status", "priority", "due", "project", "tags", "points", "sprint", "repeats", "waits for", "parent", "criteria"];
 
+/// Everything the board can do, for the command palette: what to press (or `edit:` and a field that has no key of its
+/// own), how that key reads, and what it does.
+const COMMANDS: [(&str, &str, &str); 34] = [
+    ("a", "a", "add a task"),
+    ("return", "enter", "open the task"),
+    ("d", "d", "mark it done"),
+    (">", ">", "move it forward"),
+    ("<", "<", "move it back"),
+    ("b", "b", "block it, or unblock it"),
+    ("e", "e", "edit the title"),
+    ("E", "E", "edit the description"),
+    ("t", "t", "set the due date"),
+    ("o", "o", "set the project"),
+    ("g", "g", "set tags"),
+    ("n", "n", "set story points"),
+    ("p", "p +", "raise the priority"),
+    ("-", "-", "lower the priority"),
+    ("edit:status", "", "set the status"),
+    ("edit:sprint", "", "set the sprint"),
+    ("edit:repeats", "", "repeat the task"),
+    ("edit:waits for", "", "wait for other tasks"),
+    ("edit:parent", "", "make it a subtask"),
+    ("edit:criteria", "", "edit acceptance criteria"),
+    ("f", "f", "start or stop a focus session"),
+    ("x", "x", "delete the task"),
+    ("u", "u", "undo the last change"),
+    ("/", "/", "search and filter"),
+    ("P", "P", "filter by project"),
+    ("escape", "esc", "clear the filters"),
+    ("tab", "tab", "switch between columns and a list"),
+    ("D", "D", "show done: today, or the last 7 days"),
+    ("s", "s", "stand-up"),
+    ("r", "r", "report on the week"),
+    ("S", "S", "sprint progress"),
+    (",", ",", "settings"),
+    ("?", "?", "help and recent errors"),
+    ("q", "q", "quit"),
+];
+
 /// Lists a task's fields with what each holds now; picking one opens its own editor.
 fn edit_task(s: &mut State, t: &Task) {
     let none = || "none".to_string();
@@ -1356,6 +1397,15 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.sel = None; // like done: keep the cursor in this column
             Ok(())
         }
+        Action::Run if !COMMANDS.iter().any(|c| c.0 == v) => board::err(format!("no command matches \"{v}\"")),
+        Action::Run => match v.strip_prefix("edit:") {
+            None => board_key(s, v, db, now),
+            Some(field) => {
+                let cols = shown(&load(db, now, s.done_week)?, s, now);
+                let t = selected(s, &cols).ok_or_else(|| board::Error::invalid("pick a task first"))?;
+                edit_field(s, db, &t, field, now)
+            }
+        },
         Action::Field(id) => match FIELDS.iter().find(|f| **f == v) {
             Some(f) => edit_field(s, db, &board::get_task(db, id)?, f, now),
             None => board::err(format!("no field called \"{v}\"")),
@@ -1431,6 +1481,10 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "q" => s.quit = true,
         "?" => s.help = true,
+        ":" => {
+            let all = COMMANDS.iter().map(|(run, key, what)| Pick::new(*run, *what, *key)).collect();
+            offer(s, "Commands", all, "", Typed::No, Action::Run);
+        }
         "," => open_settings(s, db, now)?,
         "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
@@ -2656,6 +2710,51 @@ then the receipt",
         assert_eq!((board::get_task(&db, 4).unwrap().project.as_deref(), s.project.as_deref()), (Some("api"), None));
         keys(&mut s, &db, &["escape", "P", "n", "o", " ", "return"]);
         assert_eq!((s.project.as_deref(), count(&s)), (Some("none"), 2));
+    }
+
+    #[test]
+    fn the_palette_finds_every_command_by_name() {
+        let db = board::open_db(":memory:").unwrap();
+        add_in(&db, "Card", "doing");
+        let mut s = State::new();
+        keys(&mut s, &db, &[":"]);
+        let lines = screen(&mut s, &board_now(&db), now());
+        assert!(has(&lines, "▶ add a task") && has(&lines, "↓ 26 more"), "{}", lines.join("\n"));
+        type_text(&mut s, &db, "done");
+        keys(&mut s, &db, &["return"]);
+        assert_eq!(board::get_task(&db, 1).unwrap().status, "done", "{}", s.msg);
+        keys(&mut s, &db, &["u", ":"]);
+        type_text(&mut s, &db, "sprint");
+        keys(&mut s, &db, &["down", "return"]); // sprint progress starts with it, set the sprint only holds it
+        assert!(s.prompt.as_ref().is_some_and(|p| p.label == "Sprint"), "{}", s.msg);
+        keys(&mut s, &db, &["escape", ":", "z", "z", "return"]);
+        assert!(s.err && s.msg.contains("no command matches"), "{}", s.msg);
+        // each one does something: a message, a prompt, a screen, a filter, or it quits
+        for (run, _, what) in COMMANDS {
+            let db = board::open_db(":memory:").unwrap();
+            add_in(&db, "Card", "doing");
+            let mut s = State::new();
+            keys(&mut s, &db, &[":"]);
+            type_text(&mut s, &db, what);
+            keys(&mut s, &db, &["return"]);
+            assert!(!s.err, "{what}: {}", s.msg);
+            assert!(!s.msg.is_empty() || s.prompt.is_some() || screen_open(&s) || s.list || s.quit || run == "escape", "{what}");
+        }
+    }
+
+    #[test]
+    fn the_footer_drops_whole_keys_and_keeps_the_way_to_the_rest() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        let foot = |s: &mut State, w: u16| sized(s, &board_now(&db), now(), w, 30).pop().unwrap().trim().to_string();
+        assert!(foot(&mut s, 200).contains("S sprint") && foot(&mut s, 200).ends_with("q quit"));
+        for w in 20..200 {
+            let line = foot(&mut s, w);
+            assert!(line.starts_with("? help") && line.contains(": commands"), "{w}: {line}");
+            let last = line.split_whitespace().last().unwrap();
+            let whole = ["help", "commands", "add", "search", "quit", "open", "done", "project", "move", "block", "undo", "stand-up", "settings"];
+            assert!(whole.contains(&last), "{w}: {line}");
+        }
     }
 
     #[test]

@@ -845,34 +845,51 @@ fn scrolling(f: &mut Frame, area: Rect, block: Block<'static>, lines: Vec<Line<'
     }
 }
 
+/// The keys shown at the bottom, and how early each goes when there isn't room: help and the command palette, which
+/// lead to all the others, stay longest.
+const FOOT: [(&str, &str, u8); 18] = [
+    ("?", "help", 0),
+    (":", "commands", 1),
+    ("enter", "open", 5),
+    ("a", "add", 2),
+    ("/", "search", 3),
+    ("P", "project", 7),
+    ("d", "done", 6),
+    ("< >", "move", 8),
+    ("b", "block", 9),
+    ("p -", "priority", 16),
+    ("f", "focus", 13),
+    ("u", "undo", 10),
+    ("tab", "list", 14),
+    ("s", "stand-up", 11),
+    ("r", "report", 15),
+    ("S", "sprint", 17),
+    (",", "settings", 12),
+    ("q", "quit", 4),
+];
+
 fn footer(f: &mut Frame, area: Rect, s: &State, t: Instant) {
-    let keys = [
-        ("?", "help"),
-        ("←→↑↓", "pick"),
-        ("< >", "move"),
-        ("d", "done"),
-        ("b", "block"),
-        ("a", "add"),
-        ("/", "search"),
-        ("tab", "list"),
-        ("f", "focus"),
-        ("p -", "priority"),
-        ("u", "undo"),
-        ("s", "stand-up"),
-        ("r", "report"),
-        ("S", "sprint"),
-        (",", "settings"),
-        ("q", "quit"),
-    ];
-    let mut hints: Vec<Span> = vec![];
-    if let Some(v) = &s.update {
-        hints.extend([Span::styled(format!(" ⬆ {v} "), bold(GREEN)), Span::styled("is out: , then U ", fg(DIM))]);
-    }
-    hints.extend(keys.iter().flat_map(|(k, d)| [Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]));
     let age = progress(t, s.toast, TOAST);
     let toast = if s.msg.is_empty() || age >= 1.0 { String::new() } else { format!(" {} {} ", if s.err { "✖" } else { "✔" }, s.msg) };
     let width = (toast.width() as u16).min(area.width / 2);
     let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area);
+    let mut hints: Vec<Span> = vec![];
+    if let Some(v) = &s.update {
+        hints.extend([Span::styled(format!(" ⬆ {v} "), bold(GREEN)), Span::styled("is out: , then U ", fg(DIM))]);
+    }
+    let mut room = (left.width as usize).saturating_sub(hints.iter().map(Span::width).sum());
+    let mut keys = FOOT.to_vec();
+    keys.sort_by_key(|k| k.2);
+    let fits = keys.iter().take_while(|(k, d, _)| {
+        let w = k.width() + d.width() + 3;
+        let ok = w <= room;
+        room = room.saturating_sub(w);
+        ok
+    });
+    let last = fits.count() as u8; // the ranks count up from 0
+    for (k, d, _) in FOOT.iter().filter(|k| k.2 < last) {
+        hints.extend([Span::styled(format!(" {k}"), bold(PINK)), Span::styled(format!(" {d} "), fg(DIM))]);
+    }
     f.render_widget(Paragraph::new(Line::from(hints)), left);
     if !toast.is_empty() {
         // slides in from the right edge, then fades out over its last second
@@ -1050,6 +1067,7 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
         ("r", "report: this week in numbers"),
         ("S", "sprint: progress and burndown"),
         (",", "settings: GitHub, updates, theme, focus and the rest"),
+        (":", "find any command by name"),
         ("?", "this help"),
         ("q   ctrl-c", "quit"),
         ("", ""),

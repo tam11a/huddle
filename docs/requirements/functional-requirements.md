@@ -147,9 +147,13 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | `tab` | columns ↔ list | `esc` | clear filters |
 | `f` | focus (25 min or `focus_minutes`), or stop it | `s` / `r` / `S` | stand-up / report / sprint |
 | `D` | done: today or the last 7 days | `?` | help and recent errors |
+| `:` | find any command by name | `,` | settings |
 | `q`, ctrl-c | quit (stops a focus timer) | | |
 | `enter` | open the task page | click, wheel | pick a task, scroll |
+| On the task page: `e` | edit any field | `E`, `c`, `1`-`9`, `f` | description, criteria, tick one, focus |
+| On the stand-up: `y` | copy it | `,` | change its format |
 | On a screen: j k, ↑ ↓, PgUp PgDn | scroll | g G, Home End | top or end; `q` or `esc` closes |
+| In a prompt: ↑ ↓, `tab` | pick from the list, finish a word | space | switch one of several on or off |
 | In a prompt: ← →, Home End | move the cursor | Delete, ctrl-w, ctrl-u | delete a character, a word, everything |
 
 ## Hooks

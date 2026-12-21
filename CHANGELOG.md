@@ -13,6 +13,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 - **Choose the project while adding a task,** with its priority, date and tags: `Fix login !high @web due:fri #bug`. `tab` lists the projects, and the prompt shows what it understood before you press `enter` (FR-TUI-13).
 - **Filters in the search:** `@project`, `#tag`, `!priority` and `due:date` narrow it, with or without words, and `@none` finds tasks with no project (FR-TUI-3).
 - **Edit everything about a task on its page:** `e` lists every field with what it holds, now including sprint, repeat rule, what it waits for and parent. `c` adds, rewords and removes acceptance criteria (FR-TUI-14). `u` undoes these too.
+- **A command palette:** `:` lists everything the board can do, with its key, and finds it by name (FR-TUI-15).
 
 ### Changed
 
@@ -23,6 +24,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 ### Fixed
 
+- On a narrow terminal the board's footer leaves out its least-used keys instead of cutting a word in half, and always keeps `?` and `:`.
 - Changing a setting no longer replaces a config file that is there but can't be read (not UTF-8, say) with the template.
 
 ## [1.0.0] - 2026-12-15
