@@ -11,7 +11,12 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 ### Changed
 
+- **Settings you pick instead of type:** every setting has an editor that fits it. Switches and choices show every value, numbers and times step with `←` `→` (shift for bigger steps), the work week is seven day toggles, and the Definition of Done is a list you add to, edit and reorder. Rows have plain names in groups with a line on what each does, and `r` goes back to the default (FR-TUI-10).
 - **A darker board:** the dark theme's background is now the near-black of the README and the website (`#0B0B10`), painted everywhere, with panels and the selected card each a step lighter.
+
+### Fixed
+
+- Changing a setting no longer replaces a config file that is there but can't be read (not UTF-8, say) with the template.
 
 ## [1.0.0] - 2026-12-15
 

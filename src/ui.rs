@@ -2,8 +2,9 @@
 // Colours are Catppuccin Mocha on a near-black ground (dark) or Latte (light), in truecolor, 256 or 16 colours; NO_COLOR
 // or the mono theme turns them off. The theme, background and colour depth come from the config file.
 use crate::board::{self, STATUSES, Task, fmt_id, fmt_minutes};
+use crate::config::{Kind, SPECS, Spec};
 use crate::time::{fmt_day, fmt_hm, fmt_when, hour, last_days, next_day, start_of_day};
-use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, State, TaskPage, listed, selected, shown};
+use crate::tui::{Action, Board, Hit, PRIORITY, Prompt, Scroll, Settings, State, TaskPage, listed, selected, setting_items, setting_text, shown};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -368,8 +369,8 @@ pub fn draw(f: &mut Frame, s: &mut State, b: &Board, v: &View) {
     if s.help {
         help(f, area, &s.errors, s.focus_length, sc);
     }
-    if let Some(row) = s.settings {
-        settings(f, area, row, s.update.as_deref(), sc);
+    if let Some(at) = s.settings {
+        settings(f, area, at, s.update.as_deref(), sc);
     }
     if let Some(sd) = &s.standup {
         standup(f, area, sd, sc);
@@ -1009,34 +1010,130 @@ fn help(f: &mut Frame, area: Rect, errors: &[(i64, String)], focus: Duration, sc
     scrolling(f, r, block, lines, sc);
 }
 
-/// The settings screen: each config key with its value and where it came from, the picked row marked, and the
-/// version with any newer release above them.
-fn settings(f: &mut Frame, area: Rect, row: usize, update: Option<&str>, sc: &mut Scroll) {
-    let c = crate::config::get();
-    let current = crate::update::CURRENT;
-    let mut lines = vec![match update {
-        Some(v) => Line::from(vec![Span::styled(format!("  huddle {current}  "), fg(TEXT)), Span::styled(format!("⬆ {v} is out: press U to install it"), bold(GREEN))]),
-        None => Line::from(vec![Span::styled(format!("  huddle {current}  "), fg(TEXT)), Span::styled("c checks GitHub for a newer release", fg(DIM))]),
-    }];
-    lines.push(Line::styled(format!("  {}", c.file.display()), fg(DIM)));
-    lines.push(Line::raw(""));
-    for (i, key) in crate::tui::SETTINGS.iter().enumerate() {
-        let picked = i == row;
-        let from = if c.set.contains(key) { "" } else { "  (default)" };
-        let mut value = crate::tui::setting_text(key);
-        if value.is_empty() {
-            value = "—".into();
-        }
-        lines.push(Line::from(vec![
-            Span::styled(if picked { " ▶ " } else { "   " }, bold(PINK)),
-            Span::styled(format!("{key:<20}"), if picked { bold(PINK) } else { fg(TEXT) }),
-            Span::styled(value, bold(if picked { YELLOW } else { BLUE })),
-            Span::styled(from, fg(DIM)),
-        ]));
+/// Cuts the middle out of a long path, so both its start and its file name show.
+fn clip_middle(s: &str, w: usize) -> String {
+    if s.width() <= w {
+        return s.into();
     }
-    let hint = "↑↓ pick · enter change · c check · U update · q closes";
-    let (r, block) = overlay(f, centered(area, 76, lines.len() as u16 + 4), "settings", hint, MAUVE);
-    scrolling(f, r, block, lines, sc);
+    let head = clip(s, w / 3);
+    let mut tail = String::new();
+    for g in s.graphemes(true).rev() {
+        if head.width() + tail.width() + g.width() > w {
+            break;
+        }
+        tail.insert_str(0, g);
+    }
+    head + &tail
+}
+
+/// The one of several switches or lines the arrows are on, shown without relying on colour.
+fn cursor_style(on: bool, style: Style) -> Style {
+    if on { style.add_modifier(Modifier::REVERSED) } else { style }
+}
+
+/// A setting's value as its editor: every choice with the current one marked, a switch per day, a stepper with its range.
+fn setting_value(spec: &Spec, picked: bool, at: usize, room: usize) -> Vec<Span<'static>> {
+    let v = setting_text(spec.key);
+    let strong = |on: bool| if on { bold(if picked { YELLOW } else { BLUE }) } else { fg(DIM) };
+    let choice = |all: &[(&str, bool)]| -> Vec<Span<'static>> {
+        let gap = |i| if i > 0 { "  " } else { "" };
+        all.iter().enumerate().map(|(i, (x, on))| Span::styled(format!("{}{} {x}", gap(i), if *on { "●" } else { "○" }), strong(*on))).collect()
+    };
+    let arrows = |text: String, range: String| {
+        let side = |a: &str| Span::styled(if picked { a.to_string() } else { String::new() }, fg(PINK));
+        vec![side("‹ "), Span::styled(text, strong(true)), side(" ›"), Span::styled(if picked { format!("   {range}") } else { String::new() }, fg(DIM))]
+    };
+    match spec.kind {
+        Kind::Switch => choice(&[("on", v == "true"), ("off", v != "true")]),
+        Kind::Choice(all) => choice(&all.iter().map(|x| (*x, *x == v)).collect::<Vec<_>>()),
+        Kind::Number { min, max, unit, .. } => arrows(format!("{v} {unit}"), format!("{min} to {max}")),
+        Kind::Time => arrows(v, "00:00 to 23:59".into()),
+        Kind::Many(all) => {
+            let on = setting_items(spec.key);
+            let mark = |x: &str| if on.iter().any(|o| o == x) { "☑" } else { "☐" };
+            let one = |(i, x): (usize, &&str)| [Span::styled(format!("{}{x}", mark(x)), cursor_style(picked && i == at, strong(mark(x) == "☑"))), Span::raw(" ")];
+            all.iter().enumerate().flat_map(one).collect()
+        }
+        Kind::List => {
+            let items = setting_items(spec.key);
+            let text = if items.is_empty() { "none".into() } else { format!("{}: {}", items.len(), items.join("; ")) };
+            vec![Span::styled(clip(&text, room), strong(!items.is_empty()))]
+        }
+        Kind::Path => vec![Span::styled(clip_middle(&v, room), strong(true))],
+    }
+}
+
+/// The settings screen: the version, the settings in their groups with an editor each, and under them what the picked
+/// one is for, its full value when that was cut, and the keys that change it.
+fn settings(f: &mut Frame, area: Rect, at: Settings, update: Option<&str>, sc: &mut Scroll) {
+    const NAME: usize = 22;
+    let conf = crate::config::get();
+    let version = Span::styled(format!("huddle {}  ", crate::update::CURRENT), fg(TEXT));
+    let news = match update {
+        Some(v) => Span::styled(format!("⬆ {v} is out: press U to install it"), bold(GREEN)),
+        None => Span::styled("c checks GitHub for a newer release", fg(DIM)),
+    };
+    let w = 78.min(area.width);
+    let room = (w as usize).saturating_sub(6 + 3 + NAME);
+    let mut lines: Vec<Line> = vec![];
+    let mut here = 0; // the line to keep in view
+    for (i, spec) in SPECS.iter().enumerate() {
+        if i == 0 || SPECS[i - 1].group != spec.group {
+            if i > 0 {
+                lines.push(Line::raw(""));
+            }
+            lines.push(Line::styled(spec.group, bold(MAUVE)));
+        }
+        let picked = i == at.row;
+        if picked {
+            here = lines.len();
+        }
+        let mut row =
+            vec![Span::styled(if picked { " ▶ " } else { "   " }, bold(PINK)), Span::styled(format!("{:<NAME$}", spec.name), if picked { bold(PINK) } else { fg(TEXT) })];
+        let value = setting_value(spec, picked, at.at, room);
+        let used: usize = value.iter().map(Span::width).sum();
+        row.extend(value);
+        if !conf.set.contains(&spec.key) && used + 9 <= room {
+            row.push(Span::styled("  default", fg(DIM)));
+        }
+        lines.push(Line::from(row));
+        if let Some(n) = at.item.filter(|_| picked) {
+            let items = setting_items(spec.key);
+            here += n + 1;
+            for (j, x) in items.iter().enumerate() {
+                let text = clip(&format!("{}. {x}", j + 1), (w as usize).saturating_sub(12));
+                lines.push(Line::from(vec![Span::raw("     "), Span::styled(text, cursor_style(j == n, fg(TEXT)))]));
+            }
+            if items.is_empty() {
+                lines.push(Line::styled("     nothing yet: a adds the first", fg(DIM)));
+            }
+        }
+    }
+    let spec = &SPECS[at.row];
+    let hint = match spec.kind {
+        Kind::List if at.item.is_some() => "a add · e edit · x remove · J K move · esc back",
+        Kind::Switch | Kind::Choice(_) => "← → change · r default · q closes",
+        Kind::Number { .. } | Kind::Time => "← → change · shift: more · enter types it · r default · q closes",
+        Kind::Many(_) => "← → pick · space flips · or its number · r default · q closes",
+        Kind::List => "enter opens it · r default · q closes",
+        Kind::Path => "enter types it · r default · q closes",
+    };
+    let mut about = vec![Line::styled(spec.about, fg(TEXT))];
+    if spec.kind == Kind::Path {
+        about.push(Line::styled(setting_text(spec.key), fg(DIM)));
+    }
+    let foot_h = Paragraph::new(about.clone()).wrap(Wrap { trim: true }).line_count(w.saturating_sub(6)) as u16;
+    let (r, block) = overlay(f, centered(area, w, lines.len() as u16 + foot_h + 7), "settings", hint, MAUVE);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let [head, _, list, _, foot] =
+        Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1), Constraint::Length(foot_h)]).areas(inner);
+    let file = clip_middle(&conf.file.to_string_lossy(), head.width as usize);
+    f.render_widget(Paragraph::new(vec![Line::from(vec![version, news]), Line::styled(file, fg(DIM))]), head);
+    let h = list.height as usize;
+    sc.top = sc.top.min(here.saturating_sub(1)).max((here + 1).saturating_sub(h)).min(lines.len().saturating_sub(h));
+    f.render_widget(Paragraph::new(lines).scroll((sc.top as u16, 0)), list);
+    f.render_widget(Paragraph::new(about).wrap(Wrap { trim: true }), foot);
 }
 
 fn standup(f: &mut Frame, area: Rect, (y, t): &(Value, Value), sc: &mut Scroll) {

@@ -1,6 +1,7 @@
 // The interactive board: state, keys and the event loop. Drawing lives in ui.rs.
 // Same file and rules as the commands, so stand-ups see every move made here.
 use crate::board::{self, CommitLog, Filter, NewTask, Patch, ProjectStat, Result, STATUSES, Task, fmt_id};
+use crate::config::{Kind, SPECS, Spec};
 use crate::time::{DAY, now, start_of_day};
 use crate::ui;
 use ratatui::crossterm::event::{
@@ -81,35 +82,17 @@ pub enum Action {
     Delete(i64),
     /// a setting from the settings screen, written to the config file
     Setting(&'static str),
+    /// one line of a list setting: the one at this place, or a new one
+    Item(&'static str, Option<usize>),
 }
 
-/// The settings screen's rows, in order: the config file's keys, the ones people change most first.
-pub const SETTINGS: [&str; 13] = [
-    "github",
-    "update_check",
-    "mcp_tools",
-    "theme",
-    "background",
-    "colors",
-    "intro",
-    "focus_minutes",
-    "timer_cap_hours",
-    "end_of_day",
-    "workdays",
-    "definition_of_done",
-    "db",
-];
-
-/// The values a setting cycles through with enter, when it has a fixed few.
-fn choices(key: &str) -> Option<&'static [&'static str]> {
-    match key {
-        "theme" => Some(&crate::config::THEMES),
-        "background" => Some(&crate::config::BACKGROUNDS),
-        "colors" => Some(&crate::config::COLORS),
-        "mcp_tools" => Some(&crate::config::MCP_TOOLS),
-        "intro" | "github" | "update_check" => Some(&["true", "false"]),
-        _ => None,
-    }
+/// Where the settings screen is: the row, the switch picked on a row that has several, and the line picked while
+/// a list is open for editing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub row: usize,
+    pub at: usize,
+    pub item: Option<usize>,
 }
 
 /// A setting's value as the settings screen shows it and its prompt starts from: lists joined the way they're typed.
@@ -126,17 +109,79 @@ pub fn setting_text(key: &str) -> String {
     }
 }
 
-/// Saves a setting and says when it takes effect: the board's own focus length at once, its look at the next start,
-/// and what other processes (the MCP server, the hooks) read when they next start.
-fn save_setting(s: &mut State, key: &'static str, typed: &str) -> Result<()> {
-    let c = crate::config::set(key, &crate::config::toml_value(key, typed))?;
-    s.focus_length = Duration::from_secs(c.focus_minutes * 60);
-    let when = match key {
-        "focus_minutes" | "timer_cap_hours" | "end_of_day" | "workdays" | "definition_of_done" | "github" | "update_check" => "now",
-        "mcp_tools" => "when Claude Code restarts",
-        _ => "the next time the board opens",
+/// The lines of a list setting.
+pub fn setting_items(key: &str) -> Vec<String> {
+    let v = &crate::config::get().view(board::db_source())["settings"][key]["value"];
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+}
+
+/// Saves a setting, written as TOML (or resets it, with none), and says when it takes effect: the board's own focus
+/// length at once, its look at the next start, and what other processes (the MCP server, the hooks) read when they
+/// next start.
+fn save_setting(s: &mut State, spec: &Spec, value: Option<&str>) -> Result<()> {
+    let c = match value {
+        Some(v) => crate::config::set(spec.key, v)?,
+        None => crate::config::reset(spec.key)?,
     };
-    s.msg = format!("{key} = {}, saved; it applies {when}", setting_text(key));
+    s.focus_length = Duration::from_secs(c.focus_minutes * 60);
+    let when = match spec.key {
+        "mcp_tools" => "when Claude Code restarts",
+        "db" | "theme" | "background" | "colors" | "intro" => "the next time the board opens",
+        _ => "now",
+    };
+    let shown = setting_text(spec.key);
+    s.msg = format!("{}: {}{}, applies {when}", spec.name, if shown.is_empty() { "none" } else { &shown }, if value.is_none() { " (the default)" } else { "" });
+    Ok(())
+}
+
+/// The next multiple of `size` up or down from `v`, inside the range.
+fn step(v: i64, up: bool, size: i64, min: i64, max: i64) -> i64 {
+    let next = if up { v.div_euclid(size) + 1 } else { (v - 1).div_euclid(size) };
+    (next * size).clamp(min, max)
+}
+
+/// The value one step along from the one in force, as it would be typed; None for a setting without steps.
+fn stepped(spec: &Spec, up: bool, big: bool) -> Option<String> {
+    let v = setting_text(spec.key);
+    match spec.kind {
+        Kind::Switch => Some((v != "true").to_string()),
+        Kind::Choice(all) => {
+            let i = all.iter().position(|x| *x == v).unwrap_or(0) + if up { 1 } else { all.len() - 1 };
+            Some(all[i % all.len()].into())
+        }
+        Kind::Number { min, max, step: small, big: large, .. } => Some(step(v.parse().unwrap_or(min), up, if big { large } else { small }, min, max).to_string()),
+        Kind::Time => {
+            let (h, m) = crate::config::hh_mm(&v).unwrap_or_default();
+            let t = step((h * 60 + m) as i64, up, if big { 60 } else { 15 }, 0, 23 * 60 + 59);
+            Some(format!("{:02}:{:02}", t / 60, t % 60))
+        }
+        Kind::Many(_) | Kind::List | Kind::Path => None,
+    }
+}
+
+/// Flips one of the switches on a row that has several, keeping them in their own order.
+fn flip(s: &mut State, spec: &Spec, all: &[&'static str], i: usize) -> Result<()> {
+    let on = setting_items(spec.key);
+    let new = all.iter().enumerate().filter(|(n, x)| on.iter().any(|o| o == *x) != (*n == i)).map(|(_, x)| *x);
+    save_setting(s, spec, Some(&crate::config::toml_list(new)))
+}
+
+/// A board file worth saving: not a folder, and not a file that is something else.
+fn check_board_file(typed: &str) -> Result<()> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let path = crate::config::board_path(typed, home.as_deref().map(std::path::Path::new), cfg!(windows), "the board file")?;
+    let p = std::path::Path::new(&path);
+    if p.is_dir() {
+        return board::err(format!("{path} is a folder; name a file in it, like scrum.db"));
+    }
+    let mut head = [0; 15];
+    if p.metadata().is_ok_and(|m| m.len() > 0) {
+        use std::io::Read;
+        std::fs::File::open(p)?.read_exact(&mut head).ok();
+        if &head != b"SQLite format 3" {
+            return board::err(format!("{path} is there already and isn't a huddle board"));
+        }
+    }
     Ok(())
 }
 
@@ -287,8 +332,8 @@ pub struct State {
     pub sprint_view: Option<(Value, Instant)>,
     pub task_page: Option<TaskPage>,
     pub help: bool,
-    /// the settings screen, and the row picked on it
-    pub settings: Option<usize>,
+    /// the settings screen, and what's picked on it
+    pub settings: Option<Settings>,
     /// a newer huddle on GitHub, as the last daily check found
     pub update: Option<String>,
     /// install it once the board closes and the terminal is back
@@ -558,22 +603,76 @@ pub fn screen_open(s: &State) -> bool {
     s.help || s.settings.is_some() || s.standup.is_some() || s.standup_wait.is_some() || s.report.is_some() || s.sprint_view.is_some() || s.task_page.is_some()
 }
 
-/// Keys on the settings screen: pick a row, enter changes it (a choice turns to the next, anything else opens a
-/// prompt), U installs a newer release after the board closes, c checks GitHub now.
-fn settings_key(s: &mut State, row: usize, k: &str, db: &Connection, now: i64) -> Result<()> {
-    let key = SETTINGS[row];
-    match k {
-        "q" | "escape" => s.settings = None,
-        "up" | "k" | "wheelup" => s.settings = Some(row.saturating_sub(1)),
-        "down" | "j" | "wheeldown" => s.settings = Some((row + 1).min(SETTINGS.len() - 1)),
-        "return" | " " => match choices(key) {
-            Some(all) => {
-                let now_ = setting_text(key);
-                let next = all[(all.iter().position(|x| *x == now_).unwrap_or(all.len() - 1) + 1) % all.len()];
-                save_setting(s, key, next)?;
+/// Keys on the settings screen: ↑↓ picks a row, and the rest acts by the setting's kind: ←→ steps a value (with
+/// shift, further) or picks one of several switches, space or its number flips it, enter turns, types or opens it, r
+/// goes back to the default. U installs a newer release after the board closes, c checks GitHub now.
+fn settings_key(s: &mut State, at: Settings, k: &str, db: &Connection, now: i64) -> Result<()> {
+    let spec = &SPECS[at.row];
+    if let Some(i) = at.item {
+        return list_key(s, spec, at, i, k);
+    }
+    let (up, big) = (matches!(k, "right" | "l" | "shift-right" | "L"), matches!(k, "shift-left" | "shift-right" | "H" | "L"));
+    match (k, spec.kind) {
+        ("q" | "escape", _) => s.settings = None,
+        ("up" | "k" | "wheelup", _) => s.settings = Some(Settings { row: at.row.saturating_sub(1), ..Default::default() }),
+        ("down" | "j" | "wheeldown", _) => s.settings = Some(Settings { row: (at.row + 1).min(SPECS.len() - 1), ..Default::default() }),
+        ("left" | "h" | "right" | "l", Kind::Many(all)) => {
+            s.settings = Some(Settings { at: if up { (at.at + 1).min(all.len() - 1) } else { at.at.saturating_sub(1) }, ..at });
+        }
+        ("return" | " ", Kind::Many(all)) => flip(s, spec, all, at.at)?,
+        (_, Kind::Many(all)) if k.parse().is_ok_and(|n: usize| (1..=all.len()).contains(&n)) => {
+            let i = k.parse::<usize>().unwrap_or(1) - 1;
+            s.settings = Some(Settings { at: i, ..at });
+            flip(s, spec, all, i)?;
+        }
+        ("return" | " ", Kind::Switch | Kind::Choice(_)) | ("left" | "h" | "right" | "l" | "shift-left" | "shift-right" | "H" | "L", _) => {
+            if let Some(v) = stepped(spec, up || matches!(k, "return" | " "), big) {
+                save_setting(s, spec, Some(&crate::config::toml_value(spec.key, &v)))?;
             }
-            None => ask(s, key, &setting_text(key), Action::Setting(key)),
-        },
+        }
+        ("return" | " ", Kind::List) => s.settings = Some(Settings { item: Some(0), ..at }),
+        ("return" | " ", _) => ask(s, spec.name, &setting_text(spec.key), Action::Setting(spec.key)),
+        ("r", _) => save_setting(s, spec, None)?,
+        _ => settings_update_key(s, k, db, now)?,
+    }
+    Ok(())
+}
+
+/// Keys while a list setting is open: a adds a line, e or enter edits the picked one, x removes it, J and K move it.
+fn list_key(s: &mut State, spec: &Spec, at: Settings, i: usize, k: &str) -> Result<()> {
+    let mut items = setting_items(spec.key);
+    let last = items.len().saturating_sub(1);
+    let mut go = |i: usize| s.settings = Some(Settings { item: Some(i), ..at });
+    match k {
+        "q" | "escape" => s.settings = Some(Settings { item: None, ..at }),
+        "up" | "k" | "wheelup" => go(i.saturating_sub(1)),
+        "down" | "j" | "wheeldown" => go((i + 1).min(last)),
+        "a" => ask(s, &format!("Add to {}", spec.name), "", Action::Item(spec.key, None)),
+        "e" | "return" if i < items.len() => ask(s, spec.name, &items[i], Action::Item(spec.key, Some(i))),
+        "x" | "delete" if i < items.len() => {
+            items.remove(i);
+            go(i.min(items.len().saturating_sub(1)));
+            save_items(s, spec, &items)?;
+        }
+        "J" | "K" | "shift-down" | "shift-up" if i < items.len() => {
+            let to = if matches!(k, "J" | "shift-down") { (i + 1).min(last) } else { i.saturating_sub(1) };
+            items.swap(i, to);
+            go(to);
+            save_items(s, spec, &items)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Saves a list setting's lines; none at all is the default.
+fn save_items(s: &mut State, spec: &Spec, items: &[String]) -> Result<()> {
+    save_setting(s, spec, Some(&crate::config::toml_list(items.iter().map(String::as_str))))
+}
+
+/// c and U on the settings screen: check GitHub for a newer huddle, and install it.
+fn settings_update_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
+    match k {
         "c" => {
             let v = crate::update::check(db, now)?;
             s.update = crate::update::available(db);
@@ -599,8 +698,8 @@ fn settings_key(s: &mut State, row: usize, k: &str, db: &Connection, now: i64) -
 /// can't close a long report you're reading. A task page also takes E (write the description), f (focus on the
 /// task, or stop) and 1-9 (check or uncheck that acceptance criterion), the keys its hints name (TB-11).
 fn screen_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
-    if let Some(row) = s.settings {
-        return settings_key(s, row, k, db, now);
+    if let Some(at) = s.settings {
+        return settings_key(s, at, k, db, now);
     }
     if let Some(t) = s.task_page.as_ref().map(|p| p.task.clone())
         && let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=t.criteria.len().min(9)).contains(n))
@@ -718,6 +817,7 @@ pub fn press(s: &mut State, k: &str, db: &Connection, now: i64) {
         s.quit = true;
         return;
     }
+    let k = if s.settings.is_none() { k.strip_prefix("shift-").unwrap_or(k) } else { k }; // elsewhere shift changes nothing
     // the message is taken out, so any message this key gives, even the same text again, restarts the toast (TB-5)
     let before = std::mem::take(&mut s.msg);
     let r = if s.prompt.is_some() {
@@ -827,7 +927,28 @@ fn submit(s: &mut State, a: Action, v: &str, db: &Connection, now: i64) -> Resul
             s.filter = v.to_string();
             Ok(())
         }
-        Action::Setting(key) => save_setting(s, key, v),
+        Action::Setting(key) => {
+            let Some(spec) = SPECS.iter().find(|x| x.key == key) else { return Ok(()) };
+            if v.is_empty() {
+                return Ok(()); // like an empty due date: keeps what's there; r goes back to the default
+            }
+            if spec.kind == Kind::Path {
+                check_board_file(v)?;
+            }
+            save_setting(s, spec, Some(&crate::config::toml_value(key, v)))
+        }
+        Action::Item(key, place) => {
+            let Some(spec) = SPECS.iter().find(|x| x.key == key) else { return Ok(()) };
+            let mut items = setting_items(key);
+            match place {
+                _ if v.is_empty() => return Ok(()),
+                Some(i) if i < items.len() => items[i] = v.into(),
+                _ => items.push(v.into()),
+            }
+            let i = place.unwrap_or(items.len() - 1);
+            s.settings = s.settings.map(|at| Settings { item: Some(i), ..at });
+            save_items(s, spec, &items)
+        }
         // like the due prompt, an empty answer keeps what's there; "none" clears (T-6)
         Action::Points(_) if v.is_empty() => Ok(()),
         Action::Points(id) => change(s, db, id, &Patch { points: Some(v), ..Default::default() }, if v == "none" { "points cleared" } else { "points set" }, false, now),
@@ -872,7 +993,7 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
         }
         "q" => s.quit = true,
         "?" => s.help = true,
-        "," => s.settings = Some(0),
+        "," => s.settings = Some(Settings::default()),
         "s" => open_standup(s, db, now)?,
         "r" => s.report = Some((board::report(db, "week", now)?, Instant::now())),
         "S" => s.sprint_view = Some((board::sprint_detail(db, "current", now)?, Instant::now())),
@@ -968,9 +1089,10 @@ fn board_key(s: &mut State, k: &str, db: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// The name press() understands for a key. Ctrl-w and ctrl-u only mean something in a prompt (delete a word,
+/// The name press() understands for a key. Shift with an arrow is a bigger step on the settings screen. Ctrl-w and ctrl-u only mean something in a prompt (delete a word,
 /// clear it), so they're passed through only while one is open.
 fn key_name(e: &KeyEvent, prompt: bool) -> String {
+    let shift = e.modifiers.contains(KeyModifiers::SHIFT) && !prompt;
     let (ctrl, alt) = (e.modifiers.contains(KeyModifiers::CONTROL), e.modifiers.contains(KeyModifiers::ALT));
     match e.code {
         // caps lock on Windows sends ctrl-c as 'C'
@@ -982,6 +1104,10 @@ fn key_name(e: &KeyEvent, prompt: bool) -> String {
         // any other ctrl or alt letter would otherwise act as the plain key: ctrl-d marking a task done
         KeyCode::Char(_) if ctrl || alt => String::new(),
         KeyCode::Char(c) => c.into(),
+        KeyCode::Left if shift => "shift-left".into(),
+        KeyCode::Right if shift => "shift-right".into(),
+        KeyCode::Up if shift => "shift-up".into(),
+        KeyCode::Down if shift => "shift-down".into(),
         KeyCode::Left => "left".into(),
         KeyCode::Right => "right".into(),
         KeyCode::Up => "up".into(),
@@ -1601,34 +1727,96 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_screen_lists_every_setting_and_opens_a_prompt() {
+    fn the_settings_screen_has_an_editor_for_every_kind_of_setting() {
         let db = board::open_db(":memory:").unwrap();
         let mut s = State::new();
+        let row = |key: &str| Some(Settings { row: SPECS.iter().position(|x| x.key == key).unwrap(), ..Default::default() });
+        let c = crate::config::get;
         keys(&mut s, &db, &[","]);
-        assert_eq!(s.settings, Some(0));
+        assert_eq!(s.settings, row("github"));
         assert!(screen_open(&s));
-        assert!(SETTINGS.iter().all(|k| crate::config::KEYS.contains(k)) && SETTINGS.len() == crate::config::KEYS.len());
-        keys(&mut s, &db, &["down"; 7]);
-        assert_eq!(SETTINGS[s.settings.unwrap()], "focus_minutes");
+        // a switch, by enter, space or the arrows; r puts back the default
         keys(&mut s, &db, &["return"]);
-        assert_eq!(s.prompt.as_ref().map(|p| p.value.as_str()), Some("25"));
-        keys(&mut s, &db, &["escape"]);
-        keys(&mut s, &db, &["U"]); // nothing known to install
+        assert!(c().github && s.msg == "Pull requests: true, applies now", "{}", s.msg);
+        keys(&mut s, &db, &["right"]);
+        assert!(!c().github && c().set == ["github"]);
+        keys(&mut s, &db, &["r"]);
+        assert!(c().set.is_empty() && s.msg.contains("(the default)"));
+        // a choice, both ways round
+        s.settings = row("theme");
+        keys(&mut s, &db, &["right"]);
+        assert_eq!(c().theme, "light");
+        keys(&mut s, &db, &["left", "left"]);
+        assert_eq!(c().theme, "mono");
+        // a number: small steps, big ones with shift, and it stops at the ends
+        s.settings = row("focus_minutes");
+        keys(&mut s, &db, &["right"]);
+        assert_eq!((c().focus_minutes, s.focus_length), (30, Duration::from_secs(1800)));
+        keys(&mut s, &db, &["shift-right", "left"]);
+        assert_eq!(c().focus_minutes, 40);
+        keys(&mut s, &db, &["shift-left", "H", "H", "left", "left"]);
+        assert_eq!(c().focus_minutes, 1);
+        keys(&mut s, &db, &["right"]);
+        assert_eq!(c().focus_minutes, 5);
+        // and typed, for one between the steps
+        keys(&mut s, &db, &["return", "ctrl-u", "5", "2", "return"]);
+        assert_eq!(c().focus_minutes, 52);
+        // a time
+        s.settings = row("end_of_day");
+        keys(&mut s, &db, &["left", "shift-left"]);
+        assert_eq!(c().end_of_day, (17, 0));
+        // seven days: numbers, or the arrows and space; the last one can't go
+        s.settings = row("workdays");
+        keys(&mut s, &db, &["6", "right", " ", "1"]);
+        assert_eq!(c().workday_names(), ["tue", "wed", "thu", "fri", "sat", "sun"]);
+        keys(&mut s, &db, &["2", "3", "4", "5", "6", "7"]);
+        assert!(s.err && s.msg.contains("at least one day"), "{}", s.msg);
+        assert_eq!(c().workday_names(), ["sun"]);
+        // a list: add, edit, reorder, remove, one line at a time
+        s.settings = row("definition_of_done");
+        keys(&mut s, &db, &["return", "a", "A", ";", "b", "return", "a", "C", "return"]);
+        assert_eq!(c().definition_of_done, ["A;b", "C"]);
+        keys(&mut s, &db, &["K", "e", "!", "return"]);
+        assert_eq!(c().definition_of_done, ["C!", "A;b"]);
+        keys(&mut s, &db, &["x", "escape"]);
+        assert_eq!((c().definition_of_done.as_slice(), s.settings), (&["A;b".to_string()][..], row("definition_of_done")));
+        // a path that can't be a board is refused with the prompt still open
+        s.settings = row("db");
+        keys(&mut s, &db, &["return", "ctrl-u"]);
+        paste(&mut s, &std::env::temp_dir().to_string_lossy());
+        keys(&mut s, &db, &["return"]);
+        assert!(s.err && s.prompt.is_some() && s.msg.contains("is a folder"), "{}", s.msg);
+        keys(&mut s, &db, &["escape", "U"]); // nothing known to install
         assert!(!s.upgrade && s.msg.contains("press c"));
         s.update = Some("99.0.0".into());
         keys(&mut s, &db, &["U"]);
         assert!(s.upgrade && s.quit);
-        assert_eq!(setting_text("workdays"), "mon, tue, wed, thu, fri");
-        // drawn: the newer release on top and in the footer, every setting below with its value
-        s.quit = false;
-        s.settings = Some(0);
+    }
+
+    #[test]
+    fn the_settings_screen_fits_80_columns_and_keeps_the_picked_row_in_view() {
+        let db = board::open_db(":memory:").unwrap();
+        let mut s = State::new();
+        s.update = Some("99.0.0".into());
         let b = load(&db, now(), false).unwrap();
-        let lines = sized(&mut s, &b, now(), 120, 32);
+        keys(&mut s, &db, &[","]);
+        let lines = sized(&mut s, &b, now(), 120, 50);
+        assert!(has(&lines, "⬆ 99.0.0 is out: press U to install it") && has(&lines, "⬆ 99.0.0 is out: , then U"), "{}", lines.join("\n"));
+        assert!(has(&lines, "▶ Pull requests") && has(&lines, "Read your pull requests") && has(&lines, "○ on  ● off"));
+        for spec in &SPECS {
+            assert!(has(&lines, spec.name) && has(&lines, spec.group), "{}", spec.name);
+        }
+        for _ in &SPECS {
+            let lines = sized(&mut s, &b, now(), 80, 24);
+            let spec = &SPECS[s.settings.unwrap().row];
+            let n = lines.iter().filter(|l| l.contains("▶")).count();
+            assert!(n == 1 && has(&lines, &format!("▶ {}", spec.name)), "{}", lines.join("\n"));
+            // one line a setting: nothing wraps, so each row starts with a name, a group or nothing
+            keys(&mut s, &db, &["down"]);
+        }
         if std::env::var_os("SHOW_SCREEN").is_some() {
             println!("{}", lines.join("\n"));
         }
-        assert!(has(&lines, "⬆ 99.0.0 is out: press U to install it") && has(&lines, "⬆ 99.0.0 is out: , then U"));
-        assert!(has(&lines, "▶ github") && has(&lines, "false  (default)") && has(&lines, "definition_of_done"));
     }
 
     #[test]

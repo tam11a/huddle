@@ -22,7 +22,7 @@ pub const KEYS: [&str; 13] = [
     "update_check",
 ];
 pub const MCP_TOOLS: [&str; 2] = ["all", "lean"];
-const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 pub const THEMES: [&str; 3] = ["dark", "light", "mono"];
 /// The theme's own background, or whatever the terminal already shows.
 pub const BACKGROUNDS: [&str; 2] = ["theme", "terminal"];
@@ -106,49 +106,116 @@ pub fn init() -> Result<&'static Config> {
     Ok(keep(load(|k| std::env::var_os(k), cfg!(windows))?))
 }
 
-/// The settings in force. Unit tests always get the defaults, whatever is on the machine.
+/// The settings in force. Unit tests get the defaults, whatever is on the machine, and what they `set` themselves.
 pub fn get() -> &'static Config {
+    #[cfg(test)]
+    if let Some(c) = TEST.with_borrow(|t| t.as_ref().map(|(_, c)| *c)) {
+        return c;
+    }
     if let Some(c) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
         return c;
     }
     keep(if cfg!(test) { Config::default() } else { load(|k| std::env::var_os(k), cfg!(windows)).unwrap_or_default() })
 }
 
-/// The kind of value each setting takes, for the settings screen and `huddle config set`.
-pub fn kind(key: &str) -> &'static str {
-    match key {
-        "intro" | "github" | "update_check" => "bool",
-        "focus_minutes" | "timer_cap_hours" => "number",
-        "workdays" | "definition_of_done" => "list",
-        _ => "text",
-    }
+/// The kind of value a setting takes, which decides its editor on the settings screen and how a typed value is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Switch,
+    Choice(&'static [&'static str]),
+    /// a whole number: a small step, a big one, and its unit
+    Number {
+        min: i64,
+        max: i64,
+        step: i64,
+        big: i64,
+        unit: &'static str,
+    },
+    /// "HH:MM"
+    Time,
+    /// any of a fixed few, kept in this order
+    Many(&'static [&'static str]),
+    /// lines of the user's own, in their order
+    List,
+    Path,
+}
+
+/// A setting as people see it: the settings screen's rows, in this order, under their groups.
+pub struct Spec {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+    pub kind: Kind,
+}
+
+const fn spec(key: &'static str, group: &'static str, name: &'static str, kind: Kind, about: &'static str) -> Spec {
+    Spec { key, group, name, about, kind }
+}
+
+pub const SPECS: [Spec; KEYS.len()] = [
+    spec("github", "GitHub and updates", "Pull requests", Kind::Switch, "Read your pull requests with the gh CLI, to move tasks and list them in stand-ups."),
+    spec("update_check", "GitHub and updates", "Check for updates", Kind::Switch, "Ask GitHub once a day whether a newer huddle is out. It sends nothing about you."),
+    spec("theme", "Look", "Theme", Kind::Choice(&THEMES), "The board's colours: dark, light, or no colour at all."),
+    spec("background", "Look", "Background", Kind::Choice(&BACKGROUNDS), "Paint the theme's own background, or keep the one your terminal shows."),
+    spec("colors", "Look", "Colour depth", Kind::Choice(&COLORS), "How many colours to use. Auto asks the terminal."),
+    spec("intro", "Look", "Greeting", Kind::Switch, "The short hello when the board opens."),
+    spec("focus_minutes", "Time", "Focus length", Kind::Number { min: 1, max: 600, step: 5, big: 15, unit: "min" }, "How long a focus session lasts (f on a task)."),
+    spec(
+        "timer_cap_hours",
+        "Time",
+        "Longest timer",
+        Kind::Number { min: 1, max: 24, step: 1, big: 4, unit: "h" },
+        "A timer left running, overnight say, counts for at most this long.",
+    ),
+    spec("end_of_day", "Time", "End of the workday", Kind::Time, "The time a due date with no time means: fri is Friday at this time."),
+    spec("workdays", "Time", "Work week", Kind::Many(&DAYS), "The days you work. Streaks skip the others, and weekday repeats land only on these."),
+    spec("definition_of_done", "Board", "Definition of Done", Kind::List, "Criteria every new task gets. A task can't be done until each is checked."),
+    spec("mcp_tools", "Board", "Tools for Claude", Kind::Choice(&MCP_TOOLS), "All the tools, or a lean set for daily work that leaves Claude more room."),
+    spec("db", "Board", "Board file", Kind::Path, "Where the board is kept: an absolute path, or one starting with ~/."),
+];
+
+/// The kind of `key`; `set` refuses an unknown key itself, so here it is taken for text.
+fn kind(key: &str) -> Kind {
+    SPECS.iter().find(|s| s.key == key).map_or(Kind::Path, |s| s.kind)
+}
+
+/// Strings as a TOML list.
+pub fn toml_list<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+    format!("[{}]", items.into_iter().map(quote).collect::<Vec<_>>().join(", "))
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// What someone typed, written as TOML for `key`: "true", "25", "mon, tue" (a list; definition_of_done splits on
 /// ";", since a criterion may hold a comma), or any text, quoted. The file's own parser then checks the value.
 pub fn toml_value(key: &str, typed: &str) -> String {
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let t = typed.trim();
+    let split = |sep: &[char]| toml_list(t.split(sep).map(str::trim).filter(|x| !x.is_empty()));
     match kind(key) {
-        "bool" | "number" => t.to_lowercase(),
-        "list" => {
-            let sep: &[char] = if key == "definition_of_done" { &[';', '\n'] } else { &[',', ' '] };
-            format!("[{}]", t.split(sep).map(str::trim).filter(|x| !x.is_empty()).map(quote).collect::<Vec<_>>().join(", "))
-        }
-        _ => quote(t),
+        Kind::Switch | Kind::Number { .. } => t.to_lowercase(),
+        Kind::List => split(&[';', '\n']),
+        Kind::Many(_) => split(&[',', ' ']),
+        Kind::Choice(_) | Kind::Time | Kind::Path => quote(t),
     }
+}
+
+/// Whether a line of the file sets `key`.
+fn sets(line: &str, key: &str) -> bool {
+    line.trim_start_matches('\u{feff}').trim_start().strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='))
 }
 
 /// `text` with `key` set to `value` (written as TOML: `true`, `25`, `"dark"`, `["mon", "tue"]`): its own line is
 /// replaced, comments and the rest kept; a key the file doesn't set yet goes at the end.
 pub fn set_in_text(text: &str, key: &str, value: &str) -> String {
     let line = format!("{key} = {value}");
-    let is_key = |l: &str| l.trim_start_matches('\u{feff}').trim_start().strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='));
     let mut found = false;
     let mut out: Vec<String> = text
         .lines()
         .map(|l| {
-            if is_key(l) {
+            if sets(l, key) {
                 found = true;
                 line.clone()
             } else {
@@ -169,12 +236,42 @@ pub fn set(key: &str, value: &str) -> Result<&'static Config> {
     if !KEYS.contains(&key) {
         return err(format!("{key} isn't a setting; they are {}", KEYS.join(", ")));
     }
-    if cfg!(test) {
-        return err("unit tests never write the config file"); // get() is the defaults there, but its path is real
+    change(|text| set_in_text(text, key, value))
+}
+
+/// Puts a setting back to its default by taking its line out of the file.
+pub fn reset(key: &str) -> Result<&'static Config> {
+    change(|text| text.lines().filter(|l| !sets(l, key)).map(|l| format!("{l}\n")).collect())
+}
+
+/// Unit tests change settings in memory, each test (they run on a thread each) its own.
+#[cfg(test)]
+fn change(edit: impl FnOnce(&str) -> String) -> Result<&'static Config> {
+    let new = edit(&TEST.with_borrow(|t| t.as_ref().map_or(String::new(), |(text, _)| text.clone())));
+    let c = parse(&new, None)?;
+    if let Some(w) = c.warnings.first() {
+        return Err(Error::invalid(w.clone()));
     }
+    let c: &'static Config = Box::leak(Box::new(c));
+    TEST.set(Some((new, c)));
+    Ok(c)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST: std::cell::RefCell<Option<(String, &'static Config)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(test))]
+fn change(edit: impl FnOnce(&str) -> String) -> Result<&'static Config> {
     let file = get().file.clone();
-    let text = std::fs::read_to_string(&file).unwrap_or_else(|_| TEMPLATE.to_string());
-    let new = set_in_text(&text, key, value);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TEMPLATE.to_string(),
+        // a file that is there but can't be read isn't replaced by the template
+        Err(e) => return err(format!("can't read the config file {}: {e}", file.display())),
+    };
+    let new = edit(&text);
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     let checked = parse(&new, home.as_deref().map(Path::new))?;
     if let Some(w) = checked.warnings.first() {
@@ -713,6 +810,27 @@ mod tests {
     }
 
     #[test]
+    fn every_setting_has_a_row_whose_editor_fits_what_the_file_accepts() {
+        for key in KEYS {
+            assert_eq!(SPECS.iter().filter(|s| s.key == key).count(), 1, "{key}");
+        }
+        for s in &SPECS {
+            let ok = |v: &str| parse(&format!("{} = {v}", s.key), None).is_ok_and(|c| c.warnings.is_empty());
+            match s.kind {
+                Kind::Switch => assert!(ok("true") && ok("false")),
+                Kind::Choice(all) => assert!(all.iter().all(|c| ok(&toml_value(s.key, c))), "{}", s.key),
+                Kind::Number { min, max, .. } => {
+                    assert!(ok(&min.to_string()) && ok(&max.to_string()) && !ok(&(min - 1).to_string()) && !ok(&(max + 1).to_string()), "{}", s.key)
+                }
+                Kind::Time => assert!(ok("\"00:00\"") && ok("\"23:59\"")),
+                Kind::Many(all) => assert!(ok(&toml_list(all.iter().copied()))),
+                Kind::List => assert!(ok(&toml_list(["One; two", "say \"three\""]))),
+                Kind::Path => {}
+            }
+        }
+    }
+
+    #[test]
     fn view_says_where_each_value_came_from() {
         let c = parse("focus_minutes = 40", None).unwrap();
         let v = c.view(Ok(("/b.db".into(), "SCRUM_DB")));
@@ -740,6 +858,12 @@ mod tests {
         // a board-only setting gone wrong is a warning when read, and set() refuses to save on a warning
         assert!(!parse(&set_in_text(&out, "focus_minutes", &toml_value("focus_minutes", "lots")), None).unwrap().warnings.is_empty());
         assert!(parse(&set_in_text(&out, "github", &toml_value("github", "maybe")), None).is_err());
-        assert!(set("github", "true").unwrap_err().0.contains("never write"));
+        // reset takes the line out, so the default is back and the rest of the file stays
+        set("theme", "\"light\"").unwrap();
+        set("github", "true").unwrap();
+        assert_eq!((get().theme, get().github), ("light", true));
+        reset("theme").unwrap();
+        assert_eq!((get().theme, get().github, get().set.as_slice()), ("dark", true, &["github"][..]));
+        assert!(set("nope", "1").is_err());
     }
 }
