@@ -137,7 +137,10 @@ huddle
 | Change its format | Press `,` on the stand-up: headings, their order, Markdown, Slack, Teams or plain, and what the lines carry, with a live preview |
 | Find your data | `~/.local/share/huddle/scrum.db`, or the `db` in your config file; `huddle config` says which ([TR-DATA-1](docs/requirements/technical-requirements.md#data-storage)) |
 | Change settings | Press `,` on the board: pick a setting with `↑` `↓` and change it with `←` `→` (theme, focus length, end of day), `space` or `1`–`7` (the days you work) or `enter` (the Definition of Done, the board file); `r` goes back to the default. Or `huddle config set github true`. Either one keeps the comments in your config file. Or edit it yourself: `huddle config init` writes a commented config file (`huddle config path` says where): board file, work week, end of day, focus length, light or mono theme, 256 colours, intro on/off ([TR-DATA-8](docs/requirements/technical-requirements.md#data-storage)) |
-| Read a whole task | Press `enter` on it: description, subtasks, time and history; `E` writes the description, `f` starts focus, `esc` closes |
+| Add a task with everything on it | Press `a` and type `Fix login !high @web due:fri #bug`; `tab` lists your projects |
+| Find tasks | Press `/` and type words, `@web`, `#bug`, `!high` or `due:fri` in any mix; `P` picks the project the board shows |
+| Read or edit a whole task | Press `enter` on it: description, subtasks, time and history; `e` edits any field, `c` the acceptance criteria, `f` starts focus, `esc` closes |
+| Find any command | Press `:` and type what you want to do |
 | Change priority, or see older done work | `p` or `+` raises, `-` lowers; `D` switches done between today and the last 7 days |
 | See what went wrong | `?` lists the keys and the last 20 errors |
 | Stop the board | Press `q` or `ctrl-c` (a focus session's timer stops too) |
@@ -182,7 +185,8 @@ The commands print JSON, which is what Claude reads; only `--help`, `--version`,
 - **`none` or `""` clears a field:** project, due date, sprint, points, parent and repeat (`huddle update 12 --project none`), in the CLI and the MCP tools alike. A `--reason` is only for a task that is or becomes blocked; with any other status it is refused.
 
 - **Choose a board in the config file,** not only in Claude Code's `env` settings: `db = "~/boards/work.db"` in `huddle config path`'s file is read by Claude's MCP server, the session hook, the git commit hook and the terminal board alike. `SCRUM_DB` still works and wins over the file, but the git hook and a terminal only see it if your shell sets it too ([NFR-PRIV-3](docs/requirements/non-functional-requirements.md#privacy)). A mistake in a setting only the terminal board uses (`theme`, `colors`, `intro`, `focus_minutes`) is a warning on stderr for the CLI, Claude's MCP server and the hooks, which carry on; only the board waits until it's fixed.
-- **The board takes the mouse** (a click picks a task, the wheel scrolls), so selecting text needs your terminal's override, usually shift-drag. `HUDDLE_NO_MOUSE=1 huddle` leaves the mouse alone ([FR-TUI-8](docs/requirements/functional-requirements.md#terminal-board)).
+- **Copying the stand-up with `y`** uses the terminal's own clipboard code (OSC 52), so it also works over SSH. Some terminals have it off, and tmux needs `set -g set-clipboard on`; `huddle standup` prints the same text.
+- **The board takes the mouse** (a click picks a task, a footer key, a setting or a list row; the wheel scrolls), so selecting text needs your terminal's override, usually shift-drag. `HUDDLE_NO_MOUSE=1 huddle` leaves the mouse alone ([FR-TUI-8](docs/requirements/functional-requirements.md#terminal-board)).
 - **To change the logo,** edit `brand/tools/build_logo.py` and run it; don't edit the SVGs in `brand/logo/` ([brand guide](brand/README.md)).
 
 ## How we work

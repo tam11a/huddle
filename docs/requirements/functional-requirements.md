@@ -1,6 +1,6 @@
 # Functional requirements
 
-huddle meets 59 of the functional requirements below in full; 7 more are planned for 1.1, from the [terminal board UX review](../reviews/2026-12-tui-ux-review.md). Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
+huddle meets all 66 of the functional requirements below in full; the last 7 came with 1.1, from the [terminal board UX review](../reviews/2026-12-tui-ux-review.md). Each requirement holds on every surface that offers the operation (CLI, MCP and, where noted, the terminal board), because all of them call the same functions in `src/board.rs`.
 
 Part of the [huddle documentation](../README.md). Status values: **Done**, **Partial** (gap named), **Planned**. Planned items are scheduled in the [roadmap](../roadmap.md).
 
@@ -12,12 +12,12 @@ Part of the [huddle documentation](../README.md). Status values: **Done**, **Par
 | [Notes](#notes) | 3 | 0 | 0 |
 | [Sprints](#sprints) | 5 | 0 | 0 |
 | [Time](#time) | 4 | 0 | 0 |
-| [Facts and reports](#facts-and-reports) | 3 | 0 | 1 |
+| [Facts and reports](#facts-and-reports) | 4 | 0 | 0 |
 | [MCP server](#mcp-server) | 5 | 0 | 0 |
 | [CLI](#cli) | 6 | 0 | 0 |
-| [Terminal board](#terminal-board) | 9 | 0 | 6 |
+| [Terminal board](#terminal-board) | 15 | 0 | 0 |
 | [Hooks](#hooks) | 2 | 0 | 0 |
-| **Total** | **59** | **0** | **7** |
+| **Total** | **66** | **0** | **0** |
 
 ## Tasks
 

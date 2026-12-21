@@ -2142,7 +2142,7 @@ mod tests {
         assert_eq!((t.points, t.tags.len(), t.sprint_id), (Some(5), 0, Some(1)));
         keys(&mut s, &db, &["g", "b", "u", "g", ",", "u", "i", "return"]);
         let lines = screen(&mut s, &load_board(&db, now()).unwrap(), now());
-        assert!(has(&lines, "5p") && has(&lines, "•bug") && has(&lines, "◆ Sprint 1 0/5 points"), "{}", lines.join("\n"));
+        assert!(has(&lines, "5p") && has(&lines, "#bug") && has(&lines, "◆ Sprint 1 0/5 points"), "{}", lines.join("\n"));
         keys(&mut s, &db, &["S"]);
         let lines = screen(&mut s, &load_board(&db, now()).unwrap(), now());
         assert!(has(&lines, "burndown") && has(&lines, "Ship checkout") && has(&lines, "#1 Card form"));

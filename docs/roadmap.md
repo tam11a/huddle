@@ -84,12 +84,12 @@ From the [terminal board UX review](reviews/2026-12-tui-ux-review.md): you never
 
 | Item | Requirements |
 |---|---|
-| A stand-up format you set once (headings, order, style, what lines include), used by the board, the CLI and Claude, with a live preview | FR-FACT-4 |
-| An editor per setting: switches, visible choices, steppers, day toggles for the work week, a list editor for the Definition of Done, plain names, descriptions, reset | FR-TUI-10 |
-| The stand-up on `s` as it will be pasted, copied with `y` | FR-TUI-11 |
-| A darker background by default, near-black like the README and website, or the terminal's own | FR-TUI-12 |
-| Pick lists and quick choices in task prompts, and quick syntax when adding a task | FR-TUI-13 |
-| Every task field editable from the task page | FR-TUI-14 |
-| A command palette on `:`, a footer that never cuts a word, clickable actions | FR-TUI-15 |
+| **Done:** a stand-up format you set once (headings, order, style, what lines include), used by the board, the CLI and Claude, with a live preview | FR-FACT-4 |
+| **Done:** an editor per setting: switches, visible choices, steppers, day toggles for the work week, a list editor for the Definition of Done, plain names, descriptions, reset | FR-TUI-10 |
+| **Done:** the stand-up on `s` as it will be pasted, copied with `y` | FR-TUI-11 |
+| **Done:** a darker background by default, near-black like the README and website, or the terminal's own | FR-TUI-12 |
+| **Done:** pick lists and quick choices in task prompts, and quick syntax when adding a task | FR-TUI-13 |
+| **Done:** every task field editable from the task page | FR-TUI-14 |
+| **Done:** a command palette on `:`, a footer that never cuts a word, clickable actions | FR-TUI-15 |
 
 **Exit gate:** every setting can be changed without typing a value that could have been picked, and the stand-up on the board is the one Claude writes.

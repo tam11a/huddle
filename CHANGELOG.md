@@ -18,6 +18,7 @@ Every release of huddle, newest first. The version is set in one place (`Cargo.t
 
 ### Changed
 
+- **Projects show as `@web` and tags as `#bug`** on the board, the way you type them; they were `#web` and `•bug`.
 - **`P` picks the project the board shows** from a list with each one's open tasks, instead of stepping through them one by one. The header says which one shows.
 - **Claude passes on the stand-up huddle writes** instead of wording its own (`formatted` in `facts last_workday`). A blocked task shows only under Blockers, not again under Today.
 - **Settings you pick instead of type:** every setting has an editor that fits it. Switches and choices show every value, numbers and times step with `←` `→` (shift for bigger steps), the work week is seven day toggles, and the Definition of Done is a list you add to, edit and reorder. Rows have plain names in groups with a line on what each does, and `r` goes back to the default (FR-TUI-10).

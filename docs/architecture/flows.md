@@ -38,7 +38,7 @@ Finishing a task with a repeat rule adds one more step inside the same transacti
 
 ## 2. Stand-up
 
-The user says "scrum". Claude makes two `facts` calls and writes the stand-up from them alone.
+The user says "scrum". Claude makes one `facts` call and passes on the text huddle wrote ([ADR-14](decisions.md#adr-14-huddle-writes-the-stand-up-text)).
 
 ```mermaid
 sequenceDiagram
@@ -57,13 +57,10 @@ sequenceDiagram
     Note over B: last workday = the latest day with an event or a commit
     B->>DB: done, added, moved, decisions in that day
     Note over B: that day's commits come from the same read
-    B-->>C: facts JSON
-    C->>M: facts {period: "today"}
-    M->>B: facts("today")
     B->>DB: doing, review, blocked, due today, overdue, last report
-    B->>G: git log for today
-    B-->>C: facts JSON
-    C-->>U: one code block: Yesterday / Today / Blockers
+    Note over B: standup_text writes both halves in the user's format
+    B-->>C: facts JSON with formatted
+    C-->>U: one code block: formatted, word for word
 ```
 
 The `last_workday` window is why Monday's stand-up covers Friday. Each registered repo is asked separately; a repo that is missing, isn't git or has no `user.email` is skipped rather than failing the stand-up. git gets 5 s a repo; a repo it gives up on, a missing git or an unreadable project list adds a line to `warnings`, so Claude can say commits may be missing. On the terminal board, `s` runs the git read on another thread and shows "reading your commits…" until it answers.

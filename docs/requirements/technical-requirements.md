@@ -77,7 +77,8 @@ Adding a dependency needs a reason that the standard library and these can't cov
 | `sprint edit <id\|current>` | `--name --goal --start --end` | sprint detail |
 | `sprint reopen <id>` | — | sprint detail |
 | `start <id>` / `stop` | — | `{started, stopped}` / `{id, title, this_time, time_spent}` |
-| `facts <period>` | `last_workday`, `today`, `week` | facts object; `warnings` (string[]) only when commits may be missing |
+| `standup` | none | the stand-up as plain text, in the format the `standup_*` keys set; warnings go to stderr |
+| `facts <period>` | `last_workday`, `today`, `week` | facts object, with the whole stand-up as `formatted` for `last_workday`; `warnings` (string[]) only when commits may be missing |
 | `report [period]` | `today` (default), `week`, `month`, or a range `2026-11-01..2026-11-30` | report object, with `previous` (the period before and the change) |
 | `remind <when> "<text>"` | `--task` | reminder `{id, text, due, due_iso, task, status}` |
 | `reminders` | `--all` | reminder[] |

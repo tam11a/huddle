@@ -635,10 +635,10 @@ fn card(t: &Task, color: Rgb, selected: bool, flash: Option<(i64, Instant)>, now
         meta.push(Span::styled("↻ ", fg(GREEN)));
     }
     if let Some(p) = &t.project {
-        meta.push(Span::styled(format!("#{p} "), fg(TEAL)));
+        meta.push(Span::styled(format!("@{p} "), fg(TEAL)));
     }
     for tag in &t.tags {
-        meta.push(Span::styled(format!("•{tag} "), fg(PINK)));
+        meta.push(Span::styled(format!("#{tag} "), fg(PINK)));
     }
     let p = Paragraph::new(vec![first, Line::from(meta)]);
     match bg {
@@ -732,7 +732,7 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
         meta.push(Span::styled(format!("◷ due {}   ", fmt_when(d)), fg(if d < start_of_day(now) && t.status != "done" { RED } else { TEXT })));
     }
     if let Some(pr) = &t.project {
-        meta.push(Span::styled(format!("#{pr}"), fg(TEAL)));
+        meta.push(Span::styled(format!("@{pr}"), fg(TEAL)));
     }
     if !meta.is_empty() {
         lines.push(Line::from(meta));
@@ -767,7 +767,7 @@ fn task_panel(f: &mut Frame, area: Rect, t: Option<&Task>, now: i64) {
         more.push(Span::styled(format!("↻ {r}   "), fg(GREEN)));
     }
     if !t.tags.is_empty() {
-        more.push(Span::styled(t.tags.iter().map(|g| format!("•{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
+        more.push(Span::styled(t.tags.iter().map(|g| format!("#{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
     }
     if !more.is_empty() {
         lines.push(Line::from(more));
@@ -1059,6 +1059,9 @@ fn prompt(f: &mut Frame, area: Rect, p: &Prompt, filter: Option<&str>, v: &View,
     let top_row = (p.row.min(count.saturating_sub(1)) + 1).saturating_sub(room);
     if list.is_empty() && p.offer.as_ref().is_some_and(|o| matches!(o, Offer::Words { .. })) {
         under.push(Line::styled("@project  #tag  !high  due:fri", fg(DIM)));
+    }
+    if !list.is_empty() {
+        under.truncate(1); // a name half typed isn't wrong yet
     }
     let above = under.len() + 1; // and the empty line that goes in first
     under.extend(list);
@@ -1562,7 +1565,7 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         meta.push(Span::styled(format!("◷ due {}   ", fmt_when(d)), fg(if d < start_of_day(now) && t.status != "done" { RED } else { TEXT })));
     }
     if let Some(pr) = &t.project {
-        meta.push(Span::styled(format!("#{pr}   "), fg(TEAL)));
+        meta.push(Span::styled(format!("@{pr}   "), fg(TEAL)));
     }
     if let Some(sp) = &t.sprint {
         meta.push(Span::styled(format!("◆ {sp}   "), fg(MAUVE)));
@@ -1580,7 +1583,7 @@ fn task_page(f: &mut Frame, area: Rect, pg: &TaskPage, now: i64, sc: &mut Scroll
         meta.push(Span::styled(format!("↻ {r}   "), fg(GREEN)));
     }
     if !t.tags.is_empty() {
-        meta.push(Span::styled(t.tags.iter().map(|g| format!("•{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
+        meta.push(Span::styled(t.tags.iter().map(|g| format!("#{g}")).collect::<Vec<_>>().join(" "), fg(PINK)));
     }
     if !meta.is_empty() {
         lines.push(Line::from(meta));

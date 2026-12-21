@@ -42,15 +42,17 @@ Each ritual is triggered by plain words to Claude and defined in [`skills/scrum/
 
 1. The user says "scrum".
 2. Claude calls `facts` for `last_workday`: the most recent day in the past 14 with board activity or commits, so Monday's stand-up covers Friday.
-3. Claude calls `facts` for `today`: doing, due today, overdue, blocked, and the last saved report.
-4. Claude merges done tasks, status moves and commits into plain sentences, with no ids, hashes or duplicates.
-5. Claude replies with exactly one code block, ready to paste:
+3. huddle writes the stand-up from it in the user's own format (headings, order, style, what the lines carry), leaving out repeats: `formatted` in the answer. The board's `s` and `huddle standup` give the same text.
+4. Claude replies with exactly that in one code block, ready to paste:
 
 ```
 **Yesterday**
-- Shipped the login page and fixed the session timeout bug
+- Login page
+- Session timeout (in review)
+
 **Today**
 - Payment webhook (due today)
+
 **Blockers**
 - Staging deploy: waiting on AWS keys from ops
 ```
